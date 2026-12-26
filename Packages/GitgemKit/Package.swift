@@ -32,7 +32,7 @@ let package = Package(
         .target(name: "GitgemCore", dependencies: ["GitgemModel", "ProcessKit", "GitKit", "AgentKit", "HubKit", "SystemKit"], swiftSettings: base),
         .target(name: "GitgemDesign", dependencies: ["GitgemModel"], swiftSettings: mainActor),
         .target(name: "DiffUI", dependencies: ["GitgemModel", "GitgemDesign"], swiftSettings: mainActor),
-        .target(name: "GitgemUI", dependencies: ["GitgemModel", "GitgemCore", "GitgemDesign", "DiffUI"], swiftSettings: mainActor),
+        .target(name: "GitgemUI", dependencies: ["GitgemModel", "GitgemCore", "GitgemDesign", "DiffUI"], resources: [.copy("AppIcons")], swiftSettings: mainActor),
         // Photographs every screen with demo data, and drives the real app for tests. Not shipped.
         .executableTarget(name: "GitgemDemo", dependencies: ["GitgemUI", "GitgemCore", "GitgemModel", "GitgemDesign", "SystemKit"], resources: [.copy("Data")], swiftSettings: mainActor),
 

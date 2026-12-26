@@ -3,6 +3,25 @@ import SwiftUI
 import Testing
 @testable import GitgemUI
 
+@Suite struct IconSettingsTests {
+    @Test(arguments: [300, 460]) func chooseAnyBundledIconAndRestoreNeedle(height: Int) async {
+        let bench = Bench([], size: CGSize(width: 680, height: height)) { _ in SettingsView() }
+        await bench.settle()
+        #expect(await bench.press("App Icon"))
+        #expect(bench.selected.contains("Needle"))
+        #expect(bench.item("Restore Default")?.isEnabled == false)
+        for icon in AppIcon.allCases {
+            #expect(icon.image?.isValid == true)
+            #expect(await bench.press(icon.title))
+            #expect(bench.model.settings.appIcon == icon)
+            #expect(bench.selected.contains(icon.title))
+        }
+        #expect(await bench.press("Restore Default"))
+        #expect(bench.model.settings.appIcon == .needle)
+        #expect(bench.selected.contains("Needle"))
+    }
+}
+
 @Suite struct GeneralSettingsTests {
     private let claude = CLI(kind: .claude, state: .ready, models: [AIModel(id: "opus", name: "Opus", detail: "For complex work", efforts: ["low", "high", "xhigh"], defaultEffort: "high", isDefault: true), AIModel(id: "haiku", name: "Haiku")])
     private let codex = CLI(kind: .codex, state: .ready, models: [AIModel(id: "gpt-5", name: "GPT-5", efforts: ["low", "medium"], isDefault: true)])

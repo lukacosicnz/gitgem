@@ -45,6 +45,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.window = window
         self.menuBar = menuBar
         follow({ $0.settings.appearance }) { NSApp.appearance = $0.ns }
+        follow({ $0.settings.appIcon }) { icon in
+            // Let macOS render the default when running from the app bundle.
+            NSApp.applicationIconImage = icon == .bundled && Bundle.main.bundleIdentifier != nil ? nil : icon.image
+        }
         quitWhenAsked()
     }
 

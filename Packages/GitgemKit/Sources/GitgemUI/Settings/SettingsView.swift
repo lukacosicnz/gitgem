@@ -9,7 +9,7 @@ struct SettingsView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Segments(OpenSettingsAction.Tab.allCases, selection: $state.tab, padding: 12) { tab, _ in Text(tab == .general ? "General" : "Repos").font(.system(size: Metrics.small, weight: .semibold)) }
+            Segments(OpenSettingsAction.Tab.allCases, selection: $state.tab, padding: 12) { tab, _ in Text(tab.title).font(.system(size: Metrics.small, weight: .semibold)) }
                 .frame(maxWidth: .infinity)
                 .frame(height: Metrics.header)
                 .background(WindowDragArea())
@@ -17,6 +17,7 @@ struct SettingsView: View {
             switch state.tab {
             case .general: GeneralSettings(visits: state.visits)
             case .repos: RepoSettings()
+            case .icons: IconSettings()
             }
         }
         .frame(maxHeight: .infinity, alignment: .top)

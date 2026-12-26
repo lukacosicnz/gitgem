@@ -134,7 +134,17 @@ struct WindowDragArea: NSViewRepresentable {
 
 /// Opens the settings window. Set by the app.
 struct OpenSettingsAction {
-    enum Tab: String, CaseIterable { case general, repos }
+    enum Tab: String, CaseIterable {
+        case general, repos, icons
+
+        var title: String {
+            switch self {
+            case .general: "General"
+            case .repos: "Repos"
+            case .icons: "App Icon"
+            }
+        }
+    }
     var open: (Tab) -> Void = { _ in }
     func callAsFunction(_ tab: Tab = .general) { open(tab) }
 }

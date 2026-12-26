@@ -19,6 +19,7 @@ public struct Settings: Hashable, Codable, Sendable {
     /// 0: only when asked.
     public var fetchMinutes = 5
     public var appearance = Appearance.system
+    public var appIcon = AppIcon.bundled
     public var neverCommit = Settings.usualSecrets
     public var rules: [RepoID: RepoRule] = [:]
     public var diffMode = DiffMode.unified
@@ -54,12 +55,20 @@ public struct Settings: Hashable, Codable, Sendable {
         read(.undoSeconds, \.undoSeconds)
         read(.fetchMinutes, \.fetchMinutes)
         read(.appearance, \.appearance)
+        read(.appIcon, \.appIcon)
         read(.neverCommit, \.neverCommit)
         read(.rules, \.rules)
         read(.diffMode, \.diffMode)
         read(.fullDiffMode, \.fullDiffMode)
         read(.seen, \.seen)
     }
+}
+
+public enum AppIcon: String, CaseIterable, Codable, Sendable {
+    case strata, slip, fluorite, phosphor, prism, pickup, vein, needle, socket, section
+
+    /// The artwork in App/AppIcon.icon.
+    public static let bundled = AppIcon.needle
 }
 
 public enum DiffMode: String, Hashable, Codable, Sendable { case unified, split }

@@ -8,6 +8,7 @@ import Testing
         var settings = Settings()
         settings.folders = ["/p", "/ä b/“c”"]
         settings.editor = "dev.zed.Zed"
+        settings.appIcon = .socket
         settings.choices = [.codex: AIChoice(cli: .codex, model: "m", effort: "high")]
         settings.rules = [RepoID("/p/a"): RepoRule(allowsTrunk: false, stages: ["main", "production"], mates: [RepoID("/p/b")], isHidden: true)]
         settings.seen = Date()

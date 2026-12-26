@@ -49,6 +49,7 @@ enum Stage {
         ("promote-repo", { model, _ in model.open(checkout("aeonmake/backend"), .promote) }),
         ("settings", { _, _ in }),
         ("settings-repos", { _, _ in }),
+        ("settings-icons", { _, _ in }),
     ]
     static func checkout(_ path: String) -> CheckoutID { CheckoutID(DemoData.root + "/" + path) }
 
@@ -82,7 +83,8 @@ enum Stage {
                     engine.start()
                     shot.setUp(model, engine)
                     let size = given.map { CGSize(width: $0[0], height: $0[1]) } ?? (isSettings ? CGSize(width: 680, height: 460) : CGSize(width: 1440, height: 900))
-                    let view = isSettings ? AnyView(SettingsView(tab: shot.name == "settings" ? .general : .repos)) : AnyView(RootView())
+                    let tab = OpenSettingsAction.Tab(rawValue: String(shot.name.dropFirst("settings-".count))) ?? .general
+                    let view = isSettings ? AnyView(SettingsView(tab: tab)) : AnyView(RootView())
                     open.append((Camera.open(view.environment(model), size: size, appearance: shot.appearance), output.appending(path: "\(shot.name)-\(shot.appearance).png"), engine))
                 }
                 shots.removeFirst(open.count)
