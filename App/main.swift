@@ -1,0 +1,3 @@
+import GitgemUI
+
+GitgemMain.run()

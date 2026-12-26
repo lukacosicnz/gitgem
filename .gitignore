@@ -1,0 +1,8 @@
+DerivedData/
+.build/
+.swiftpm/
+xcuserdata/
+.DS_Store
+__pycache__/
+# The same pictures as in the folders next to them, and one is too large for GitHub.
+Design/*.zip

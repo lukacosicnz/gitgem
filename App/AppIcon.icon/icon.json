@@ -1,0 +1,133 @@
+{
+  "fill": {
+    "linear-gradient": [
+      "srgb:0.11373,0.29020,0.25098,1.00000",
+      "srgb:0.02745,0.09412,0.10196,1.00000"
+    ],
+    "orientation": {
+      "start": {
+        "x": 0.5,
+        "y": 0
+      },
+      "stop": {
+        "x": 0.5,
+        "y": 1
+      }
+    }
+  },
+  "groups": [
+    {
+      "layers": [
+        {
+          "fill": {
+            "linear-gradient": [
+              "srgb:1.00000,1.00000,1.00000,1.00000",
+              "srgb:0.91373,1.00000,0.96471,1.00000"
+            ],
+            "orientation": {
+              "start": {
+                "x": 0.5,
+                "y": 0
+              },
+              "stop": {
+                "x": 0.5,
+                "y": 1
+              }
+            }
+          },
+          "glass": true,
+          "image-name": "nodes.svg",
+          "name": "Nodes"
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.4
+      },
+      "translucency": {
+        "enabled": false,
+        "value": 0.2
+      }
+    },
+    {
+      "layers": [
+        {
+          "fill": {
+            "linear-gradient": [
+              "srgb:0.57647,0.96078,0.81176,1.00000",
+              "srgb:0.07059,0.60000,0.47843,1.00000"
+            ],
+            "orientation": {
+              "start": {
+                "x": 0.5,
+                "y": 0
+              },
+              "stop": {
+                "x": 0.5,
+                "y": 1
+              }
+            }
+          },
+          "glass": true,
+          "image-name": "left.svg",
+          "name": "Left"
+        },
+        {
+          "fill": {
+            "linear-gradient": [
+              "srgb:0.82353,1.00000,0.92941,1.00000",
+              "srgb:0.29412,0.86275,0.66667,1.00000"
+            ],
+            "orientation": {
+              "start": {
+                "x": 0.5,
+                "y": 0
+              },
+              "stop": {
+                "x": 0.5,
+                "y": 1
+              }
+            }
+          },
+          "glass": true,
+          "image-name": "middle.svg",
+          "name": "Middle"
+        },
+        {
+          "fill": {
+            "linear-gradient": [
+              "srgb:0.34510,0.87843,0.69804,1.00000",
+              "srgb:0.03922,0.41961,0.34510,1.00000"
+            ],
+            "orientation": {
+              "start": {
+                "x": 0.5,
+                "y": 0
+              },
+              "stop": {
+                "x": 0.5,
+                "y": 1
+              }
+            }
+          },
+          "glass": true,
+          "image-name": "right.svg",
+          "name": "Right"
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.5
+      },
+      "translucency": {
+        "enabled": true,
+        "value": 0.2
+      }
+    }
+  ],
+  "supported-platforms": {
+    "squares": [
+      "macOS"
+    ]
+  }
+}

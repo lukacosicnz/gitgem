@@ -1,0 +1,113 @@
+import GitgemModel
+import SwiftUI
+import Testing
+@testable import GitgemUI
+
+@Suite struct RepoBarTests {
+    private let id = CheckoutID("/p/shop/api"), repo = RepoID("/p/shop/api"), commands = Commands()
+
+    private func bench(size: CGSize = CGSize(width: 1000, height: 300), remote: Bool = true, _ change: (inout Repo) -> Void = { _ in }) async -> Bench {
+        var item = Repo(id: repo, name: "api", group: "shop", remote: remote ? Remote(name: "origin", url: "", slug: "me/api") : nil, checkouts: [Checkout(id: id, repo: repo, name: "api", head: .branch("main"), upstream: Checkout.Upstream(name: "origin/main"), count: 1234)],
+                        branches: [Branch(name: "main", tip: "a", date: .distantPast), Branch(name: "feat/x", tip: "b", date: .distantPast, ahead: 2)])
+        change(&item)
+        let commands = commands, id = id
+        let bench = Bench(item, size: size) { model in RepoTestBar(id: id).environment(commands) }
+        bench.model.isGitHubReady = true
+        bench.model.open(id)
+        await bench.settle()
+        return bench
+    }
+    /// The checkout changes, and the bar with it.
+    private struct RepoTestBar: View {
+        @Environment(AppModel.self) private var model
+        let id: CheckoutID
+        var body: some View { if let checkout = model.checkout(id) { RepoBar(checkout: checkout) } }
+    }
+
+    @Test func tabsShowWhatThereIs() async {
+        let bench = await bench()
+        #expect(bench.item("shop/api") != nil)
+        #expect(bench.buttons.contains("Changes, 1,234") && bench.buttons.contains("History") && bench.buttons.contains("Branches, 1"))
+        #expect(!bench.buttons.contains { $0.hasPrefix("Promote") })
+        #expect(await bench.press("Branches, 1"))
+        #expect(bench.model.tab == .branches)
+
+        // A tab the repo doesn't have isn't forgotten, only passed over.
+        bench.model.tab = .promote
+        await bench.settle()
+        #expect(bench.selected == ["Changes, 1,234"])
+        bench.model.repos[repo]?.stages = [Stage(name: "main", tip: "a"), Stage(name: "production", tip: "b", waiting: 33)]
+        await bench.settle()
+        #expect(bench.selected == ["Promote, 33"])
+    }
+
+    @Test func theButtonFollowsTheServer() async {
+        let bench = await bench()
+        #expect(await bench.press("Fetch"))
+        bench.model.repos[repo]?.checkouts[0].unpushed = 5
+        await bench.settle()
+        #expect(await bench.press("Push 5"))
+        // What is there has to be pulled before anything can be pushed.
+        bench.model.repos[repo]?.checkouts[0].upstream = Checkout.Upstream(name: "origin/main", ahead: 5, behind: 3)
+        await bench.settle()
+        #expect(!bench.buttons.contains("Push 5"))
+        #expect(await bench.press("Pull 3"))
+        #expect(bench.engine.ran == [.fetch([repo]), .push(id), .pull(id, rebase: false)])
+        await bench.press("More for Pull 3")
+        #expect(bench.choices.contains("Fetch") && bench.choices.contains("Pull with Rebase"))
+    }
+
+    /// Somebody amended what was pushed already. Pulling would bring the old version back.
+    @Test func aRewrittenBranchIsPushedByForce() async {
+        let bench = await bench { $0.checkouts[0].upstream = Checkout.Upstream(name: "origin/main", ahead: 1, behind: 1, isRewritten: true); $0.checkouts[0].unpushed = 1 }
+        #expect(!bench.buttons.contains("Pull 1") && !bench.buttons.contains("Push 1"))
+        #expect(await bench.press("Force Push…"))
+        #expect(bench.engine.ran.isEmpty && bench.model.confirming == .forcePush(id))
+    }
+
+    @Test func withoutAServer() async {
+        let bench = await bench(remote: false)
+        #expect(!bench.buttons.contains("Fetch"))
+        #expect(await bench.press("Publish…"))
+        #expect(bench.model.prompt == .publish(repo))
+        bench.model.isGitHubReady = false
+        await bench.settle()
+        #expect(bench.item("Publish…")?.isEnabled == false)
+    }
+
+    @Test func jobsTakeThePlaceOfWhatStartedThem() async {
+        let bench = await bench()
+        bench.model.jobs = [.checkout(id): Job(action: .push(id), phase: .running(nil))]
+        await bench.settle()
+        #expect(!bench.buttons.contains("Fetch") && bench.item("In progress") != nil)
+        #expect(bench.item("Branch")?.value == "main")
+        bench.model.jobs = [.checkout(id): Job(action: .switchTo(id, branch: "feat/x"), phase: .running(nil))]
+        await bench.settle()
+        #expect(bench.buttons.contains("Fetch") && bench.item("Branch") == nil)
+    }
+
+    @Test func branches() async {
+        let bench = await bench()
+        await bench.press("Branch")
+        #expect(bench.choices.contains("feat/x") && bench.choices.contains("New Branch…"))
+        #expect(await bench.choose("feat/x"))
+        #expect(bench.engine.ran == [.switchTo(id, branch: "feat/x")])
+    }
+
+    @Test func asking() async {
+        let bench = await bench()
+        #expect(await bench.press("Ask Claude"))
+        #expect(commands.asking == id && bench.item("Ask") != nil)
+        #expect(await bench.press("Ask Claude"))
+        #expect(commands.asking == nil && bench.item("Ask") == nil)
+        // Somewhere else the same button opens it for that checkout.
+        commands.asking = CheckoutID("/p/other")
+        await bench.settle()
+        #expect(bench.item("Ask") == nil)
+    }
+
+    @Test func aWorktreeSaysWhichOneItIs() async {
+        let bench = await bench { $0.checkouts[0].isMain = false; $0.checkouts[0].name = "v3-price" }
+        #expect(bench.item("shop/api, worktree v3-price") != nil)
+    }
+}

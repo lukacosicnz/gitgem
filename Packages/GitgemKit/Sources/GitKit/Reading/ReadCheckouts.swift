@@ -1,0 +1,175 @@
+import Foundation
+import GitgemModel
+
+/// A folder with a repo's files: the main one, or one that `git worktree add` made.
+struct WorkingTree: Sendable {
+    var path: String
+    var folder: GitFolder
+    var isMain: Bool
+
+    /// The main one first. Without those whose folder is gone, and without the ones this app makes for a moment.
+    static func all(of repo: String, _ folder: GitFolder) -> [WorkingTree] {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.common + "/worktrees")) ?? []
+        let spelling = names.isEmpty ? nil : Spelling(of: repo)
+        let linked = names.compactMap { name -> WorkingTree? in
+            let own = folder.common + "/worktrees/" + name
+            guard let link = GitFolder.line(own + "/gitdir") else { return nil }
+            let place = (GitFolder.resolve(link, from: own) as NSString).deletingLastPathComponent, path = spelling?.restore(place) ?? place
+            guard !path.hasPrefix(folder.common + "/"), let there = GitFolder(of: path), Spelling.real(there.own) == Spelling.real(own) else { return nil }
+            return WorkingTree(path: path, folder: there, isMain: false)
+        }
+        return [WorkingTree(path: repo, folder: folder, isMain: true)] + linked.sorted { CheckoutID($0.path) < CheckoutID($1.path) }
+    }
+
+    /// "v3-price" for backend-v3-price.
+    func name(in repo: RepoID) -> String {
+        let name = (path as NSString).lastPathComponent, project = (repo.path as NSString).lastPathComponent
+        guard !isMain, name.lowercased().hasPrefix(project.lowercased()) else { return name }
+        let rest = name.dropFirst(project.count)
+        // Some tools name the folder around it instead: worktrees/a81f/backend.
+        if rest.isEmpty { return ((path as NSString).deletingLastPathComponent as NSString).lastPathComponent }
+        guard let separator = rest.first, "-_. ".contains(separator) else { return name }
+        let short = rest.drop { "-_. ".contains($0) }
+        return short.isEmpty ? name : String(short)
+    }
+
+    /// When HEAD last moved here, as the reflog says.
+    var moved: Date? { (try? String(contentsOfFile: folder.own + "/logs/HEAD", encoding: .utf8))?.split(whereSeparator: \.isNewline).last.flatMap(ReflogLine.init)?.date }
+}
+
+/// git resolves symbolic links in paths. This turns them back into how the user got there, so that paths can be compared.
+struct Spelling {
+    private var given: String
+    private var real: String
+
+    init(of path: String) {
+        var (given, real) = (path[...], Self.real(path)[...])
+        // What both end with is the same. What is left in front is where they differ.
+        while let a = given.lastIndex(of: "/"), let b = real.lastIndex(of: "/"), given[a...] == real[b...] { (given, real) = (given[..<a], real[..<b]) }
+        (self.given, self.real) = (String(given), String(real))
+    }
+    func restore(_ path: String) -> String { path.hasPrefix(real + "/") ? given + path.dropFirst(real.count) : path }
+
+    static func real(_ path: String) -> String {
+        guard let resolved = realpath(path, nil) else { return path }
+        defer { free(resolved) }
+        return String(cString: resolved)
+    }
+}
+
+/// What is known about a repo's commits before its working trees are read, so that git needn't be asked again.
+struct KnownCommits: Sendable {
+    /// Where the repo lives. nil: only here.
+    var home: Remote?
+    var remotes: [String]
+    /// Branches by the commit they end at.
+    var branches: [String: BranchRef] = [:]
+    /// Where branches on remotes end.
+    var published: Set<String> = []
+}
+
+/// A working tree, with a number that changes when anything in it does.
+struct CheckoutReading: Sendable {
+    var checkout: Checkout
+    var fingerprint: Int
+}
+
+extension GitClient {
+    public func checkout(at path: String, of repo: RepoID, neverCommit: [String]) async throws -> Checkout {
+        guard let folder = GitFolder(of: path) else { throw Failure("Not a working tree", detail: path) }
+        async let remotes = remotes(in: path)
+        async let status = status(in: path)
+        let list = try await remotes, known = KnownCommits(home: await home(of: list, in: path), remotes: list.remotes.map(\.name))
+        return await reading(of: WorkingTree(path: path, folder: folder, isMain: path == repo.path), try await status, repo: repo, secrets: SecretRule(neverCommit), known: known).checkout
+    }
+
+    func reading(of tree: WorkingTree, _ status: Status, repo: RepoID, secrets: SecretRule, known: KnownCommits) async -> CheckoutReading {
+        // Between two steps of a rebase HEAD is on no branch, but that branch is still what somebody works on here.
+        let head = if case .detached = status.head, let branch = tree.folder.suspended { Checkout.Head.branch(branch) } else { status.head }
+        async let upstream = upstream(status, in: tree)
+        async let conflicts = conflicts(status, in: tree.path)
+        async let last = lastCommit(status, in: tree.path, known: known)
+        async let unpushed = unpushed(status, head, in: tree.path, known: known)
+
+        // Everything, unless somebody made a repo of a folder full of downloads.
+        let paths = status.entries.prefix(20_000).map { tree.path + "/" + $0.path }, facts = FileFacts.all(paths)
+        // A deleted file has no date any more, but the folder it was in changed when it went.
+        let changed = zip(paths, facts).compactMap { path, facts in facts?.modified ?? Self.remains(of: path)?.modified }.max()
+        let hidden = status.entries.filter { $0.kind != .deleted && secrets.matches($0.path) }.map(\.path)
+        let there = known.home?.slug == nil ? [] : zip(status.entries, facts).filter { $0.0.kind != .deleted }
+        // Of a secret file it doesn't matter how large it is.
+        let large = ((try? await large(there.map(\.0.path), there.map(\.1), in: tree.path)) ?? []).filter { !secrets.matches($0.path) }, heavy = Set(large.map(\.path))
+        // A submodule that is only behind isn't part of "everything". Nothing else that has changed is a folder.
+        let hasModules = facts.contains { $0?.isFolder == true }, entries = hasModules ? (try? await Workbench(self, tree.path).withoutOlder(status.entries, on: status.commit)) ?? status.entries : status.entries
+        // Names that aren't text can't be passed on to git.
+        let files = entries.count > 5_000 ? nil : entries.filter { ($0.kind == .deleted || !(secrets.matches($0.path) || heavy.contains($0.path))) && !$0.path.contains("\u{FFFD}") }.flatMap { [$0.path] + ($0.oldPath.map { [$0] } ?? []) }
+        // A worktree that was only just made hasn't been lying around since the last commit.
+        let rested = [await last?.date, tree.isMain ? nil : tree.moved].compactMap(\.self).max()
+        // Some tools need a repo to hold on to and make one with an empty commit. There is nothing in it to publish.
+        let isEmpty = await last.map { Self.emptyTrees.contains($0.tree) } ?? true
+        let checkout = Checkout(id: CheckoutID(tree.path), repo: repo, isMain: tree.isMain, name: tree.name(in: repo), head: head, upstream: await upstream,
+                                count: entries.count - hidden.count - large.count, files: files, secrets: hidden, large: large, operation: tree.folder.operation, conflicts: await conflicts, unpushed: isEmpty ? 0 : await unpushed,
+                                touched: (changed ?? rested).map { min($0, .now) }, isLocked: tree.folder.isLocked)
+
+        var fingerprint = Fingerprint()
+        fingerprint.add(status.commit)
+        fingerprint.add("\(checkout.head) \(checkout.upstream.map { "\($0)" } ?? "") \(checkout.operation?.rawValue ?? "") \(checkout.conflicts) \(checkout.unpushed) \(checkout.isLocked) \(status.entries.count) \(large.count)")
+        for (entry, facts) in zip(status.entries, facts) {
+            fingerprint.add(entry.kind.rawValue + entry.path)
+            fingerprint.add(entry.oldPath)
+            fingerprint.add(facts)
+        }
+        return CheckoutReading(checkout: checkout, fingerprint: fingerprint.number)
+    }
+
+    /// The branch that this one follows. When both have commits of their own, those there may just be what these were before.
+    private func upstream(_ status: Status, in tree: WorkingTree) async -> Checkout.Upstream? {
+        guard var upstream = status.upstream, upstream.ahead > 0, upstream.behind > 0, let branch = status.head.branch, let there = await hash(of: "refs/remotes/" + upstream.name, in: tree.path) else { return status.upstream }
+        upstream.isRewritten = Self.had(there, on: branch, in: tree.folder)
+        return upstream
+    }
+
+    private func conflicts(_ status: Status, in folder: String) async -> Int {
+        guard status.entries.contains(where: { $0.kind == .conflicted }) else { return 0 }
+        return ((try? await settled(status.entries, in: folder)) ?? status.entries).count { $0.kind == .conflicted }
+    }
+
+    /// The tree without files, as SHA-1 and SHA-256.
+    static let emptyTrees = [DiffSource.nothing, "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"]
+
+    /// The closest folder around a deleted file that is still there.
+    private static func remains(of path: String) -> FileFacts? {
+        let folder = (path as NSString).deletingLastPathComponent
+        return folder.count > 1 ? FileFacts(at: folder) ?? remains(of: folder) : nil
+    }
+
+    private struct LastCommit { var date: Date, tree: String }
+    private func lastCommit(_ status: Status, in folder: String, known: KnownCommits) async -> LastCommit? {
+        guard let commit = status.commit else { return nil }
+        if let branch = known.branches[commit] { return LastCommit(date: branch.date, tree: branch.tree) }
+        guard let answer = try? await read(["rev-list", "--max-count=1", "--no-commit-header", "--format=%ct %T", commit], in: folder) else { return nil }
+        let words = answer.text.split(separator: " ")
+        guard words.count == 2, let seconds = Double(words[0]) else { return nil }
+        return LastCommit(date: Date(timeIntervalSince1970: seconds), tree: String(words[1]))
+    }
+
+    /// Commits that only this Mac has. Without a branch there is nothing to push, so then only commits count that no branch has either.
+    private func unpushed(_ status: Status, _ head: Checkout.Head, in folder: String, known: KnownCommits) async -> Int {
+        guard known.home != nil, let commit = status.commit, !known.published.contains(commit) else { return 0 }
+        if let upstream = status.upstream, !upstream.isGone, upstream.ahead == 0, known.remotes.contains(where: { upstream.name.hasPrefix($0 + "/") }) { return 0 }
+        let elsewhere = if case .detached = head { ["--remotes", "--branches"] } else { ["--remotes"] }
+        return (try? await read(["rev-list", "--count", commit, "--not"] + elsewhere, in: folder)).flatMap { Int($0.text) } ?? 0
+    }
+
+    /// The remote a repo lives on. nil when it has none, or only one for something else: a part of a repo that is published by itself has a history of
+    /// its own there, and must not get mixed up with this one.
+    func home(of list: RemoteList, in folder: String, branches known: [BranchRef]? = nil) async -> Remote? {
+        guard let home = list.home, home.name != "origin", !list.isFollowed(home) else { return list.home }
+        var refs = known ?? []
+        if known == nil { refs = (try? await branches(in: folder))?.refs ?? [] }
+        let there = Set(refs.compactMap { $0.name(on: home.name) }), both = refs.compactMap(\.localName).filter(there.contains)
+        guard let name = ["main", "master"].first(where: both.contains) ?? both.first,
+              let answer = try? await ask(["merge-base", "refs/heads/" + name, "refs/remotes/\(home.name)/\(name)"], in: folder) else { return home }
+        return answer.status == 1 ? nil : home
+    }
+}

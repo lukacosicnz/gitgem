@@ -1,0 +1,5826 @@
+{
+ "diffs": {
+  "quote": {
+   "name": "QuoteService.cs",
+   "folder": "src/AeonMake.Api/Pricing",
+   "text": "@@ 1 1 \n using AeonMake.Api.Data;\n using AeonMake.Api.Models;\n-using AeonMake.Api.Pricing.V2;\n using Microsoft.Extensions.Caching.Memory;\n \n namespace AeonMake.Api.Pricing;\n \n-public sealed class QuoteService\n+public sealed class QuoteService(\n+    IPriceBook prices,\n+    IWallet wallet,\n+    IMemoryCache cache,\n+    TimeProvider clock)\n {\n-    private readonly V2PriceTables _tables;\n-    private readonly IWallet _wallet;\n-\n-    public QuoteService(V2PriceTables tables, IWallet wallet)\n-    {\n-        _tables = tables;\n-        _wallet = wallet;\n-    }\n+    private static readonly TimeSpan Lifetime = TimeSpan.FromMinutes(10);\n \n-    public async Task<Quote> QuoteAsync(string model, int seconds)\n+    public async Task<Quote> QuoteAsync(QuoteRequest request, CancellationToken ct)\n     {\n-        var table = await _tables.LoadAsync(model);\n-        var credits = table.PerSecond * seconds;\n+        var price = await GetPriceAsync(request.Model, ct);\n+        var credits = price.For(request.Seconds, request.Resolution);\n \n-        return new Quote(model, credits);\n+        return new Quote(\n+            request.Model,\n+            credits,\n+            price.Version,\n+            clock.GetUtcNow().Add(Lifetime));\n     }\n@@ 38 37 QuoteService\n     public async Task<Quote> RefreshAsync(Quote quote, CancellationToken ct)\n     {\n-        if (quote.Age > TimeSpan.FromMinutes(30))\n-            return await QuoteAsync(quote.Model, quote.Seconds);\n+        if (quote.ExpiresAt > clock.GetUtcNow())\n+            return quote;\n \n-        return quote;\n+        return await QuoteAsync(quote.ToRequest(), ct);\n     }\n \n-    private decimal Round(decimal credits)\n+    private async ValueTask<ModelPrice> GetPriceAsync(string model, CancellationToken ct)\n     {\n-        return Math.Ceiling(credits * 100) / 100;\n+        var key = $\"price:v3:{model}\";\n+        if (cache.TryGetValue(key, out ModelPrice? hit) && hit is not null)\n+            return hit;\n+\n+        var price = await prices.GetAsync(model, PriceVersion.V3, ct)\n+            ?? throw new UnknownModelException(model);\n+\n+        return cache.Set(key, price, TimeSpan.FromMinutes(1));\n     }\n@@ 64 71 QuoteService\n     public decimal ApplyDiscount(decimal credits, Plan plan)\n     {\n-        if (plan == Plan.Pro) return credits * 0.9m;\n-        if (plan == Plan.Team) return credits * 0.8m;\n-        return credits;\n+        var rate = plan switch\n+        {\n+            Plan.Pro => 0.90m,\n+            Plan.Team => 0.80m,\n+            _ => 1m,\n+        };\n+\n+        return decimal.Round(credits * rate, 2, MidpointRounding.ToPositiveInfinity);\n     }\n \n-    public Task<bool> CanAffordAsync(Guid userId, decimal credits)\n+    public async Task<bool> CanAffordAsync(Guid userId, decimal credits, CancellationToken ct)\n     {\n-        return _wallet.HasAsync(userId, credits);\n+        var balance = await wallet.GetBalanceAsync(userId, ct);\n+        return balance.Available >= credits;\n     }\n }"
+  },
+  "book": {
+   "name": "PriceBook.cs",
+   "folder": "src/AeonMake.Api/Pricing",
+   "text": "@@ 9 9 PriceBook\n public sealed class PriceBook(AppDb db) : IPriceBook\n {\n-    public Task<ModelPrice?> GetAsync(string model)\n+    public Task<ModelPrice?> GetAsync(string model, PriceVersion version, CancellationToken ct)\n     {\n         return db.ModelPrices\n             .AsNoTracking()\n-            .FirstOrDefaultAsync(p => p.Model == model);\n+            .Where(p => p.Model == model && p.Version == version)\n+            .OrderByDescending(p => p.EffectiveFrom)\n+            .FirstOrDefaultAsync(ct);\n     }\n }"
+  },
+  "version": {
+   "name": "PriceVersion.cs",
+   "folder": "src/AeonMake.Api/Pricing",
+   "text": "@@ 0 1 \n+namespace AeonMake.Api.Pricing;\n+\n+public enum PriceVersion\n+{\n+    V2 = 2,\n+    V3 = 3,\n+}"
+  },
+  "v2": {
+   "name": "V2PriceTables.cs",
+   "folder": "src/AeonMake.Api/Pricing/V2",
+   "text": "@@ 1 0 \n-namespace AeonMake.Api.Pricing.V2;\n-\n-public sealed class V2PriceTables(AppDb db)\n-{\n-    private readonly Dictionary<string, V2PriceTable> _loaded = new();\n-\n-    public async Task<V2PriceTable> LoadAsync(string model)\n-    {\n-        if (_loaded.TryGetValue(model, out var hit)) return hit;\n-\n-        var table = await db.V2Prices.SingleAsync(p => p.Model == model);\n-        return _loaded[model] = table;\n-    }\n-}"
+  },
+  "genbtn": {
+   "name": "GenerateButton.tsx",
+   "folder": "src/studio",
+   "text": "@@ 8 8 GenerateButton\n export function GenerateButton({ request, onStart }: Props) {\n-  const price = usePriceTable(request.model);\n-  const credits = price ? price.perSecond * request.seconds : null;\n+  const { quote, isLoading } = useQuote(request);\n \n   return (\n-    <Button onClick={onStart} disabled={!credits}>\n-      Generate\n+    <Button onClick={() => onStart(quote)} disabled={isLoading || !quote}>\n+      {quote ? `Generate, ${quote.credits} credits` : \"Generate\"}\n     </Button>\n   );\n }\n@@ 31 30 QuoteBadge\n-export function QuoteBadge({ credits }: { credits: number }) {\n-  return <span className=\"badge\">{credits} cr</span>;\n+export function QuoteBadge({ quote }: { quote: Quote }) {\n+  const expired = useExpired(quote.expiresAt);\n+  return (\n+    <span className={cn(\"badge\", expired && \"badge-stale\")}>\n+      {quote.credits} credits\n+    </span>\n+  );\n }"
+  },
+  "qctl": {
+   "name": "QuoteController.cs",
+   "folder": "src/AeonMake.Api/Controllers",
+   "text": "@@ 22 22 QuoteController\n     [HttpPost(\"quote\")]\n-    public async Task<IActionResult> Quote([FromBody] QuoteBody body)\n+    public async Task<IActionResult> Quote([FromBody] QuoteBody body, CancellationToken ct)\n     {\n-        var quote = await quotes.QuoteAsync(body.Model, body.Seconds);\n-        return Ok(quote);\n+        var quote = await quotes.QuoteAsync(body.ToRequest(), ct);\n+        if (quote.Credits >= options.AskAbove)\n+            return Ok(PriceQuestion.From(quote));\n+\n+        return Ok(QuoteResponse.From(quote));\n     }"
+  },
+  "question": {
+   "name": "PriceQuestion.tsx",
+   "folder": "src/studio",
+   "text": "@@ 1 1 \n+import { useState } from \"react\";\n import { Dialog } from \"@/ui/dialog\";\n import type { Quote } from \"@/api/quotes\";\n \n-export function PriceNotice({ quote }: { quote: Quote }) {\n-  return <p>This costs {quote.credits} credits.</p>;\n+export function PriceQuestion({ quote, onAnswer }: Props) {\n+  const [remember, setRemember] = useState(false);\n+\n+  return (\n+    <Dialog title={`Spend ${quote.credits} credits?`}>\n+      <Checkbox checked={remember} onChange={setRemember}>\n+        Do not ask again under {quote.credits}\n+      </Checkbox>\n+      <Button onClick={() => onAnswer(true, remember)}>Generate</Button>\n+    </Dialog>\n+  );\n }"
+  },
+  "gallery": {
+   "name": "ProductGallery.tsx",
+   "folder": "app/components",
+   "text": "@@ 14 14 ProductGallery\n export function ProductGallery({ media }: { media: Media[] }) {\n-  const [index, setIndex] = useState(0);\n+  const { index, select, swipe } = useGallery(media.length);\n \n   return (\n-    <div className=\"gallery\">\n-      <Image data={media[index].image} sizes=\"100vw\" />\n-      <Thumbs media={media} index={index} onSelect={setIndex} />\n+    <div className=\"gallery\" {...swipe}>\n+      <Image\n+        data={media[index].image}\n+        sizes=\"(min-width: 60em) 50vw, 100vw\"\n+        loading={index === 0 ? \"eager\" : \"lazy\"}\n+      />\n+      <Thumbs media={media} index={index} onSelect={select} />\n     </div>\n   );\n }"
+  },
+  "render": {
+   "name": "render.py",
+   "folder": "pipeline",
+   "text": "@@ 41 41 render_clip\n def render_clip(job: Job, out: Path) -> Path:\n-    cmd = [\"ffmpeg\", \"-i\", str(job.source), str(out)]\n-    subprocess.run(cmd, check=True)\n+    cmd = [\n+        \"ffmpeg\", \"-y\",\n+        \"-i\", str(job.source),\n+        \"-vf\", f\"scale={job.width}:-2,fps={job.fps}\",\n+        \"-c:v\", \"h264_videotoolbox\", \"-b:v\", \"12M\",\n+        str(out),\n+    ]\n+    run_with_retry(cmd, attempts=2, timeout=job.timeout)\n     return out"
+  },
+  "schema": {
+   "name": "schema.js",
+   "folder": "inspector",
+   "text": "@@ 1 1 \n-export const FIELDS = {\n-  text: [\"content\", \"font\", \"size\"],\n-  image: [\"src\", \"fit\"],\n-};\n+export const schema = {\n+  text: group(\"Text\", [\n+    field(\"content\", \"textarea\"),\n+    field(\"font\", \"font\"),\n+    field(\"size\", \"number\", { min: 8, max: 400 }),\n+  ]),\n+  image: group(\"Image\", [\n+    field(\"src\", \"asset\"),\n+    field(\"fit\", \"select\", { options: [\"cover\", \"contain\"] }),\n+  ]),\n+};\n \n export function fieldsFor(type) {\n-  return FIELDS[type] || [];\n+  return schema[type]?.fields ?? [];\n }"
+  },
+  "remotion": {
+   "name": "config.json",
+   "folder": ".remotion",
+   "text": "@@ 0 1 \n+{\n+  \"browser\": \"chrome-headless-shell\",\n+  \"concurrency\": 4,\n+  \"pixelFormat\": \"yuv420p\"\n+}"
+  },
+  "env": {
+   "name": ".env.control-plane.local",
+   "folder": "",
+   "text": "@@ 0 1 \n+CONTROL_PLANE_URL=••••••••••••••••\n+CONTROL_PLANE_TOKEN=••••••••••••••••"
+  },
+  "review": {
+   "name": "index.html",
+   "folder": "review",
+   "text": "@@ 0 1 \n+<!doctype html>\n+<title>Still review</title>\n+<link rel=\"stylesheet\" href=\"review.css\">\n+<main id=\"stills\"></main>\n+<script src=\"review.js\"></script>"
+  },
+  "scrape": {
+   "name": "content.js",
+   "folder": "extension",
+   "text": "@@ 0 1 \n+const listings = [...document.querySelectorAll(\"[data-listing]\")];\n+\n+for (const el of listings) {\n+  const price = Number(el.dataset.price);\n+  el.classList.toggle(\"over-budget\", price > settings.maxRent);\n+}"
+  },
+  "sleep": {
+   "name": "SleepController.swift",
+   "folder": "TurboSleep",
+   "text": "@@ 18 18 SleepController\n     func prevent() {\n-        let flags = IOOptionBits(kIOPMAssertionLevelOn)\n+        let flags = IOPMAssertionLevel(kIOPMAssertionLevelOn)\n         IOPMAssertionCreateWithName(type, flags, reason, &id)\n     }"
+  },
+  "images": {
+   "name": "build-responsive-images.py",
+   "folder": "scripts",
+   "text": "@@ 27 27 build\n-WIDTHS = [480, 960, 1440]\n+WIDTHS = [360, 480, 720, 960, 1440, 1920]\n \n def build(src: Path) -> list[Path]:\n     out = []\n     for w in WIDTHS:\n-        dst = OUT / f\"{src.stem}-{w}.jpg\"\n-        resize(src, dst, w)\n+        if w > width_of(src):\n+            continue\n+        dst = OUT / f\"{src.stem}-{w}.webp\"\n+        resize(src, dst, w, quality=82)\n         out.append(dst)\n     return out"
+  },
+  "queue": {
+   "name": "UpscaleQueue.cs",
+   "folder": "src/AeonMake.Api/Upscale",
+   "text": "@@ 33 33 UpscaleQueue\n     public async Task<GpuPool> PickPoolAsync(UpscaleJob job, CancellationToken ct)\n     {\n-        return await pools.FirstAvailableAsync(ct);\n+        var open = await pools.ListOpenAsync(ct);\n+        return open\n+            .Where(p => p.FreeMemory >= job.RequiredMemory)\n+            .OrderBy(p => p.CreditsPerSecond)\n+            .ThenBy(p => p.QueueLength)\n+            .FirstOrDefault()\n+            ?? throw new NoCapacityException(job.Id);\n     }\n@@ 58 65 UpscaleQueue\n     private async Task RunAsync(UpscaleJob job, CancellationToken ct)\n     {\n-        await worker.StartAsync(job, ct);\n+        var pool = await PickPoolAsync(job, ct);\n+        await worker.StartAsync(job, pool, ct);\n+        metrics.Started(pool.Name, job.Model);\n     }"
+  },
+  "expiry": {
+   "name": "QuoteResponse.cs",
+   "folder": "src/AeonMake.Api/Models",
+   "text": "@@ 5 5 QuoteResponse\n public sealed record QuoteResponse(\n     string Model,\n-    decimal Credits)\n+    decimal Credits,\n+    DateTimeOffset ExpiresAt)\n {\n     public static QuoteResponse From(Quote quote) =>\n-        new(quote.Model, quote.Credits);\n+        new(quote.Model, quote.Credits, quote.ExpiresAt);\n }"
+  },
+  "currency": {
+   "name": "RenewalCurrency.cs",
+   "folder": "src/Billing",
+   "text": "@@ 19 19 RenewalCurrency\n     public Money Resolve(Renewal renewal)\n     {\n-        return new Money(renewal.Amount, \"USD\");\n+        var currency = renewal.Storefront?.Currency ?? renewal.LastPaid.Currency;\n+        return new Money(renewal.Amount, currency);\n     }\n \n     public bool SameAsLast(Renewal renewal) =>\n-        renewal.Currency == \"USD\";\n+        Resolve(renewal).Currency == renewal.LastPaid.Currency;"
+  },
+  "match": {
+   "name": "PurchaseMatcher.cs",
+   "folder": "src/Attribution",
+   "text": "@@ 26 26 PurchaseMatcher\n     public async Task<Install?> MatchAsync(Purchase purchase, CancellationToken ct)\n     {\n-        return await installs.LatestAsync(purchase.UserId, ct);\n+        var window = purchase.At.AddDays(-options.WindowDays);\n+        var found = await installs.SinceAsync(purchase.UserId, window, ct);\n+        return found.MaxBy(i => i.At);\n     }\n@@ 44 46 PurchaseMatcher\n-    public Task SendAsync(Purchase purchase) => meta.SendAsync(purchase);\n+    public async Task SendAsync(Purchase purchase, CancellationToken ct)\n+    {\n+        if (await sent.ContainsAsync(purchase.Id, ct)) return;\n+        await meta.SendAsync(purchase, ct);\n+        await sent.AddAsync(purchase.Id, ct);\n+    }"
+  },
+  "dedupe": {
+   "name": "EventDeduper.cs",
+   "folder": "src/Events",
+   "text": "@@ 12 12 EventDeduper\n     public async Task<bool> IsNewAsync(Event e, CancellationToken ct)\n     {\n-        return !await db.Events.AnyAsync(x => x.Id == e.Id, ct);\n+        var key = $\"event:{e.Source}:{e.Id}\";\n+        return await redis.SetIfMissingAsync(key, Ttl, ct);\n     }"
+  },
+  "studio": {
+   "name": "StudioPage.tsx",
+   "folder": "src/studio",
+   "text": "@@ 11 11 StudioPage\n export function StudioPage() {\n-  const [projectId, setProjectId] = useState<string>();\n+  const [projectId, setProjectId] = useLastProject();\n   const { data: projects } = useProjects();\n \n   useEffect(() => {\n-    if (!projectId && projects?.length) setProjectId(projects[0].id);\n+    if (!projects?.length) return;\n+    if (projects.some((p) => p.id === projectId)) return;\n+    setProjectId(projects[0].id);\n   }, [projects, projectId]);\n@@ 40 42 StudioPage\n-  return <Canvas key={projectId} projectId={projectId} />;\n+  return (\n+    <Suspense fallback={<CanvasSkeleton />}>\n+      <Canvas key={projectId} projectId={projectId} />\n+    </Suspense>\n+  );\n }"
+  },
+  "quiz": {
+   "name": "steps.ts",
+   "folder": "src/quiz",
+   "text": "@@ 3 3 steps\n export const steps: Step[] = [\n   goal,\n-  age,\n-  gender,\n   habits,\n-  pastAttempts,\n   schedule,\n+  motivation,\n   reminders,\n-  summary,\n   paywall,\n ];\n@@ 24 20 nextStep\n export function nextStep(id: StepId, answers: Answers) {\n   const i = steps.findIndex((s) => s.id === id);\n-  return steps[i + 1];\n+  return steps.slice(i + 1).find((s) => !s.skip?.(answers));\n }"
+  },
+  "spend": {
+   "name": "rollup.py",
+   "folder": "metrics",
+   "text": "@@ 17 17 spend_by_channel\n-def spend_by_channel(day):\n-    rows = db.query(\"select channel, sum(spend) from ads where day = %s group by 1\", day)\n-    return dict(rows)\n+@cached(ttl=900)\n+def spend_by_channel(start: date, end: date) -> dict[str, Decimal]:\n+    rows = db.query(SPEND_BY_CHANNEL, {\"start\": start, \"end\": end})\n+    return {r.channel: r.spend for r in rows}\n@@ 44 45 revenue_by_day\n-def revenue_by_day(day):\n-    return db.scalar(REVENUE, day) or 0\n+@cached(ttl=900)\n+def revenue_by_day(start: date, end: date) -> list[Point]:\n+    rows = db.query(REVENUE_BY_DAY, {\"start\": start, \"end\": end})\n+    return fill_missing_days(rows, start, end)"
+  },
+  "hero": {
+   "name": "Hero.tsx",
+   "folder": "src/sections",
+   "text": "@@ 9 9 Hero\n export function Hero({ variant }: { variant: Variant }) {\n   return (\n     <section className=\"hero\">\n-      <video src=\"/hero.mp4\" autoPlay muted loop />\n-      <h1>{copy.headline}</h1>\n+      <video poster=\"/hero.webp\" autoPlay muted loop playsInline>\n+        <source src=\"/hero.av1.mp4\" type=\"video/mp4; codecs=av01\" />\n+        <source src=\"/hero.h264.mp4\" type=\"video/mp4\" />\n+      </video>\n+      <h1>{copy.headlines[variant]}</h1>\n       <StoreBadges />\n     </section>\n   );\n }"
+  },
+  "intro": {
+   "name": "HomeIntro.tsx",
+   "folder": "src/home",
+   "text": "@@ 6 6 HomeIntro\n export function HomeIntro() {\n   return (\n     <section className=\"intro\">\n-      <h1>Stories that stay with you</h1>\n-      <p>Parables is an app for short daily stories.</p>\n+      <h1>A short story for every day</h1>\n+      <StoryPreview slug={featured.slug} />\n       <StoreBadges />\n     </section>\n   );\n }"
+  },
+  "stills": {
+   "name": "stills.ts",
+   "folder": "server/lib",
+   "text": "@@ 52 52 makeStill\n-export async function makeStill(scene: Scene, model: string) {\n-  return generate(scene.prompt, { model });\n+export async function makeStill(scene: Scene, model: string): Promise<Still> {\n+  for (const timeout of [90_000, 180_000]) {\n+    const still = await generate(scene.prompt, { model, timeout }).catch(onTimeout);\n+    if (still) return still;\n+  }\n+  throw new StillError(scene.id, model);\n }"
+  },
+  "reader": {
+   "name": "ReaderScreen.tsx",
+   "folder": "src/features/reader",
+   "text": "@@ 28 28 ReaderScreen\n export function ReaderScreen({ storyId }: Props) {\n   const story = useStory(storyId);\n-  const [page, setPage] = useState(0);\n+  const { page, setPage } = useReadingPosition(storyId);\n \n   return (\n-    <Pager page={page} onPageChange={setPage}>\n+    <Pager\n+      page={page}\n+      onPageChange={setPage}\n+      onReachEnd={() => completeStory(storyId)}\n+    >\n       {story.pages.map((p) => (\n         <StoryPage key={p.id} page={p} />\n       ))}\n     </Pager>\n   );\n }"
+  },
+  "syncbar": {
+   "name": "SyncRow.swift",
+   "folder": "Packages/SyncBarKit/Sources",
+   "text": "@@ 12 12 SyncRow\n struct SyncRow: View {\n     let job: SyncJob\n \n     var body: some View {\n         HStack(spacing: 6) {\n-            Image(systemName: \"arrow.triangle.2.circlepath\")\n+            SyncIcon(state: job.state)\n             Text(job.name)\n             Spacer()\n-            Text(\"\\(job.progress)%\")\n+            Text(job.progress, format: .percent.precision(.fractionLength(0)))\n+                .monospacedDigit()\n         }\n+        .contextMenu { SyncActions(job: job) }\n     }\n }"
+  }
+ },
+ "repos": [
+  {
+   "path": "aeonmake/backend",
+   "name": "backend",
+   "group": "aeonmake",
+   "worktrees": [
+    {
+     "name": "v3-price",
+     "branch": "feat/v3-price-question",
+     "work": {
+      "count": 12,
+      "added": 348,
+      "removed": 64,
+      "ago": 12000,
+      "message": "Ask before expensive generations",
+      "unpushed": 0,
+      "hasRemote": true,
+      "secret": false,
+      "files": [
+       {
+        "name": "QuoteController.cs",
+        "folder": "src/AeonMake.Api/Controllers",
+        "kind": "M",
+        "added": 0,
+        "removed": 0,
+        "diff": "qctl"
+       },
+       {
+        "name": "PriceQuestion.cs",
+        "folder": "src/AeonMake.Api/Models",
+        "kind": "A",
+        "added": 38,
+        "removed": 0,
+        "diff": ""
+       },
+       {
+        "name": "QuoteOptions.cs",
+        "folder": "src/AeonMake.Api/Pricing",
+        "kind": "M",
+        "added": 9,
+        "removed": 1,
+        "diff": ""
+       }
+      ]
+     }
+    }
+   ],
+   "work": {
+    "count": 364,
+    "added": 5649,
+    "removed": 14954,
+    "ago": 12000,
+    "message": "Quote generations with v3 prices",
+    "unpushed": 0,
+    "hasRemote": true,
+    "secret": false,
+    "files": [
+     {
+      "name": "QuoteService.cs",
+      "folder": "src/AeonMake.Api/Pricing",
+      "kind": "M",
+      "added": 0,
+      "removed": 0,
+      "diff": "quote"
+     },
+     {
+      "name": "PriceBook.cs",
+      "folder": "src/AeonMake.Api/Pricing",
+      "kind": "M",
+      "added": 0,
+      "removed": 0,
+      "diff": "book"
+     },
+     {
+      "name": "PriceVersion.cs",
+      "folder": "src/AeonMake.Api/Pricing",
+      "kind": "A",
+      "added": 0,
+      "removed": 0,
+      "diff": "version"
+     },
+     {
+      "name": "V2PriceTables.cs",
+      "folder": "src/AeonMake.Api/Pricing/V2",
+      "kind": "D",
+      "added": 0,
+      "removed": 0,
+      "diff": "v2"
+     },
+     {
+      "name": "GenerationController.cs",
+      "folder": "src/AeonMake.Api/Controllers",
+      "kind": "M",
+      "added": 44,
+      "removed": 39,
+      "diff": ""
+     },
+     {
+      "name": "GenerationQueue.cs",
+      "folder": "src/AeonMake.Api/Generation",
+      "kind": "M",
+      "added": 12,
+      "removed": 57,
+      "diff": ""
+     }
+    ]
+   },
+   "hasRemote": true,
+   "stages": [
+    {
+     "name": "main",
+     "ago": 4800,
+     "check": "x",
+     "commits": [
+      {
+       "title": "Return the quote expiry to the studio",
+       "ago": 4800
+      },
+      {
+       "title": "Cache price books for a minute",
+       "ago": 8400
+      }
+     ]
+    },
+    {
+     "name": "dev",
+     "ago": 15600,
+     "check": "ok",
+     "commits": [
+      {
+       "title": "Queue upscales on the cheaper GPU first",
+       "ago": 15600
+      },
+      {
+       "title": "Show the price before a generation starts",
+       "ago": 33600
+      },
+      {
+       "title": "Retry failed uploads twice",
+       "ago": 115200
+      },
+      {
+       "title": "Add end frames to video requests",
+       "ago": 115200
+      },
+      {
+       "title": "Log the provider that served each job",
+       "ago": 201600
+      },
+      {
+       "title": "Refund credits when a job is cancelled",
+       "ago": 201600
+      },
+      {
+       "title": "Add the 1080p upscale preset",
+       "ago": 201600
+      },
+      {
+       "title": "Limit uploads to 200 MB",
+       "ago": 201600
+      },
+      {
+       "title": "Return 409 when a job is already running",
+       "ago": 288000
+      },
+      {
+       "title": "Move signed URLs behind the asset service",
+       "ago": 288000
+      },
+      {
+       "title": "Index jobs by workspace",
+       "ago": 288000
+      },
+      {
+       "title": "Split the upscaler into its own image",
+       "ago": 289700
+      },
+      {
+       "title": "Send the job id with every webhook",
+       "ago": 291400
+      },
+      {
+       "title": "Reject uploads without a workspace",
+       "ago": 293100
+      },
+      {
+       "title": "Move price rounding to one place",
+       "ago": 294800
+      },
+      {
+       "title": "Add the Kling 4.5 provider",
+       "ago": 296500
+      },
+      {
+       "title": "Stream generation events over SSE",
+       "ago": 298200
+      },
+      {
+       "title": "Bump the worker memory limit",
+       "ago": 299900
+      },
+      {
+       "title": "Store provider errors with the job",
+       "ago": 301600
+      },
+      {
+       "title": "Expire signed URLs after an hour",
+       "ago": 303300
+      },
+      {
+       "title": "Add a health check for the queue",
+       "ago": 305000
+      },
+      {
+       "title": "Trim prompts before they are saved",
+       "ago": 306700
+      },
+      {
+       "title": "Share the retry policy across providers",
+       "ago": 308400
+      },
+      {
+       "title": "Delete assets with their project",
+       "ago": 310100
+      },
+      {
+       "title": "Record seconds and resolution per job",
+       "ago": 311800
+      },
+      {
+       "title": "Index assets by created date",
+       "ago": 313500
+      },
+      {
+       "title": "Drop the old credits column",
+       "ago": 315200
+      },
+      {
+       "title": "Validate aspect ratios per model",
+       "ago": 316900
+      },
+      {
+       "title": "Pause the queue during deploys",
+       "ago": 318600
+      },
+      {
+       "title": "Cancel jobs that wait over an hour",
+       "ago": 320300
+      },
+      {
+       "title": "Name upscale containers by model",
+       "ago": 288000
+      }
+     ]
+    },
+    {
+     "name": "production",
+     "ago": 288000,
+     "check": "ok",
+     "commits": [
+      {
+       "title": "Fix the thumbnail size on retina",
+       "ago": 288000
+      },
+      {
+       "title": "Drop the unused jobs view",
+       "ago": 374400
+      },
+      {
+       "title": "Raise the poll interval to 5 seconds",
+       "ago": 374400
+      },
+      {
+       "title": "Cache model lists per region",
+       "ago": 460800
+      }
+     ]
+    }
+   ],
+   "stageFiles": [
+    [
+     {
+      "name": "QuoteResponse.cs",
+      "folder": "src/AeonMake.Api/Models",
+      "kind": "M",
+      "added": 0,
+      "removed": 0,
+      "diff": "expiry"
+     },
+     {
+      "name": "PriceBookCache.cs",
+      "folder": "src/AeonMake.Api/Pricing",
+      "kind": "A",
+      "added": 64,
+      "removed": 0,
+      "diff": ""
+     },
+     {
+      "name": "QuoteController.cs",
+      "folder": "src/AeonMake.Api/Controllers",
+      "kind": "M",
+      "added": 11,
+      "removed": 6,
+      "diff": ""
+     },
+     {
+      "name": "PriceBookCacheTests.cs",
+      "folder": "tests/AeonMake.Api.Tests",
+      "kind": "A",
+      "added": 92,
+      "removed": 0,
+      "diff": ""
+     }
+    ],
+    [
+     {
+      "name": "UpscaleQueue.cs",
+      "folder": "src/AeonMake.Api/Upscale",
+      "kind": "M",
+      "added": 0,
+      "removed": 0,
+      "diff": "queue"
+     },
+     {
+      "name": "VideoRequest.cs",
+      "folder": "src/AeonMake.Api/Models",
+      "kind": "M",
+      "added": 38,
+      "removed": 9,
+      "diff": ""
+     },
+     {
+      "name": "UploadRetryPolicy.cs",
+      "folder": "src/AeonMake.Api/Storage",
+      "kind": "A",
+      "added": 47,
+      "removed": 0,
+      "diff": ""
+     },
+     {
+      "name": "JobRefund.cs",
+      "folder": "src/AeonMake.Api/Jobs",
+      "kind": "A",
+      "added": 58,
+      "removed": 0,
+      "diff": ""
+     },
+     {
+      "name": "JobsController.cs",
+      "folder": "src/AeonMake.Api/Controllers",
+      "kind": "M",
+      "added": 33,
+      "removed": 21,
+      "diff": ""
+     },
+     {
+      "name": "GpuPool.cs",
+      "folder": "src/AeonMake.Api/Upscale",
+      "kind": "M",
+      "added": 24,
+      "removed": 5,
+      "diff": ""
+     }
+    ]
+   ],
+   "stageTotals": [
+    [
+     9,
+     212,
+     48
+    ],
+    [
+     150,
+     14610,
+     1380
+    ]
+   ],
+   "branches": [
+    {
+     "name": "feat/kling-4-5",
+     "glyph": "branch",
+     "ahead": 1,
+     "behind": 1,
+     "conflicts": 0,
+     "ago": 201600,
+     "pull": 0,
+     "added": 27,
+     "removed": 6,
+     "more": 0,
+     "same": false,
+     "commits": [
+      {
+       "hash": "7c1d0aa",
+       "title": "Add the Kling 4.5 provider",
+       "who": "Claude",
+       "ago": 201600
+      }
+     ],
+     "files": [
+      {
+       "name": "ProviderClient.cs",
+       "folder": "src/AeonMake.Api/Providers",
+       "kind": "M",
+       "added": 27,
+       "removed": 6,
+       "diff": ""
+      }
+     ],
+     "cards": []
+    }
+   ]
+  },
+  {
+   "path": "aeonmake/frontend",
+   "name": "frontend",
+   "group": "aeonmake",
+   "worktrees": [
+    {
+     "name": "v3-price",
+     "branch": "feat/v3-price-question",
+     "work": {
+      "count": 16,
+      "added": 254,
+      "removed": 59,
+      "ago": 12000,
+      "message": "Add the price question dialog",
+      "unpushed": 0,
+      "hasRemote": true,
+      "secret": false,
+      "files": [
+       {
+        "name": "PriceQuestion.tsx",
+        "folder": "src/studio",
+        "kind": "M",
+        "added": 0,
+        "removed": 0,
+        "diff": "question"
+       },
+       {
+        "name": "usePriceQuestion.ts",
+        "folder": "src/studio",
+        "kind": "A",
+        "added": 57,
+        "removed": 0,
+        "diff": ""
+       },
+       {
+        "name": "dialog.css",
+        "folder": "src/ui",
+        "kind": "M",
+        "added": 18,
+        "removed": 4,
+        "diff": ""
+       }
+      ]
+     }
+    },
+    {
+     "name": "studio-quadrant",
+     "branch": "feat/studio-quadrant-arrows",
+     "work": {
+      "count": 16,
+      "added": 254,
+      "removed": 59,
+      "ago": 12000,
+      "message": "Add the price question dialog",
+      "unpushed": 0,
+      "hasRemote": true,
+      "secret": false,
+      "files": [
+       {
+        "name": "PriceQuestion.tsx",
+        "folder": "src/studio",
+        "kind": "M",
+        "added": 0,
+        "removed": 0,
+        "diff": "question"
+       },
+       {
+        "name": "usePriceQuestion.ts",
+        "folder": "src/studio",
+        "kind": "A",
+        "added": 57,
+        "removed": 0,
+        "diff": ""
+       },
+       {
+        "name": "dialog.css",
+        "folder": "src/ui",
+        "kind": "M",
+        "added": 18,
+        "removed": 4,
+        "diff": ""
+       }
+      ]
+     }
+    }
+   ],
+   "work": {
+    "count": 240,
+    "added": 3120,
+    "removed": 2204,
+    "ago": 12000,
+    "message": "Show the v3 price on the Generate button",
+    "unpushed": 0,
+    "hasRemote": true,
+    "secret": false,
+    "files": [
+     {
+      "name": "GenerateButton.tsx",
+      "folder": "src/studio",
+      "kind": "M",
+      "added": 0,
+      "removed": 0,
+      "diff": "genbtn"
+     },
+     {
+      "name": "useQuote.ts",
+      "folder": "src/api",
+      "kind": "A",
+      "added": 48,
+      "removed": 0,
+      "diff": ""
+     },
+     {
+      "name": "StudioToolbar.tsx",
+      "folder": "src/studio",
+      "kind": "M",
+      "added": 31,
+      "removed": 64,
+      "diff": ""
+     },
+     {
+      "name": "priceTable.ts",
+      "folder": "src/lib",
+      "kind": "D",
+      "added": 0,
+      "removed": 212,
+      "diff": ""
+     }
+    ]
+   },
+   "hasRemote": true,
+   "stages": [
+    {
+     "name": "main",
+     "ago": 4800,
+     "check": "ok",
+     "commits": []
+    },
+    {
+     "name": "dev",
+     "ago": 4800,
+     "check": "ok",
+     "commits": [
+      {
+       "title": "Open the studio on the last project",
+       "ago": 4800
+      },
+      {
+       "title": "Keep the prompt when switching models",
+       "ago": 30000
+      },
+      {
+       "title": "Show a spinner while the quote loads",
+       "ago": 115200
+      },
+      {
+       "title": "Group assets by day",
+       "ago": 115200
+      },
+      {
+       "title": "Fix focus order in the upload dialog",
+       "ago": 201600
+      },
+      {
+       "title": "Remember the last aspect ratio",
+       "ago": 201600
+      },
+      {
+       "title": "Split the upscaler into its own image",
+       "ago": 203300
+      },
+      {
+       "title": "Send the job id with every webhook",
+       "ago": 205000
+      },
+      {
+       "title": "Reject uploads without a workspace",
+       "ago": 206700
+      },
+      {
+       "title": "Move price rounding to one place",
+       "ago": 208400
+      },
+      {
+       "title": "Add the Kling 4.5 provider",
+       "ago": 210100
+      },
+      {
+       "title": "Stream generation events over SSE",
+       "ago": 211800
+      },
+      {
+       "title": "Bump the worker memory limit",
+       "ago": 213500
+      },
+      {
+       "title": "Store provider errors with the job",
+       "ago": 215200
+      },
+      {
+       "title": "Expire signed URLs after an hour",
+       "ago": 216900
+      },
+      {
+       "title": "Add a health check for the queue",
+       "ago": 218600
+      },
+      {
+       "title": "Trim prompts before they are saved",
+       "ago": 220300
+      },
+      {
+       "title": "Share the retry policy across providers",
+       "ago": 222000
+      },
+      {
+       "title": "Delete assets with their project",
+       "ago": 223700
+      },
+      {
+       "title": "Record seconds and resolution per job",
+       "ago": 225400
+      },
+      {
+       "title": "Index assets by created date",
+       "ago": 227100
+      },
+      {
+       "title": "Drop the old credits column",
+       "ago": 228800
+      },
+      {
+       "title": "Validate aspect ratios per model",
+       "ago": 230500
+      }
+     ]
+    },
+    {
+     "name": "production",
+     "ago": 288000,
+     "check": "ok",
+     "commits": [
+      {
+       "title": "Lazy-load the asset grid",
+       "ago": 288000
+      },
+      {
+       "title": "Fix the sidebar width on small screens",
+       "ago": 374400
+      }
+     ]
+    }
+   ],
+   "stageFiles": [
+    [],
+    [
+     {
+      "name": "StudioPage.tsx",
+      "folder": "src/studio",
+      "kind": "M",
+      "added": 0,
+      "removed": 0,
+      "diff": "studio"
+     },
+     {
+      "name": "useLastProject.ts",
+      "folder": "src/studio",
+      "kind": "A",
+      "added": 31,
+      "removed": 0,
+      "diff": ""
+     },
+     {
+      "name": "AssetGrid.tsx",
+      "folder": "src/assets",
+      "kind": "M",
+      "added": 84,
+      "removed": 57,
+      "diff": ""
+     },
+     {
+      "name": "UploadDialog.tsx",
+      "folder": "src/assets",
+      "kind": "M",
+      "added": 29,
+      "removed": 18,
+      "diff": ""
+     },
+     {
+      "name": "studio.css",
+      "folder": "src/studio",
+      "kind": "M",
+      "added": 40,
+      "removed": 66,
+      "diff": ""
+     }
+    ]
+   ],
+   "stageTotals": [
+    [
+     0,
+     0,
+     0
+    ],
+    [
+     105,
+     7034,
+     1818
+    ]
+   ],
+   "merged": [
+    {
+     "name": "feat/frontend-currency",
+     "ago": 320,
+     "remote": 1
+    }
+   ]
+  },
+  {
+   "path": "akl_flatmates_wanted",
+   "name": "akl_flatmates_wanted",
+   "group": "",
+   "worktrees": [],
+   "work": {
+    "count": 14,
+    "added": 812,
+    "removed": 0,
+    "ago": 4435200,
+    "message": "Initial commit",
+    "unpushed": 0,
+    "hasRemote": false,
+    "secret": false,
+    "files": [
+     {
+      "name": "content.js",
+      "folder": "extension",
+      "kind": "A",
+      "added": 0,
+      "removed": 0,
+      "diff": "scrape"
+     },
+     {
+      "name": "index.html",
+      "folder": "",
+      "kind": "A",
+      "added": 96,
+      "removed": 0,
+      "diff": ""
+     },
+     {
+      "name": "README.md",
+      "folder": "",
+      "kind": "A",
+      "added": 22,
+      "removed": 0,
+      "diff": ""
+     }
+    ]
+   },
+   "hasRemote": false
+  },
+  {
+   "path": "archived/TurboSleep",
+   "name": "TurboSleep",
+   "group": "archived",
+   "worktrees": [],
+   "work": {
+    "count": 2,
+    "added": 2,
+    "removed": 2,
+    "ago": 3225600,
+    "message": "Fix assertion level type",
+    "unpushed": 0,
+    "hasRemote": true,
+    "secret": false,
+    "files": [
+     {
+      "name": "SleepController.swift",
+      "folder": "TurboSleep",
+      "kind": "M",
+      "added": 0,
+      "removed": 0,
+      "diff": "sleep"
+     }
+    ]
+   },
+   "hasRemote": true
+  },
+  {
+   "path": "cove-edition",
+   "name": "cove-edition",
+   "group": "",
+   "worktrees": [],
+   "work": {
+    "count": 38,
+    "added": 2518,
+    "removed": 4270,
+    "ago": 15600,
+    "message": "Swipeable product gallery",
+    "unpushed": 0,
+    "hasRemote": false,
+    "secret": false,
+    "files": [
+     {
+      "name": "ProductGallery.tsx",
+      "folder": "app/components",
+      "kind": "M",
+      "added": 0,
+      "removed": 0,
+      "diff": "gallery"
+     },
+     {
+      "name": "useGallery.ts",
+      "folder": "app/hooks",
+      "kind": "A",
+      "added": 61,
+      "removed": 0,
+      "diff": ""
+     },
+     {
+      "name": "gallery.css",
+      "folder": "app/styles",
+      "kind": "M",
+      "added": 40,
+      "removed": 113,
+      "diff": ""
+     }
+    ]
+   },
+   "hasRemote": false
+  },
+  {
+   "path": "cove-edition/hydrogen",
+   "name": "hydrogen",
+   "group": "cove-edition",
+   "worktrees": [],
+   "work": null,
+   "hasRemote": false
+  },
+  {
+   "path": "ecom/video-creative-pipeline",
+   "name": "video-creative-pipeline",
+   "group": "ecom",
+   "worktrees": [],
+   "work": {
+    "count": 12,
+    "added": 1259,
+    "removed": 235,
+    "ago": 13824000,
+    "message": "Render with hardware encoding and retries",
+    "unpushed": 0,
+    "hasRemote": true,
+    "secret": false,
+    "files": [
+     {
+      "name": "render.py",
+      "folder": "pipeline",
+      "kind": "M",
+      "added": 0,
+      "removed": 0,
+      "diff": "render"
+     },
+     {
+      "name": "retry.py",
+      "folder": "pipeline",
+      "kind": "A",
+      "added": 44,
+      "removed": 0,
+      "diff": ""
+     },
+     {
+      "name": "README.md",
+      "folder": "",
+      "kind": "M",
+      "added": 12,
+      "removed": 3,
+      "diff": ""
+     }
+    ]
+   },
+   "hasRemote": true
+  },
+  {
+   "path": "ecom/video-creative-suite",
+   "name": "video-creative-suite",
+   "group": "ecom",
+   "worktrees": [
+    {
+     "name": "inspector-refactor",
+     "branch": "inspector-schema-refactor",
+     "work": {
+      "count": 27,
+      "added": 5895,
+      "removed": 9219,
+      "ago": 6854400,
+      "message": "Describe inspector fields as a schema",
+      "unpushed": 0,
+      "hasRemote": true,
+      "secret": false,
+      "files": [
+       {
+        "name": "schema.js",
+        "folder": "inspector",
+        "kind": "M",
+        "added": 0,
+        "removed": 0,
+        "diff": "schema"
+       },
+       {
+        "name": "fields.js",
+        "folder": "inspector",
+        "kind": "A",
+        "added": 140,
+        "removed": 0,
+        "diff": ""
+       },
+       {
+        "name": "inspector.css",
+        "folder": "styles",
+        "kind": "M",
+        "added": 22,
+        "removed": 96,
+        "diff": ""
+       }
+      ]
+     }
+    }
+   ],
+   "work": {
+    "count": 1,
+    "added": 5,
+    "removed": 0,
+    "ago": 2620800,
+    "message": "Add Remotion config",
+    "unpushed": 15,
+    "hasRemote": true,
+    "secret": false,
+    "files": [
+     {
+      "name": "config.json",
+      "folder": ".remotion",
+      "kind": "A",
+      "added": 0,
+      "removed": 0,
+      "diff": "remotion"
+     }
+    ]
+   },
+   "hasRemote": true,
+   "idle": [
+    "elated-clarke-39c8b1",
+    "happy-bell-deceb6",
+    "lucid-pike-592491"
+   ],
+   "merged": [
+    {
+     "name": "feat/video-currency",
+     "ago": 320,
+     "remote": 1
+    },
+    {
+     "name": "fix/webhook-order",
+     "ago": 1100,
+     "remote": 1
+    },
+    {
+     "name": "perf/cohort-index",
+     "ago": 1100,
+     "remote": 1
+    },
+    {
+     "name": "feat/install-window",
+     "ago": 1100,
+     "remote": 1
+    },
+    {
+     "name": "feat/paywall-variants",
+     "ago": 1100,
+     "remote": 1
+    }
+   ]
+  },
+  {
+   "path": "parables/Backend",
+   "name": "Backend",
+   "group": "parables",
+   "worktrees": [
+    {
+     "name": "meta-att-fingerprint",
+     "branch": "feature/meta-att-independent-purchases",
+     "work": null
+    }
+   ],
+   "work": null,
+   "hasRemote": true,
+   "stages": [
+    {
+     "name": "main",
+     "ago": 380,
+     "check": "ok",
+     "commits": [
+      {
+       "title": "Match purchases to the install that caused them",
+       "ago": 380
+      },
+      {
+       "title": "Skip events that were already sent",
+       "ago": 2480
+      },
+      {
+       "title": "Batch cohort queries by week",
+       "ago": 8400
+      },
+      {
+       "title": "Store the storefront country on trials",
+       "ago": 19200
+      },
+      {
+       "title": "Backfill missing renewal currencies",
+       "ago": 33600
+      },
+      {
+       "title": "Split the webhook queue by store",
+       "ago": 115200
+      },
+      {
+       "title": "Add an index for cohort lookups",
+       "ago": 115200
+      },
+      {
+       "title": "Split the upscaler into its own image",
+       "ago": 116900
+      },
+      {
+       "title": "Send the job id with every webhook",
+       "ago": 118600
+      },
+      {
+       "title": "Reject uploads without a workspace",
+       "ago": 120300
+      },
+      {
+       "title": "Move price rounding to one place",
+       "ago": 122000
+      },
+      {
+       "title": "Add the Kling 4.5 provider",
+       "ago": 123700
+      },
+      {
+       "title": "Stream generation events over SSE",
+       "ago": 125400
+      },
+      {
+       "title": "Bump the worker memory limit",
+       "ago": 127100
+      },
+      {
+       "title": "Store provider errors with the job",
+       "ago": 128800
+      },
+      {
+       "title": "Expire signed URLs after an hour",
+       "ago": 130500
+      },
+      {
+       "title": "Add a health check for the queue",
+       "ago": 132200
+      },
+      {
+       "title": "Trim prompts before they are saved",
+       "ago": 133900
+      },
+      {
+       "title": "Share the retry policy across providers",
+       "ago": 135600
+      },
+      {
+       "title": "Delete assets with their project",
+       "ago": 137300
+      },
+      {
+       "title": "Record seconds and resolution per job",
+       "ago": 139000
+      },
+      {
+       "title": "Index assets by created date",
+       "ago": 140700
+      },
+      {
+       "title": "Drop the old credits column",
+       "ago": 142400
+      },
+      {
+       "title": "Validate aspect ratios per model",
+       "ago": 144100
+      },
+      {
+       "title": "Pause the queue during deploys",
+       "ago": 145800
+      },
+      {
+       "title": "Cancel jobs that wait over an hour",
+       "ago": 147500
+      },
+      {
+       "title": "Split the upscaler into its own image",
+       "ago": 149200
+      },
+      {
+       "title": "Send the job id with every webhook",
+       "ago": 150900
+      },
+      {
+       "title": "Reject uploads without a workspace",
+       "ago": 152600
+      },
+      {
+       "title": "Move price rounding to one place",
+       "ago": 154300
+      },
+      {
+       "title": "Add the Kling 4.5 provider",
+       "ago": 156000
+      },
+      {
+       "title": "Stream generation events over SSE",
+       "ago": 157700
+      },
+      {
+       "title": "Bump the worker memory limit",
+       "ago": 159400
+      },
+      {
+       "title": "Store provider errors with the job",
+       "ago": 161100
+      },
+      {
+       "title": "Expire signed URLs after an hour",
+       "ago": 162800
+      },
+      {
+       "title": "Add a health check for the queue",
+       "ago": 164500
+      }
+     ]
+    },
+    {
+     "name": "production",
+     "ago": 48000,
+     "check": "ok",
+     "commits": [
+      {
+       "title": "Send trial starts to Meta once",
+       "ago": 201600
+      },
+      {
+       "title": "Move report exports to a worker",
+       "ago": 288000
+      }
+     ],
+     "extra": [
+      {
+       "title": "Restore receipts for refunded trials",
+       "ago": 48000
+      },
+      {
+       "title": "Raise the webhook timeout to 20 seconds",
+       "ago": 48000
+      }
+     ]
+    }
+   ],
+   "stageFiles": [
+    [
+     {
+      "name": "PurchaseMatcher.cs",
+      "folder": "src/Attribution",
+      "kind": "M",
+      "added": 0,
+      "removed": 0,
+      "diff": "match"
+     },
+     {
+      "name": "SentPurchases.cs",
+      "folder": "src/Data",
+      "kind": "A",
+      "added": 44,
+      "removed": 0,
+      "diff": ""
+     },
+     {
+      "name": "CohortQuery.cs",
+      "folder": "src/Reports",
+      "kind": "M",
+      "added": 71,
+      "removed": 38,
+      "diff": ""
+     },
+     {
+      "name": "WebhookQueue.cs",
+      "folder": "src/Webhooks",
+      "kind": "M",
+      "added": 96,
+      "removed": 41,
+      "diff": ""
+     },
+     {
+      "name": "Trial.cs",
+      "folder": "src/Billing",
+      "kind": "M",
+      "added": 12,
+      "removed": 2,
+      "diff": ""
+     },
+     {
+      "name": "RenewalBackfill.cs",
+      "folder": "src/Billing",
+      "kind": "A",
+      "added": 118,
+      "removed": 0,
+      "diff": ""
+     }
+    ]
+   ],
+   "stageTotals": [
+    [
+     170,
+     18050,
+     5616
+    ]
+   ],
+   "branches": [
+    {
+     "name": "feat/event-dedupe",
+     "glyph": "branch",
+     "ahead": 3,
+     "behind": 45,
+     "conflicts": 5,
+     "ago": 320,
+     "pull": 31,
+     "added": 1059,
+     "removed": 151,
+     "more": 27,
+     "same": false,
+     "commits": [
+      {
+       "hash": "8d0c41e",
+       "title": "Drop events we have already stored",
+       "who": "Claude",
+       "ago": 320
+      },
+      {
+       "hash": "2b7f9a0",
+       "title": "Key events by source and id",
+       "who": "Claude",
+       "ago": 1340
+      },
+      {
+       "hash": "c13e5d8",
+       "title": "Add the event deduper",
+       "who": "Claude",
+       "ago": 4800
+      }
+     ],
+     "files": [
+      {
+       "name": "EventDeduper.cs",
+       "folder": "src/Events",
+       "kind": "M",
+       "added": 0,
+       "removed": 0,
+       "diff": "dedupe"
+      },
+      {
+       "name": "EventPipeline.cs",
+       "folder": "src/Events",
+       "kind": "M",
+       "added": 14,
+       "removed": 2,
+       "diff": ""
+      },
+      {
+       "name": "EventStore.cs",
+       "folder": "src/Data",
+       "kind": "M",
+       "added": 31,
+       "removed": 18,
+       "diff": ""
+      },
+      {
+       "name": "Startup.cs",
+       "folder": "src",
+       "kind": "M",
+       "added": 6,
+       "removed": 1,
+       "diff": ""
+      },
+      {
+       "name": "deduper.md",
+       "folder": "docs",
+       "kind": "M",
+       "added": 12,
+       "removed": 4,
+       "diff": ""
+      }
+     ],
+     "cards": [
+      {
+       "name": "EventDeduper.cs",
+       "line": 14,
+       "trunk": [
+        "    var key = $\"event:{e.Id}\";",
+        "    return await redis.SetIfMissingAsync(key, TimeSpan.FromDays(2), ct);"
+       ],
+       "branch": [
+        "    var key = $\"event:{e.Source}:{e.Id}\";",
+        "    return await redis.SetIfMissingAsync(key, Ttl, ct);"
+       ],
+       "answer": [
+        "    var key = $\"event:{e.Source}:{e.Id}\";",
+        "    return await redis.SetIfMissingAsync(key, TimeSpan.FromDays(2), ct);"
+       ]
+      },
+      {
+       "name": "EventPipeline.cs",
+       "line": 41,
+       "trunk": [
+        "    services.AddSingleton<IEventSink, BatchedSink>();"
+       ],
+       "branch": [
+        "    services.AddSingleton<EventDeduper>();",
+        "    services.AddSingleton<IEventSink, DedupedSink>();"
+       ],
+       "answer": [
+        "    services.AddSingleton<EventDeduper>();",
+        "    services.AddSingleton<BatchedSink>();",
+        "    services.AddSingleton<IEventSink, DedupedSink>();"
+       ]
+      },
+      {
+       "name": "EventStore.cs",
+       "line": 88,
+       "trunk": [
+        "    await db.Events.AddRangeAsync(batch, ct);"
+       ],
+       "branch": [
+        "    await db.Events.AddAsync(e, ct);"
+       ],
+       "answer": [
+        "    await db.Events.AddRangeAsync(batch.Where(deduper.IsNew), ct);"
+       ]
+      },
+      {
+       "name": "Startup.cs",
+       "line": 63,
+       "trunk": [
+        "    app.UseEventPipeline(o => o.BatchSize = 500);"
+       ],
+       "branch": [
+        "    app.UseEventPipeline(o => o.Dedupe = true);"
+       ],
+       "answer": [
+        "    app.UseEventPipeline(o => { o.BatchSize = 500; o.Dedupe = true; });"
+       ]
+      },
+      {
+       "name": "deduper.md",
+       "line": 7,
+       "trunk": [
+        "Events are unique by id for two days."
+       ],
+       "branch": [
+        "Events are unique by source and id."
+       ],
+       "answer": [
+        "Events are unique by source and id for two days."
+       ]
+      }
+     ]
+    },
+    {
+     "name": "fix/renewal-currency",
+     "glyph": "branch",
+     "ahead": 1,
+     "behind": 1,
+     "conflicts": 0,
+     "ago": 680,
+     "pull": 30,
+     "added": 355,
+     "removed": 17,
+     "more": 0,
+     "same": false,
+     "commits": [
+      {
+       "hash": "5fe21b7",
+       "title": "Resolve renewal currency from the storefront",
+       "who": "Claude",
+       "ago": 680
+      }
+     ],
+     "files": [
+      {
+       "name": "RenewalCurrency.cs",
+       "folder": "src/Billing",
+       "kind": "M",
+       "added": 0,
+       "removed": 0,
+       "diff": "currency"
+      },
+      {
+       "name": "RenewalCurrencyTests.cs",
+       "folder": "tests/Billing",
+       "kind": "A",
+       "added": 338,
+       "removed": 0,
+       "diff": ""
+      }
+     ],
+     "cards": []
+    },
+    {
+     "name": "feature/meta-att-independent-purchases",
+     "glyph": "wt",
+     "ahead": 2,
+     "behind": 57,
+     "conflicts": 6,
+     "ago": 288000,
+     "pull": 0,
+     "added": 180,
+     "removed": 75,
+     "more": 0,
+     "same": false,
+     "commits": [
+      {
+       "hash": "a90417c",
+       "title": "Send purchases without an ATT prompt",
+       "who": "Codex",
+       "ago": 288000
+      },
+      {
+       "hash": "77e0b52",
+       "title": "Match purchases by install window",
+       "who": "Codex",
+       "ago": 288000
+      }
+     ],
+     "files": [
+      {
+       "name": "PurchaseMatcher.cs",
+       "folder": "src/Attribution",
+       "kind": "M",
+       "added": 0,
+       "removed": 0,
+       "diff": "match"
+      },
+      {
+       "name": "MetaClient.cs",
+       "folder": "src/Attribution",
+       "kind": "M",
+       "added": 44,
+       "removed": 12,
+       "diff": ""
+      },
+      {
+       "name": "AttOptions.cs",
+       "folder": "src/Attribution",
+       "kind": "M",
+       "added": 9,
+       "removed": 3,
+       "diff": ""
+      },
+      {
+       "name": "PurchaseSent.cs",
+       "folder": "src/Data",
+       "kind": "M",
+       "added": 21,
+       "removed": 8,
+       "diff": ""
+      },
+      {
+       "name": "Startup.cs",
+       "folder": "src",
+       "kind": "M",
+       "added": 5,
+       "removed": 1,
+       "diff": ""
+      },
+      {
+       "name": "attribution.md",
+       "folder": "docs",
+       "kind": "M",
+       "added": 30,
+       "removed": 11,
+       "diff": ""
+      }
+     ],
+     "cards": [
+      {
+       "name": "PurchaseMatcher.cs",
+       "line": 29,
+       "trunk": [
+        "        return await installs.LatestAsync(purchase.UserId, days: 7, ct);"
+       ],
+       "branch": [
+        "        var window = purchase.At.AddDays(-options.WindowDays);",
+        "        var found = await installs.SinceAsync(purchase.UserId, window, ct);",
+        "        return found.MaxBy(i => i.At);"
+       ],
+       "answer": [
+        "        var window = purchase.At.AddDays(-options.WindowDays);",
+        "        var found = await installs.SinceAsync(purchase.UserId, window, ct);",
+        "        return found.MaxBy(i => i.At);"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "feat/receipt-retry",
+     "glyph": "branch",
+     "ahead": 1,
+     "behind": 59,
+     "conflicts": 8,
+     "ago": 547200,
+     "pull": 29,
+     "added": 943,
+     "removed": 122,
+     "more": 29,
+     "same": false,
+     "commits": [
+      {
+       "hash": "e1b88f3",
+       "title": "Retry receipt checks with backoff",
+       "who": "Claude",
+       "ago": 547200
+      }
+     ],
+     "files": [
+      {
+       "name": "ReceiptClient.cs",
+       "folder": "src/Stores",
+       "kind": "M",
+       "added": 38,
+       "removed": 9,
+       "diff": ""
+      },
+      {
+       "name": "ReceiptPolicy.cs",
+       "folder": "src/Stores",
+       "kind": "M",
+       "added": 22,
+       "removed": 4,
+       "diff": ""
+      },
+      {
+       "name": "StoreOptions.cs",
+       "folder": "src/Stores",
+       "kind": "M",
+       "added": 7,
+       "removed": 2,
+       "diff": ""
+      },
+      {
+       "name": "Startup.cs",
+       "folder": "src",
+       "kind": "M",
+       "added": 4,
+       "removed": 1,
+       "diff": ""
+      }
+     ],
+     "cards": [
+      {
+       "name": "ReceiptClient.cs",
+       "line": 52,
+       "trunk": [
+        "        var response = await stores.PostAsync(store, body, ct);"
+       ],
+       "branch": [
+        "        var response = await retry.ExecuteAsync(",
+        "            token => http.PostAsJsonAsync(url, body, token), ct);"
+       ],
+       "answer": [
+        "        var response = await retry.ExecuteAsync(",
+        "            token => stores.PostAsync(store, body, token), ct);"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "perf/batch-events",
+     "glyph": "branch",
+     "ahead": 1,
+     "behind": 152,
+     "conflicts": 12,
+     "ago": 3830400,
+     "pull": 0,
+     "added": 783,
+     "removed": 37,
+     "more": 18,
+     "same": false,
+     "commits": [
+      {
+       "hash": "0c4d7aa",
+       "title": "Write events in batches of 500",
+       "who": "Codex",
+       "ago": 3830400
+      }
+     ],
+     "files": [
+      {
+       "name": "EventWriter.cs",
+       "folder": "src/Events",
+       "kind": "M",
+       "added": 61,
+       "removed": 14,
+       "diff": ""
+      },
+      {
+       "name": "EventQueue.cs",
+       "folder": "src/Events",
+       "kind": "M",
+       "added": 40,
+       "removed": 6,
+       "diff": ""
+      },
+      {
+       "name": "EventStore.cs",
+       "folder": "src/Data",
+       "kind": "M",
+       "added": 19,
+       "removed": 8,
+       "diff": ""
+      },
+      {
+       "name": "Startup.cs",
+       "folder": "src",
+       "kind": "M",
+       "added": 3,
+       "removed": 1,
+       "diff": ""
+      }
+     ],
+     "cards": [
+      {
+       "name": "EventWriter.cs",
+       "line": 33,
+       "trunk": [
+        "        await queue.WriteAsync(e, ct);"
+       ],
+       "branch": [
+        "        batch.Add(e);",
+        "        if (batch.Count == 500) await FlushAsync(ct);"
+       ],
+       "answer": [
+        "        batch.Add(e);",
+        "        if (batch.Count >= options.BatchSize) await FlushAsync(ct);"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "feat/cohort-export",
+     "glyph": "branch",
+     "ahead": 1,
+     "behind": 174,
+     "conflicts": 28,
+     "ago": 4435200,
+     "pull": 0,
+     "added": 3128,
+     "removed": 862,
+     "more": 69,
+     "same": false,
+     "commits": [
+      {
+       "hash": "94b1f06",
+       "title": "Export cohorts as CSV",
+       "who": "Claude",
+       "ago": 4435200
+      }
+     ],
+     "files": [
+      {
+       "name": "CohortQuery.cs",
+       "folder": "src/Reports",
+       "kind": "M",
+       "added": 120,
+       "removed": 64,
+       "diff": ""
+      },
+      {
+       "name": "CohortExport.cs",
+       "folder": "src/Reports",
+       "kind": "M",
+       "added": 88,
+       "removed": 12,
+       "diff": ""
+      },
+      {
+       "name": "ReportsController.cs",
+       "folder": "src/Controllers",
+       "kind": "M",
+       "added": 41,
+       "removed": 20,
+       "diff": ""
+      },
+      {
+       "name": "Money.cs",
+       "folder": "src/Billing",
+       "kind": "M",
+       "added": 6,
+       "removed": 6,
+       "diff": ""
+      }
+     ],
+     "cards": [
+      {
+       "name": "CohortQuery.cs",
+       "line": 71,
+       "trunk": [
+        "            .GroupBy(t => t.StartedAt.Date)"
+       ],
+       "branch": [
+        "            .GroupBy(t => t.InstalledAt.Date)"
+       ],
+       "answer": [
+        "            .GroupBy(t => basis == Basis.Install ? t.InstalledAt.Date : t.StartedAt.Date)"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "fix/refund-window",
+     "glyph": "branch",
+     "ahead": 1,
+     "behind": 300,
+     "conflicts": 5,
+     "ago": 4435200,
+     "pull": 0,
+     "added": 367,
+     "removed": 8,
+     "more": 11,
+     "same": false,
+     "commits": [
+      {
+       "hash": "3aa6c90",
+       "title": "Count refunds inside the trial window",
+       "who": "Claude",
+       "ago": 4435200
+      }
+     ],
+     "files": [
+      {
+       "name": "RefundPolicy.cs",
+       "folder": "src/Billing",
+       "kind": "M",
+       "added": 24,
+       "removed": 3,
+       "diff": ""
+      },
+      {
+       "name": "RefundJob.cs",
+       "folder": "src/Billing",
+       "kind": "M",
+       "added": 18,
+       "removed": 2,
+       "diff": ""
+      },
+      {
+       "name": "Clock.cs",
+       "folder": "src",
+       "kind": "M",
+       "added": 5,
+       "removed": 1,
+       "diff": ""
+      },
+      {
+       "name": "RefundTests.cs",
+       "folder": "tests/Billing",
+       "kind": "M",
+       "added": 90,
+       "removed": 2,
+       "diff": ""
+      }
+     ],
+     "cards": [
+      {
+       "name": "RefundPolicy.cs",
+       "line": 18,
+       "trunk": [
+        "        refund.At - trial.StartedAt <= TimeSpan.FromDays(14);"
+       ],
+       "branch": [
+        "        refund.At - trial.StartedAt <= trial.Length;"
+       ],
+       "answer": [
+        "        refund.At - trial.StartedAt <= trial.Length + options.Grace;"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "codex/dedupe-installs",
+     "glyph": "merged",
+     "ahead": 2,
+     "behind": 273,
+     "conflicts": 0,
+     "ago": 5644800,
+     "pull": 0,
+     "added": 1052,
+     "removed": 1430,
+     "more": 38,
+     "same": true,
+     "commits": [
+      {
+       "hash": "6d2e1c4",
+       "title": "Remove duplicate installs",
+       "who": "Codex",
+       "ago": 5644800
+      },
+      {
+       "hash": "b05a3f7",
+       "title": "Add a unique index on installs",
+       "who": "Codex",
+       "ago": 5644800
+      }
+     ],
+     "files": [
+      {
+       "name": "InstallStore.cs",
+       "folder": "src/Attribution",
+       "kind": "M",
+       "added": 61,
+       "removed": 140,
+       "diff": ""
+      },
+      {
+       "name": "InstallIndex.sql",
+       "folder": "sql",
+       "kind": "A",
+       "added": 12,
+       "removed": 0,
+       "diff": ""
+      }
+     ],
+     "cards": []
+    }
+   ],
+   "merged": [
+    {
+     "name": "feat/trial-currency",
+     "ago": 320,
+     "remote": 1
+    },
+    {
+     "name": "fix/webhook-order",
+     "ago": 1100,
+     "remote": 1
+    },
+    {
+     "name": "perf/cohort-index",
+     "ago": 1100,
+     "remote": 1
+    },
+    {
+     "name": "feat/install-window",
+     "ago": 1100,
+     "remote": 1
+    },
+    {
+     "name": "feat/paywall-variants",
+     "ago": 1100,
+     "remote": 1
+    },
+    {
+     "name": "perf/report-cache",
+     "ago": 1220,
+     "remote": 1
+    },
+    {
+     "name": "fix/duplicate-trials",
+     "ago": 1340,
+     "remote": 1
+    },
+    {
+     "name": "feat/price-experiments",
+     "ago": 1400,
+     "remote": 1
+    },
+    {
+     "name": "perf/webhook-queue",
+     "ago": 2300,
+     "remote": 1
+    },
+    {
+     "name": "feat/att-prompt-copy",
+     "ago": 2600,
+     "remote": 1
+    },
+    {
+     "name": "fix/timezone-rollup",
+     "ago": 4800,
+     "remote": 1
+    },
+    {
+     "name": "feat/refund-alerts",
+     "ago": 4800,
+     "remote": 1
+    },
+    {
+     "name": "perf/batch-cohorts",
+     "ago": 4800,
+     "remote": 1
+    },
+    {
+     "name": "feat/storefront-country",
+     "ago": 4800,
+     "remote": 1
+    },
+    {
+     "name": "fix/null-receipts",
+     "ago": 4800,
+     "remote": 1
+    },
+    {
+     "name": "feat/weekly-digest",
+     "ago": 4800,
+     "remote": 1
+    },
+    {
+     "name": "perf/lazy-exports",
+     "ago": 4800,
+     "remote": 1
+    },
+    {
+     "name": "feat/plan-changes",
+     "ago": 4800,
+     "remote": 1
+    },
+    {
+     "name": "chore/tidy-migrations",
+     "ago": 8400,
+     "remote": 1
+    },
+    {
+     "name": "fix/renewal-lag",
+     "ago": 8400,
+     "remote": 1
+    },
+    {
+     "name": "feat/trial-nudges",
+     "ago": 8400,
+     "remote": 1
+    },
+    {
+     "name": "perf/index-installs",
+     "ago": 48000,
+     "remote": 1
+    },
+    {
+     "name": "feat/coupon-codes",
+     "ago": 115200,
+     "remote": 1
+    },
+    {
+     "name": "feat/grace-period",
+     "ago": 115200,
+     "remote": 0
+    },
+    {
+     "name": "fix/event-clock",
+     "ago": 201600,
+     "remote": 1
+    },
+    {
+     "name": "perf/stream-reports",
+     "ago": 2620800,
+     "remote": 0
+    },
+    {
+     "name": "feat/channel-costs",
+     "ago": 2620800,
+     "remote": 0
+    },
+    {
+     "name": "fix/late-refunds",
+     "ago": 3225600,
+     "remote": 2
+    },
+    {
+     "name": "feat/ltv-curve",
+     "ago": 3225600,
+     "remote": 2
+    },
+    {
+     "name": "perf/warm-prices",
+     "ago": 3225600,
+     "remote": 2
+    },
+    {
+     "name": "feat/trial-limits",
+     "ago": 3225600,
+     "remote": 1
+    },
+    {
+     "name": "fix/refund-metrics",
+     "ago": 3315600,
+     "remote": 1
+    },
+    {
+     "name": "perf/webhook-retries",
+     "ago": 3405600,
+     "remote": 1
+    },
+    {
+     "name": "chore/receipt-copy",
+     "ago": 3495600,
+     "remote": 2
+    },
+    {
+     "name": "feat/export-labels",
+     "ago": 3585600,
+     "remote": 1
+    },
+    {
+     "name": "fix/install-timeout",
+     "ago": 3675600,
+     "remote": 1
+    },
+    {
+     "name": "perf/cohort-sorting",
+     "ago": 3765600,
+     "remote": 2
+    },
+    {
+     "name": "chore/locale-index",
+     "ago": 3855600,
+     "remote": 1
+    },
+    {
+     "name": "feat/renewal-cache",
+     "ago": 3945600,
+     "remote": 1
+    },
+    {
+     "name": "fix/paywall-limits",
+     "ago": 4035600,
+     "remote": 1
+    },
+    {
+     "name": "perf/trial-metrics",
+     "ago": 4125600,
+     "remote": 1
+    },
+    {
+     "name": "chore/refund-retries",
+     "ago": 4215600,
+     "remote": 2
+    },
+    {
+     "name": "feat/webhook-copy",
+     "ago": 4305600,
+     "remote": 1
+    },
+    {
+     "name": "fix/receipt-labels",
+     "ago": 4395600,
+     "remote": 1
+    },
+    {
+     "name": "perf/export-timeout",
+     "ago": 4485600,
+     "remote": 2
+    },
+    {
+     "name": "chore/install-sorting",
+     "ago": 4575600,
+     "remote": 1
+    },
+    {
+     "name": "feat/cohort-index",
+     "ago": 4665600,
+     "remote": 1
+    },
+    {
+     "name": "fix/locale-cache",
+     "ago": 4755600,
+     "remote": 1
+    },
+    {
+     "name": "perf/renewal-limits",
+     "ago": 4845600,
+     "remote": 1
+    },
+    {
+     "name": "chore/paywall-metrics",
+     "ago": 4935600,
+     "remote": 2
+    },
+    {
+     "name": "feat/trial-retries",
+     "ago": 5025600,
+     "remote": 1
+    },
+    {
+     "name": "fix/refund-copy",
+     "ago": 5115600,
+     "remote": 1
+    },
+    {
+     "name": "perf/webhook-labels",
+     "ago": 5205600,
+     "remote": 2
+    },
+    {
+     "name": "chore/receipt-timeout",
+     "ago": 5295600,
+     "remote": 1
+    },
+    {
+     "name": "feat/export-sorting",
+     "ago": 5385600,
+     "remote": 1
+    },
+    {
+     "name": "fix/install-index",
+     "ago": 5475600,
+     "remote": 1
+    },
+    {
+     "name": "perf/cohort-cache",
+     "ago": 5565600,
+     "remote": 1
+    },
+    {
+     "name": "chore/locale-limits",
+     "ago": 5655600,
+     "remote": 2
+    },
+    {
+     "name": "feat/renewal-metrics",
+     "ago": 5745600,
+     "remote": 1
+    },
+    {
+     "name": "fix/paywall-retries",
+     "ago": 5835600,
+     "remote": 1
+    },
+    {
+     "name": "perf/trial-copy-2",
+     "ago": 5925600,
+     "remote": 2
+    },
+    {
+     "name": "chore/refund-labels-2",
+     "ago": 6015600,
+     "remote": 1
+    },
+    {
+     "name": "feat/webhook-timeout-2",
+     "ago": 6105600,
+     "remote": 1
+    },
+    {
+     "name": "fix/receipt-sorting-2",
+     "ago": 6195600,
+     "remote": 1
+    },
+    {
+     "name": "perf/export-index-2",
+     "ago": 6285600,
+     "remote": 1
+    },
+    {
+     "name": "chore/install-cache-2",
+     "ago": 6375600,
+     "remote": 2
+    },
+    {
+     "name": "feat/cohort-limits-2",
+     "ago": 6465600,
+     "remote": 1
+    },
+    {
+     "name": "fix/locale-metrics-2",
+     "ago": 6555600,
+     "remote": 1
+    },
+    {
+     "name": "perf/renewal-retries-2",
+     "ago": 6645600,
+     "remote": 2
+    },
+    {
+     "name": "chore/paywall-copy-2",
+     "ago": 6735600,
+     "remote": 1
+    },
+    {
+     "name": "feat/trial-labels-2",
+     "ago": 6825600,
+     "remote": 1
+    },
+    {
+     "name": "fix/refund-timeout-2",
+     "ago": 6915600,
+     "remote": 1
+    },
+    {
+     "name": "perf/webhook-sorting-2",
+     "ago": 7005600,
+     "remote": 1
+    },
+    {
+     "name": "chore/receipt-index-2",
+     "ago": 7095600,
+     "remote": 2
+    },
+    {
+     "name": "feat/export-cache-2",
+     "ago": 7185600,
+     "remote": 1
+    },
+    {
+     "name": "fix/install-limits-2",
+     "ago": 7275600,
+     "remote": 1
+    },
+    {
+     "name": "perf/cohort-metrics-2",
+     "ago": 7365600,
+     "remote": 2
+    },
+    {
+     "name": "chore/locale-retries-2",
+     "ago": 7455600,
+     "remote": 1
+    },
+    {
+     "name": "feat/renewal-copy-2",
+     "ago": 7545600,
+     "remote": 1
+    },
+    {
+     "name": "fix/paywall-labels-2",
+     "ago": 7635600,
+     "remote": 1
+    },
+    {
+     "name": "perf/trial-timeout-2",
+     "ago": 7725600,
+     "remote": 1
+    }
+   ]
+  },
+  {
+   "path": "parables/Funnel",
+   "name": "Funnel",
+   "group": "parables",
+   "worktrees": [],
+   "work": null,
+   "hasRemote": true,
+   "stages": [
+    {
+     "name": "main",
+     "ago": 8400,
+     "check": "ok",
+     "commits": [
+      {
+       "title": "Shorten the quiz to six steps",
+       "ago": 8400
+      },
+      {
+       "title": "Preload the paywall image",
+       "ago": 8400
+      },
+      {
+       "title": "Track plan changes on the last step",
+       "ago": 115200
+      },
+      {
+       "title": "Fix the back button on step three",
+       "ago": 201600
+      },
+      {
+       "title": "Split the upscaler into its own image",
+       "ago": 203300
+      },
+      {
+       "title": "Send the job id with every webhook",
+       "ago": 205000
+      },
+      {
+       "title": "Reject uploads without a workspace",
+       "ago": 206700
+      },
+      {
+       "title": "Move price rounding to one place",
+       "ago": 208400
+      },
+      {
+       "title": "Add the Kling 4.5 provider",
+       "ago": 210100
+      },
+      {
+       "title": "Stream generation events over SSE",
+       "ago": 211800
+      }
+     ]
+    },
+    {
+     "name": "production",
+     "ago": 633600,
+     "check": "ok",
+     "commits": [
+      {
+       "title": "Add the annual plan toggle",
+       "ago": 633600
+      }
+     ]
+    }
+   ],
+   "stageFiles": [
+    [
+     {
+      "name": "steps.ts",
+      "folder": "src/quiz",
+      "kind": "M",
+      "added": 0,
+      "removed": 0,
+      "diff": "quiz"
+     },
+     {
+      "name": "Paywall.tsx",
+      "folder": "src/paywall",
+      "kind": "M",
+      "added": 52,
+      "removed": 31,
+      "diff": ""
+     },
+     {
+      "name": "track.ts",
+      "folder": "src/analytics",
+      "kind": "M",
+      "added": 18,
+      "removed": 4,
+      "diff": ""
+     },
+     {
+      "name": "quiz.css",
+      "folder": "src/quiz",
+      "kind": "M",
+      "added": 26,
+      "removed": 40,
+      "diff": ""
+     }
+    ]
+   ],
+   "stageTotals": [
+    [
+     29,
+     1932,
+     707
+    ]
+   ]
+  },
+  {
+   "path": "parables/aeon_metrics",
+   "name": "aeon_metrics",
+   "group": "parables",
+   "worktrees": [],
+   "work": null,
+   "hasRemote": true,
+   "stages": [
+    {
+     "name": "main",
+     "ago": 8400,
+     "check": "ok",
+     "commits": [
+      {
+       "title": "Chart spend by channel",
+       "ago": 8400
+      },
+      {
+       "title": "Cache the revenue rollup",
+       "ago": 8400
+      },
+      {
+       "title": "Add a date range picker",
+       "ago": 115200
+      },
+      {
+       "title": "Import ad spend nightly",
+       "ago": 288000
+      },
+      {
+       "title": "Split the upscaler into its own image",
+       "ago": 289700
+      },
+      {
+       "title": "Send the job id with every webhook",
+       "ago": 291400
+      },
+      {
+       "title": "Reject uploads without a workspace",
+       "ago": 293100
+      },
+      {
+       "title": "Move price rounding to one place",
+       "ago": 294800
+      },
+      {
+       "title": "Add the Kling 4.5 provider",
+       "ago": 296500
+      },
+      {
+       "title": "Stream generation events over SSE",
+       "ago": 298200
+      },
+      {
+       "title": "Bump the worker memory limit",
+       "ago": 299900
+      },
+      {
+       "title": "Store provider errors with the job",
+       "ago": 301600
+      },
+      {
+       "title": "Expire signed URLs after an hour",
+       "ago": 303300
+      },
+      {
+       "title": "Add a health check for the queue",
+       "ago": 305000
+      },
+      {
+       "title": "Trim prompts before they are saved",
+       "ago": 306700
+      },
+      {
+       "title": "Share the retry policy across providers",
+       "ago": 308400
+      },
+      {
+       "title": "Delete assets with their project",
+       "ago": 310100
+      },
+      {
+       "title": "Record seconds and resolution per job",
+       "ago": 311800
+      },
+      {
+       "title": "Index assets by created date",
+       "ago": 313500
+      },
+      {
+       "title": "Drop the old credits column",
+       "ago": 315200
+      },
+      {
+       "title": "Validate aspect ratios per model",
+       "ago": 316900
+      },
+      {
+       "title": "Pause the queue during deploys",
+       "ago": 318600
+      },
+      {
+       "title": "Cancel jobs that wait over an hour",
+       "ago": 320300
+      },
+      {
+       "title": "Split the upscaler into its own image",
+       "ago": 322000
+      },
+      {
+       "title": "Send the job id with every webhook",
+       "ago": 323700
+      },
+      {
+       "title": "Reject uploads without a workspace",
+       "ago": 325400
+      },
+      {
+       "title": "Move price rounding to one place",
+       "ago": 327100
+      },
+      {
+       "title": "Add the Kling 4.5 provider",
+       "ago": 328800
+      },
+      {
+       "title": "Stream generation events over SSE",
+       "ago": 330500
+      },
+      {
+       "title": "Bump the worker memory limit",
+       "ago": 332200
+      },
+      {
+       "title": "Store provider errors with the job",
+       "ago": 333900
+      },
+      {
+       "title": "Expire signed URLs after an hour",
+       "ago": 335600
+      },
+      {
+       "title": "Add a health check for the queue",
+       "ago": 337300
+      },
+      {
+       "title": "Trim prompts before they are saved",
+       "ago": 339000
+      },
+      {
+       "title": "Share the retry policy across providers",
+       "ago": 340700
+      },
+      {
+       "title": "Delete assets with their project",
+       "ago": 342400
+      },
+      {
+       "title": "Record seconds and resolution per job",
+       "ago": 344100
+      },
+      {
+       "title": "Index assets by created date",
+       "ago": 345800
+      },
+      {
+       "title": "Drop the old credits column",
+       "ago": 347500
+      },
+      {
+       "title": "Validate aspect ratios per model",
+       "ago": 349200
+      },
+      {
+       "title": "Pause the queue during deploys",
+       "ago": 350900
+      },
+      {
+       "title": "Cancel jobs that wait over an hour",
+       "ago": 352600
+      },
+      {
+       "title": "Split the upscaler into its own image",
+       "ago": 354300
+      },
+      {
+       "title": "Send the job id with every webhook",
+       "ago": 356000
+      },
+      {
+       "title": "Reject uploads without a workspace",
+       "ago": 357700
+      },
+      {
+       "title": "Move price rounding to one place",
+       "ago": 359400
+      },
+      {
+       "title": "Add the Kling 4.5 provider",
+       "ago": 361100
+      },
+      {
+       "title": "Stream generation events over SSE",
+       "ago": 362800
+      },
+      {
+       "title": "Bump the worker memory limit",
+       "ago": 364500
+      },
+      {
+       "title": "Store provider errors with the job",
+       "ago": 366200
+      },
+      {
+       "title": "Expire signed URLs after an hour",
+       "ago": 367900
+      },
+      {
+       "title": "Add a health check for the queue",
+       "ago": 369600
+      },
+      {
+       "title": "Trim prompts before they are saved",
+       "ago": 371300
+      },
+      {
+       "title": "Share the retry policy across providers",
+       "ago": 373000
+      },
+      {
+       "title": "Delete assets with their project",
+       "ago": 374700
+      },
+      {
+       "title": "Record seconds and resolution per job",
+       "ago": 376400
+      },
+      {
+       "title": "Index assets by created date",
+       "ago": 378100
+      },
+      {
+       "title": "Drop the old credits column",
+       "ago": 379800
+      },
+      {
+       "title": "Validate aspect ratios per model",
+       "ago": 381500
+      },
+      {
+       "title": "Pause the queue during deploys",
+       "ago": 383200
+      },
+      {
+       "title": "Cancel jobs that wait over an hour",
+       "ago": 384900
+      },
+      {
+       "title": "Split the upscaler into its own image",
+       "ago": 386600
+      },
+      {
+       "title": "Send the job id with every webhook",
+       "ago": 388300
+      },
+      {
+       "title": "Reject uploads without a workspace",
+       "ago": 390000
+      },
+      {
+       "title": "Move price rounding to one place",
+       "ago": 391700
+      },
+      {
+       "title": "Add the Kling 4.5 provider",
+       "ago": 393400
+      },
+      {
+       "title": "Stream generation events over SSE",
+       "ago": 395100
+      },
+      {
+       "title": "Bump the worker memory limit",
+       "ago": 396800
+      },
+      {
+       "title": "Store provider errors with the job",
+       "ago": 398500
+      },
+      {
+       "title": "Expire signed URLs after an hour",
+       "ago": 400200
+      },
+      {
+       "title": "Add a health check for the queue",
+       "ago": 401900
+      },
+      {
+       "title": "Trim prompts before they are saved",
+       "ago": 403600
+      },
+      {
+       "title": "Share the retry policy across providers",
+       "ago": 405300
+      },
+      {
+       "title": "Delete assets with their project",
+       "ago": 407000
+      },
+      {
+       "title": "Record seconds and resolution per job",
+       "ago": 408700
+      },
+      {
+       "title": "Index assets by created date",
+       "ago": 410400
+      },
+      {
+       "title": "Drop the old credits column",
+       "ago": 412100
+      },
+      {
+       "title": "Validate aspect ratios per model",
+       "ago": 413800
+      },
+      {
+       "title": "Pause the queue during deploys",
+       "ago": 415500
+      },
+      {
+       "title": "Cancel jobs that wait over an hour",
+       "ago": 417200
+      },
+      {
+       "title": "Split the upscaler into its own image",
+       "ago": 418900
+      },
+      {
+       "title": "Send the job id with every webhook",
+       "ago": 420600
+      },
+      {
+       "title": "Reject uploads without a workspace",
+       "ago": 422300
+      },
+      {
+       "title": "Move price rounding to one place",
+       "ago": 424000
+      },
+      {
+       "title": "Add the Kling 4.5 provider",
+       "ago": 425700
+      },
+      {
+       "title": "Stream generation events over SSE",
+       "ago": 427400
+      },
+      {
+       "title": "Bump the worker memory limit",
+       "ago": 429100
+      },
+      {
+       "title": "Store provider errors with the job",
+       "ago": 430800
+      },
+      {
+       "title": "Expire signed URLs after an hour",
+       "ago": 432500
+      },
+      {
+       "title": "Add a health check for the queue",
+       "ago": 434200
+      },
+      {
+       "title": "Trim prompts before they are saved",
+       "ago": 435900
+      },
+      {
+       "title": "Share the retry policy across providers",
+       "ago": 437600
+      },
+      {
+       "title": "Delete assets with their project",
+       "ago": 439300
+      },
+      {
+       "title": "Record seconds and resolution per job",
+       "ago": 441000
+      },
+      {
+       "title": "Index assets by created date",
+       "ago": 442700
+      },
+      {
+       "title": "Drop the old credits column",
+       "ago": 444400
+      },
+      {
+       "title": "Validate aspect ratios per model",
+       "ago": 446100
+      },
+      {
+       "title": "Pause the queue during deploys",
+       "ago": 447800
+      },
+      {
+       "title": "Cancel jobs that wait over an hour",
+       "ago": 449500
+      },
+      {
+       "title": "Split the upscaler into its own image",
+       "ago": 451200
+      },
+      {
+       "title": "Send the job id with every webhook",
+       "ago": 452900
+      },
+      {
+       "title": "Reject uploads without a workspace",
+       "ago": 454600
+      },
+      {
+       "title": "Move price rounding to one place",
+       "ago": 456300
+      },
+      {
+       "title": "Add the Kling 4.5 provider",
+       "ago": 458000
+      },
+      {
+       "title": "Stream generation events over SSE",
+       "ago": 459700
+      },
+      {
+       "title": "Bump the worker memory limit",
+       "ago": 461400
+      },
+      {
+       "title": "Store provider errors with the job",
+       "ago": 463100
+      },
+      {
+       "title": "Expire signed URLs after an hour",
+       "ago": 464800
+      },
+      {
+       "title": "Add a health check for the queue",
+       "ago": 466500
+      },
+      {
+       "title": "Trim prompts before they are saved",
+       "ago": 468200
+      },
+      {
+       "title": "Share the retry policy across providers",
+       "ago": 469900
+      },
+      {
+       "title": "Delete assets with their project",
+       "ago": 471600
+      },
+      {
+       "title": "Record seconds and resolution per job",
+       "ago": 473300
+      },
+      {
+       "title": "Index assets by created date",
+       "ago": 475000
+      },
+      {
+       "title": "Drop the old credits column",
+       "ago": 476700
+      },
+      {
+       "title": "Validate aspect ratios per model",
+       "ago": 478400
+      },
+      {
+       "title": "Pause the queue during deploys",
+       "ago": 480100
+      },
+      {
+       "title": "Cancel jobs that wait over an hour",
+       "ago": 481800
+      },
+      {
+       "title": "Split the upscaler into its own image",
+       "ago": 483500
+      },
+      {
+       "title": "Send the job id with every webhook",
+       "ago": 485200
+      },
+      {
+       "title": "Reject uploads without a workspace",
+       "ago": 486900
+      },
+      {
+       "title": "Move price rounding to one place",
+       "ago": 488600
+      },
+      {
+       "title": "Add the Kling 4.5 provider",
+       "ago": 490300
+      },
+      {
+       "title": "Stream generation events over SSE",
+       "ago": 492000
+      },
+      {
+       "title": "Bump the worker memory limit",
+       "ago": 493700
+      },
+      {
+       "title": "Store provider errors with the job",
+       "ago": 495400
+      },
+      {
+       "title": "Expire signed URLs after an hour",
+       "ago": 497100
+      },
+      {
+       "title": "Add a health check for the queue",
+       "ago": 498800
+      },
+      {
+       "title": "Trim prompts before they are saved",
+       "ago": 500500
+      },
+      {
+       "title": "Share the retry policy across providers",
+       "ago": 502200
+      },
+      {
+       "title": "Delete assets with their project",
+       "ago": 503900
+      },
+      {
+       "title": "Record seconds and resolution per job",
+       "ago": 505600
+      },
+      {
+       "title": "Index assets by created date",
+       "ago": 507300
+      },
+      {
+       "title": "Drop the old credits column",
+       "ago": 509000
+      },
+      {
+       "title": "Validate aspect ratios per model",
+       "ago": 510700
+      },
+      {
+       "title": "Pause the queue during deploys",
+       "ago": 512400
+      },
+      {
+       "title": "Cancel jobs that wait over an hour",
+       "ago": 514100
+      },
+      {
+       "title": "Split the upscaler into its own image",
+       "ago": 515800
+      },
+      {
+       "title": "Send the job id with every webhook",
+       "ago": 517500
+      },
+      {
+       "title": "Reject uploads without a workspace",
+       "ago": 519200
+      },
+      {
+       "title": "Move price rounding to one place",
+       "ago": 520900
+      },
+      {
+       "title": "Add the Kling 4.5 provider",
+       "ago": 522600
+      },
+      {
+       "title": "Stream generation events over SSE",
+       "ago": 524300
+      },
+      {
+       "title": "Bump the worker memory limit",
+       "ago": 526000
+      },
+      {
+       "title": "Store provider errors with the job",
+       "ago": 527700
+      },
+      {
+       "title": "Expire signed URLs after an hour",
+       "ago": 529400
+      },
+      {
+       "title": "Add a health check for the queue",
+       "ago": 531100
+      },
+      {
+       "title": "Trim prompts before they are saved",
+       "ago": 532800
+      }
+     ]
+    },
+    {
+     "name": "production",
+     "ago": 8640000,
+     "check": "",
+     "commits": [
+      {
+       "title": "Set up the metrics schema",
+       "ago": 8640000
+      }
+     ]
+    }
+   ],
+   "stageFiles": [
+    [
+     {
+      "name": "rollup.py",
+      "folder": "metrics",
+      "kind": "M",
+      "added": 0,
+      "removed": 0,
+      "diff": "spend"
+     },
+     {
+      "name": "ad_spend.py",
+      "folder": "jobs",
+      "kind": "A",
+      "added": 131,
+      "removed": 0,
+      "diff": ""
+     },
+     {
+      "name": "DateRange.tsx",
+      "folder": "web/src",
+      "kind": "A",
+      "added": 88,
+      "removed": 0,
+      "diff": ""
+     },
+     {
+      "name": "cache.py",
+      "folder": "metrics",
+      "kind": "A",
+      "added": 42,
+      "removed": 0,
+      "diff": ""
+     }
+    ]
+   ],
+   "stageTotals": [
+    [
+     235,
+     18106,
+     3570
+    ]
+   ],
+   "merged": [
+    {
+     "name": "feat/aeon_metrics-currency",
+     "ago": 320,
+     "remote": 1
+    },
+    {
+     "name": "fix/webhook-order",
+     "ago": 1100,
+     "remote": 1
+    },
+    {
+     "name": "perf/cohort-index",
+     "ago": 1100,
+     "remote": 1
+    },
+    {
+     "name": "feat/install-window",
+     "ago": 1100,
+     "remote": 1
+    },
+    {
+     "name": "feat/paywall-variants",
+     "ago": 1100,
+     "remote": 1
+    },
+    {
+     "name": "perf/report-cache",
+     "ago": 1220,
+     "remote": 1
+    },
+    {
+     "name": "fix/duplicate-aeon_metricss",
+     "ago": 1340,
+     "remote": 1
+    },
+    {
+     "name": "feat/price-experiments",
+     "ago": 1400,
+     "remote": 1
+    },
+    {
+     "name": "perf/webhook-queue",
+     "ago": 2300,
+     "remote": 1
+    },
+    {
+     "name": "feat/att-prompt-copy",
+     "ago": 2600,
+     "remote": 1
+    },
+    {
+     "name": "fix/timezone-rollup",
+     "ago": 4800,
+     "remote": 1
+    },
+    {
+     "name": "feat/refund-alerts",
+     "ago": 4800,
+     "remote": 1
+    },
+    {
+     "name": "perf/batch-cohorts",
+     "ago": 4800,
+     "remote": 1
+    }
+   ]
+  },
+  {
+   "path": "parables/ai-chat-dashboard",
+   "name": "ai-chat-dashboard",
+   "group": "parables",
+   "worktrees": [],
+   "work": null,
+   "hasRemote": true
+  },
+  {
+   "path": "parables/app-lander",
+   "name": "app-lander",
+   "group": "parables",
+   "worktrees": [],
+   "work": null,
+   "hasRemote": true,
+   "stages": [
+    {
+     "name": "main",
+     "ago": 8400,
+     "check": "ok",
+     "commits": [
+      {
+       "title": "Swap the hero headline test",
+       "ago": 8400
+      },
+      {
+       "title": "Compress the hero video",
+       "ago": 115200
+      },
+      {
+       "title": "Add review stars to the footer",
+       "ago": 288000
+      },
+      {
+       "title": "Split the upscaler into its own image",
+       "ago": 289700
+      },
+      {
+       "title": "Send the job id with every webhook",
+       "ago": 291400
+      },
+      {
+       "title": "Reject uploads without a workspace",
+       "ago": 293100
+      },
+      {
+       "title": "Move price rounding to one place",
+       "ago": 294800
+      },
+      {
+       "title": "Add the Kling 4.5 provider",
+       "ago": 296500
+      },
+      {
+       "title": "Stream generation events over SSE",
+       "ago": 298200
+      },
+      {
+       "title": "Bump the worker memory limit",
+       "ago": 299900
+      },
+      {
+       "title": "Store provider errors with the job",
+       "ago": 301600
+      },
+      {
+       "title": "Expire signed URLs after an hour",
+       "ago": 303300
+      },
+      {
+       "title": "Add a health check for the queue",
+       "ago": 305000
+      },
+      {
+       "title": "Trim prompts before they are saved",
+       "ago": 306700
+      },
+      {
+       "title": "Share the retry policy across providers",
+       "ago": 308400
+      },
+      {
+       "title": "Delete assets with their project",
+       "ago": 310100
+      },
+      {
+       "title": "Record seconds and resolution per job",
+       "ago": 311800
+      },
+      {
+       "title": "Index assets by created date",
+       "ago": 313500
+      },
+      {
+       "title": "Drop the old credits column",
+       "ago": 315200
+      },
+      {
+       "title": "Validate aspect ratios per model",
+       "ago": 316900
+      },
+      {
+       "title": "Pause the queue during deploys",
+       "ago": 318600
+      },
+      {
+       "title": "Cancel jobs that wait over an hour",
+       "ago": 320300
+      },
+      {
+       "title": "Split the upscaler into its own image",
+       "ago": 322000
+      },
+      {
+       "title": "Send the job id with every webhook",
+       "ago": 323700
+      },
+      {
+       "title": "Reject uploads without a workspace",
+       "ago": 325400
+      },
+      {
+       "title": "Move price rounding to one place",
+       "ago": 327100
+      },
+      {
+       "title": "Add the Kling 4.5 provider",
+       "ago": 328800
+      },
+      {
+       "title": "Stream generation events over SSE",
+       "ago": 330500
+      },
+      {
+       "title": "Bump the worker memory limit",
+       "ago": 332200
+      },
+      {
+       "title": "Store provider errors with the job",
+       "ago": 333900
+      },
+      {
+       "title": "Expire signed URLs after an hour",
+       "ago": 335600
+      },
+      {
+       "title": "Add a health check for the queue",
+       "ago": 337300
+      },
+      {
+       "title": "Trim prompts before they are saved",
+       "ago": 339000
+      },
+      {
+       "title": "Share the retry policy across providers",
+       "ago": 340700
+      },
+      {
+       "title": "Delete assets with their project",
+       "ago": 342400
+      }
+     ]
+    },
+    {
+     "name": "dev",
+     "ago": 5040000,
+     "check": "ok",
+     "commits": [
+      {
+       "title": "Add the press strip",
+       "ago": 5040000
+      },
+      {
+       "title": "Track store badge clicks",
+       "ago": 5040000
+      }
+     ],
+     "extra": [
+      {
+       "title": "Pin the hero video poster",
+       "ago": 5040000
+      }
+     ]
+    },
+    {
+     "name": "production",
+     "ago": 5040000,
+     "check": "ok",
+     "commits": [
+      {
+       "title": "Set the canonical URL",
+       "ago": 5644800
+      }
+     ]
+    }
+   ],
+   "stageFiles": [
+    [
+     {
+      "name": "Hero.tsx",
+      "folder": "src/sections",
+      "kind": "M",
+      "added": 0,
+      "removed": 0,
+      "diff": "hero"
+     },
+     {
+      "name": "Footer.tsx",
+      "folder": "src/sections",
+      "kind": "M",
+      "added": 37,
+      "removed": 12,
+      "diff": ""
+     },
+     {
+      "name": "copy.ts",
+      "folder": "src",
+      "kind": "M",
+      "added": 19,
+      "removed": 8,
+      "diff": ""
+     }
+    ],
+    [
+     {
+      "name": "PressStrip.tsx",
+      "folder": "src/sections",
+      "kind": "A",
+      "added": 61,
+      "removed": 0,
+      "diff": ""
+     },
+     {
+      "name": "track.ts",
+      "folder": "src/analytics",
+      "kind": "M",
+      "added": 22,
+      "removed": 3,
+      "diff": ""
+     }
+    ]
+   ],
+   "stageTotals": [
+    [
+     263,
+     7062,
+     2481
+    ],
+    [
+     88,
+     746,
+     0
+    ]
+   ],
+   "merged": [
+    {
+     "name": "feat/app-currency",
+     "ago": 320,
+     "remote": 1
+    },
+    {
+     "name": "fix/webhook-order",
+     "ago": 1100,
+     "remote": 1
+    },
+    {
+     "name": "perf/cohort-index",
+     "ago": 1100,
+     "remote": 1
+    },
+    {
+     "name": "feat/install-window",
+     "ago": 1100,
+     "remote": 1
+    },
+    {
+     "name": "feat/paywall-variants",
+     "ago": 1100,
+     "remote": 1
+    },
+    {
+     "name": "perf/report-cache",
+     "ago": 1220,
+     "remote": 1
+    },
+    {
+     "name": "fix/duplicate-apps",
+     "ago": 1340,
+     "remote": 1
+    },
+    {
+     "name": "feat/price-experiments",
+     "ago": 1400,
+     "remote": 1
+    },
+    {
+     "name": "perf/webhook-queue",
+     "ago": 2300,
+     "remote": 1
+    },
+    {
+     "name": "feat/att-prompt-copy",
+     "ago": 2600,
+     "remote": 1
+    },
+    {
+     "name": "fix/timezone-rollup",
+     "ago": 4800,
+     "remote": 1
+    },
+    {
+     "name": "feat/refund-alerts",
+     "ago": 4800,
+     "remote": 1
+    }
+   ]
+  },
+  {
+   "path": "parables/parables-app",
+   "name": "parables-app",
+   "group": "parables",
+   "worktrees": [],
+   "work": null,
+   "hasRemote": true,
+   "merged": [
+    {
+     "name": "feat/parables-currency",
+     "ago": 320,
+     "remote": 1
+    },
+    {
+     "name": "fix/webhook-order",
+     "ago": 1100,
+     "remote": 1
+    },
+    {
+     "name": "perf/cohort-index",
+     "ago": 1100,
+     "remote": 1
+    },
+    {
+     "name": "feat/install-window",
+     "ago": 1100,
+     "remote": 1
+    }
+   ]
+  },
+  {
+   "path": "parables/parables-website",
+   "name": "parables-website",
+   "group": "parables",
+   "worktrees": [],
+   "work": null,
+   "hasRemote": true,
+   "stages": [
+    {
+     "name": "main",
+     "ago": 8400,
+     "check": "ok",
+     "commits": [
+      {
+       "title": "Rewrite the homepage intro",
+       "ago": 8400
+      },
+      {
+       "title": "Add the story archive",
+       "ago": 288000
+      },
+      {
+       "title": "Move images to the CDN",
+       "ago": 806400
+      },
+      {
+       "title": "Split the upscaler into its own image",
+       "ago": 808100
+      },
+      {
+       "title": "Send the job id with every webhook",
+       "ago": 809800
+      },
+      {
+       "title": "Reject uploads without a workspace",
+       "ago": 811500
+      },
+      {
+       "title": "Move price rounding to one place",
+       "ago": 813200
+      },
+      {
+       "title": "Add the Kling 4.5 provider",
+       "ago": 814900
+      },
+      {
+       "title": "Stream generation events over SSE",
+       "ago": 816600
+      },
+      {
+       "title": "Bump the worker memory limit",
+       "ago": 818300
+      },
+      {
+       "title": "Store provider errors with the job",
+       "ago": 820000
+      },
+      {
+       "title": "Expire signed URLs after an hour",
+       "ago": 821700
+      },
+      {
+       "title": "Add a health check for the queue",
+       "ago": 823400
+      },
+      {
+       "title": "Trim prompts before they are saved",
+       "ago": 825100
+      },
+      {
+       "title": "Share the retry policy across providers",
+       "ago": 826800
+      },
+      {
+       "title": "Delete assets with their project",
+       "ago": 828500
+      },
+      {
+       "title": "Record seconds and resolution per job",
+       "ago": 830200
+      },
+      {
+       "title": "Index assets by created date",
+       "ago": 831900
+      },
+      {
+       "title": "Drop the old credits column",
+       "ago": 833600
+      },
+      {
+       "title": "Validate aspect ratios per model",
+       "ago": 835300
+      },
+      {
+       "title": "Pause the queue during deploys",
+       "ago": 837000
+      },
+      {
+       "title": "Cancel jobs that wait over an hour",
+       "ago": 838700
+      },
+      {
+       "title": "Split the upscaler into its own image",
+       "ago": 840400
+      },
+      {
+       "title": "Send the job id with every webhook",
+       "ago": 842100
+      },
+      {
+       "title": "Reject uploads without a workspace",
+       "ago": 843800
+      },
+      {
+       "title": "Move price rounding to one place",
+       "ago": 845500
+      },
+      {
+       "title": "Add the Kling 4.5 provider",
+       "ago": 847200
+      },
+      {
+       "title": "Stream generation events over SSE",
+       "ago": 848900
+      },
+      {
+       "title": "Bump the worker memory limit",
+       "ago": 850600
+      },
+      {
+       "title": "Store provider errors with the job",
+       "ago": 852300
+      },
+      {
+       "title": "Expire signed URLs after an hour",
+       "ago": 854000
+      },
+      {
+       "title": "Add a health check for the queue",
+       "ago": 855700
+      },
+      {
+       "title": "Trim prompts before they are saved",
+       "ago": 857400
+      },
+      {
+       "title": "Share the retry policy across providers",
+       "ago": 859100
+      },
+      {
+       "title": "Delete assets with their project",
+       "ago": 860800
+      },
+      {
+       "title": "Record seconds and resolution per job",
+       "ago": 862500
+      },
+      {
+       "title": "Index assets by created date",
+       "ago": 864200
+      },
+      {
+       "title": "Drop the old credits column",
+       "ago": 865900
+      },
+      {
+       "title": "Validate aspect ratios per model",
+       "ago": 867600
+      },
+      {
+       "title": "Pause the queue during deploys",
+       "ago": 869300
+      },
+      {
+       "title": "Cancel jobs that wait over an hour",
+       "ago": 871000
+      },
+      {
+       "title": "Split the upscaler into its own image",
+       "ago": 872700
+      },
+      {
+       "title": "Send the job id with every webhook",
+       "ago": 874400
+      },
+      {
+       "title": "Reject uploads without a workspace",
+       "ago": 876100
+      },
+      {
+       "title": "Move price rounding to one place",
+       "ago": 877800
+      },
+      {
+       "title": "Add the Kling 4.5 provider",
+       "ago": 879500
+      },
+      {
+       "title": "Stream generation events over SSE",
+       "ago": 881200
+      },
+      {
+       "title": "Bump the worker memory limit",
+       "ago": 882900
+      },
+      {
+       "title": "Store provider errors with the job",
+       "ago": 884600
+      },
+      {
+       "title": "Expire signed URLs after an hour",
+       "ago": 886300
+      },
+      {
+       "title": "Add a health check for the queue",
+       "ago": 888000
+      },
+      {
+       "title": "Trim prompts before they are saved",
+       "ago": 889700
+      },
+      {
+       "title": "Share the retry policy across providers",
+       "ago": 891400
+      },
+      {
+       "title": "Delete assets with their project",
+       "ago": 893100
+      },
+      {
+       "title": "Record seconds and resolution per job",
+       "ago": 894800
+      },
+      {
+       "title": "Index assets by created date",
+       "ago": 896500
+      },
+      {
+       "title": "Drop the old credits column",
+       "ago": 898200
+      },
+      {
+       "title": "Validate aspect ratios per model",
+       "ago": 899900
+      },
+      {
+       "title": "Pause the queue during deploys",
+       "ago": 901600
+      },
+      {
+       "title": "Cancel jobs that wait over an hour",
+       "ago": 903300
+      },
+      {
+       "title": "Split the upscaler into its own image",
+       "ago": 905000
+      },
+      {
+       "title": "Send the job id with every webhook",
+       "ago": 906700
+      },
+      {
+       "title": "Reject uploads without a workspace",
+       "ago": 908400
+      },
+      {
+       "title": "Move price rounding to one place",
+       "ago": 910100
+      },
+      {
+       "title": "Add the Kling 4.5 provider",
+       "ago": 911800
+      },
+      {
+       "title": "Stream generation events over SSE",
+       "ago": 913500
+      },
+      {
+       "title": "Bump the worker memory limit",
+       "ago": 915200
+      },
+      {
+       "title": "Store provider errors with the job",
+       "ago": 916900
+      },
+      {
+       "title": "Expire signed URLs after an hour",
+       "ago": 918600
+      },
+      {
+       "title": "Add a health check for the queue",
+       "ago": 920300
+      },
+      {
+       "title": "Trim prompts before they are saved",
+       "ago": 922000
+      },
+      {
+       "title": "Share the retry policy across providers",
+       "ago": 923700
+      },
+      {
+       "title": "Delete assets with their project",
+       "ago": 925400
+      },
+      {
+       "title": "Record seconds and resolution per job",
+       "ago": 927100
+      },
+      {
+       "title": "Index assets by created date",
+       "ago": 928800
+      },
+      {
+       "title": "Drop the old credits column",
+       "ago": 930500
+      },
+      {
+       "title": "Validate aspect ratios per model",
+       "ago": 932200
+      },
+      {
+       "title": "Pause the queue during deploys",
+       "ago": 933900
+      },
+      {
+       "title": "Cancel jobs that wait over an hour",
+       "ago": 935600
+      },
+      {
+       "title": "Split the upscaler into its own image",
+       "ago": 937300
+      },
+      {
+       "title": "Send the job id with every webhook",
+       "ago": 939000
+      },
+      {
+       "title": "Reject uploads without a workspace",
+       "ago": 940700
+      },
+      {
+       "title": "Move price rounding to one place",
+       "ago": 942400
+      },
+      {
+       "title": "Add the Kling 4.5 provider",
+       "ago": 944100
+      },
+      {
+       "title": "Stream generation events over SSE",
+       "ago": 945800
+      },
+      {
+       "title": "Bump the worker memory limit",
+       "ago": 947500
+      },
+      {
+       "title": "Store provider errors with the job",
+       "ago": 949200
+      },
+      {
+       "title": "Expire signed URLs after an hour",
+       "ago": 950900
+      },
+      {
+       "title": "Add a health check for the queue",
+       "ago": 952600
+      },
+      {
+       "title": "Trim prompts before they are saved",
+       "ago": 954300
+      },
+      {
+       "title": "Share the retry policy across providers",
+       "ago": 956000
+      },
+      {
+       "title": "Delete assets with their project",
+       "ago": 957700
+      },
+      {
+       "title": "Record seconds and resolution per job",
+       "ago": 959400
+      },
+      {
+       "title": "Index assets by created date",
+       "ago": 961100
+      },
+      {
+       "title": "Drop the old credits column",
+       "ago": 962800
+      },
+      {
+       "title": "Validate aspect ratios per model",
+       "ago": 964500
+      },
+      {
+       "title": "Pause the queue during deploys",
+       "ago": 966200
+      },
+      {
+       "title": "Cancel jobs that wait over an hour",
+       "ago": 967900
+      },
+      {
+       "title": "Split the upscaler into its own image",
+       "ago": 969600
+      },
+      {
+       "title": "Send the job id with every webhook",
+       "ago": 971300
+      },
+      {
+       "title": "Reject uploads without a workspace",
+       "ago": 973000
+      },
+      {
+       "title": "Move price rounding to one place",
+       "ago": 974700
+      },
+      {
+       "title": "Add the Kling 4.5 provider",
+       "ago": 976400
+      },
+      {
+       "title": "Stream generation events over SSE",
+       "ago": 978100
+      },
+      {
+       "title": "Bump the worker memory limit",
+       "ago": 979800
+      },
+      {
+       "title": "Store provider errors with the job",
+       "ago": 981500
+      },
+      {
+       "title": "Expire signed URLs after an hour",
+       "ago": 983200
+      },
+      {
+       "title": "Add a health check for the queue",
+       "ago": 984900
+      },
+      {
+       "title": "Trim prompts before they are saved",
+       "ago": 986600
+      },
+      {
+       "title": "Share the retry policy across providers",
+       "ago": 988300
+      },
+      {
+       "title": "Delete assets with their project",
+       "ago": 990000
+      },
+      {
+       "title": "Record seconds and resolution per job",
+       "ago": 991700
+      },
+      {
+       "title": "Index assets by created date",
+       "ago": 993400
+      },
+      {
+       "title": "Drop the old credits column",
+       "ago": 995100
+      },
+      {
+       "title": "Validate aspect ratios per model",
+       "ago": 996800
+      },
+      {
+       "title": "Pause the queue during deploys",
+       "ago": 998500
+      },
+      {
+       "title": "Cancel jobs that wait over an hour",
+       "ago": 1000200
+      },
+      {
+       "title": "Split the upscaler into its own image",
+       "ago": 1001900
+      }
+     ]
+    },
+    {
+     "name": "development",
+     "ago": 8640000,
+     "check": "ok",
+     "commits": [
+      {
+       "title": "Add the FAQ page",
+       "ago": 8640000
+      },
+      {
+       "title": "Fix the sitemap",
+       "ago": 8640000
+      },
+      {
+       "title": "Add social cards",
+       "ago": 8640000
+      }
+     ],
+     "extra": [
+      {
+       "title": "Fix the pricing table on mobile",
+       "ago": 8640000
+      },
+      {
+       "title": "Update the support address",
+       "ago": 8640000
+      },
+      {
+       "title": "Add the cookie notice",
+       "ago": 8640000
+      },
+      {
+       "title": "Correct the press kit link",
+       "ago": 8640000
+      }
+     ]
+    },
+    {
+     "name": "production",
+     "ago": 8640000,
+     "check": "ok",
+     "commits": [
+      {
+       "title": "Launch the new site",
+       "ago": 8640000
+      }
+     ]
+    }
+   ],
+   "stageFiles": [
+    [
+     {
+      "name": "HomeIntro.tsx",
+      "folder": "src/home",
+      "kind": "M",
+      "added": 0,
+      "removed": 0,
+      "diff": "intro"
+     },
+     {
+      "name": "StoryArchive.tsx",
+      "folder": "src/stories",
+      "kind": "A",
+      "added": 212,
+      "removed": 0,
+      "diff": ""
+     },
+     {
+      "name": "cdn.ts",
+      "folder": "src/lib",
+      "kind": "A",
+      "added": 28,
+      "removed": 0,
+      "diff": ""
+     }
+    ],
+    [
+     {
+      "name": "Faq.tsx",
+      "folder": "src/pages",
+      "kind": "A",
+      "added": 140,
+      "removed": 0,
+      "diff": ""
+     },
+     {
+      "name": "sitemap.ts",
+      "folder": "src/lib",
+      "kind": "M",
+      "added": 14,
+      "removed": 9,
+      "diff": ""
+     }
+    ]
+   ],
+   "stageTotals": [
+    [
+     4350,
+     45502,
+     2255
+    ],
+    [
+     17,
+     752,
+     30
+    ]
+   ],
+   "merged": [
+    {
+     "name": "feat/parables-currency",
+     "ago": 320,
+     "remote": 1
+    },
+    {
+     "name": "fix/webhook-order",
+     "ago": 1100,
+     "remote": 1
+    },
+    {
+     "name": "perf/cohort-index",
+     "ago": 1100,
+     "remote": 1
+    },
+    {
+     "name": "feat/install-window",
+     "ago": 1100,
+     "remote": 1
+    },
+    {
+     "name": "feat/paywall-variants",
+     "ago": 1100,
+     "remote": 1
+    },
+    {
+     "name": "perf/report-cache",
+     "ago": 1220,
+     "remote": 1
+    },
+    {
+     "name": "fix/duplicate-parabless",
+     "ago": 1340,
+     "remote": 1
+    },
+    {
+     "name": "feat/price-experiments",
+     "ago": 1400,
+     "remote": 1
+    },
+    {
+     "name": "perf/webhook-queue",
+     "ago": 2300,
+     "remote": 1
+    },
+    {
+     "name": "feat/att-prompt-copy",
+     "ago": 2600,
+     "remote": 1
+    },
+    {
+     "name": "fix/timezone-rollup",
+     "ago": 4800,
+     "remote": 1
+    },
+    {
+     "name": "feat/refund-alerts",
+     "ago": 4800,
+     "remote": 1
+    }
+   ]
+  },
+  {
+   "path": "parables/story-pipeline",
+   "name": "story-pipeline",
+   "group": "parables",
+   "worktrees": [
+    {
+     "name": "nb-stills",
+     "branch": "feat/nb21-stills",
+     "work": {
+      "count": 1,
+      "added": 5,
+      "removed": 0,
+      "ago": 1411200,
+      "message": "Add still review page",
+      "unpushed": 0,
+      "hasRemote": true,
+      "secret": false,
+      "files": [
+       {
+        "name": "index.html",
+        "folder": "review",
+        "kind": "A",
+        "added": 0,
+        "removed": 0,
+        "diff": "review"
+       }
+      ]
+     }
+    }
+   ],
+   "work": {
+    "count": 1,
+    "added": 2,
+    "removed": 0,
+    "ago": 2016000,
+    "message": "",
+    "unpushed": 0,
+    "hasRemote": true,
+    "secret": true,
+    "files": [
+     {
+      "name": ".env.control-plane.local",
+      "folder": "",
+      "kind": "A",
+      "added": 0,
+      "removed": 0,
+      "diff": "env"
+     }
+    ]
+   },
+   "hasRemote": true,
+   "merged": [
+    {
+     "name": "feat/story-currency",
+     "ago": 320,
+     "remote": 1
+    },
+    {
+     "name": "fix/webhook-order",
+     "ago": 1100,
+     "remote": 1
+    },
+    {
+     "name": "perf/cohort-index",
+     "ago": 1100,
+     "remote": 1
+    },
+    {
+     "name": "feat/install-window",
+     "ago": 1100,
+     "remote": 1
+    },
+    {
+     "name": "feat/paywall-variants",
+     "ago": 1100,
+     "remote": 1
+    }
+   ]
+  },
+  {
+   "path": "parables/turbowall",
+   "name": "turbowall",
+   "group": "parables",
+   "worktrees": [],
+   "work": null,
+   "hasRemote": true,
+   "merged": [
+    {
+     "name": "feat/turbowall-currency",
+     "ago": 320,
+     "remote": 1
+    },
+    {
+     "name": "fix/webhook-order",
+     "ago": 1100,
+     "remote": 1
+    },
+    {
+     "name": "perf/cohort-index",
+     "ago": 1100,
+     "remote": 1
+    },
+    {
+     "name": "feat/install-window",
+     "ago": 1100,
+     "remote": 1
+    },
+    {
+     "name": "feat/paywall-variants",
+     "ago": 1100,
+     "remote": 1
+    },
+    {
+     "name": "perf/report-cache",
+     "ago": 1220,
+     "remote": 1
+    },
+    {
+     "name": "fix/duplicate-turbowalls",
+     "ago": 1340,
+     "remote": 1
+    },
+    {
+     "name": "feat/price-experiments",
+     "ago": 1400,
+     "remote": 1
+    },
+    {
+     "name": "perf/webhook-queue",
+     "ago": 2300,
+     "remote": 1
+    },
+    {
+     "name": "feat/att-prompt-copy",
+     "ago": 2600,
+     "remote": 1
+    },
+    {
+     "name": "fix/timezone-rollup",
+     "ago": 4800,
+     "remote": 1
+    },
+    {
+     "name": "feat/refund-alerts",
+     "ago": 4800,
+     "remote": 1
+    }
+   ]
+  },
+  {
+   "path": "Rutland_road_house",
+   "name": "Rutland_road_house",
+   "group": "",
+   "worktrees": [],
+   "work": null,
+   "hasRemote": true
+  },
+  {
+   "path": "sync-menu-app",
+   "name": "sync-menu-app",
+   "group": "",
+   "worktrees": [],
+   "work": null,
+   "hasRemote": true
+  },
+  {
+   "path": "watch-brand/storefront",
+   "name": "storefront",
+   "group": "watch-brand",
+   "worktrees": [],
+   "work": {
+    "count": 5,
+    "added": 91,
+    "removed": 27,
+    "ago": 720000,
+    "message": "Build responsive WebP images",
+    "unpushed": 5,
+    "hasRemote": true,
+    "secret": false,
+    "files": [
+     {
+      "name": "build-responsive-images.py",
+      "folder": "scripts",
+      "kind": "M",
+      "added": 0,
+      "removed": 0,
+      "diff": "images"
+     },
+     {
+      "name": "build-videos.sh",
+      "folder": "scripts",
+      "kind": "A",
+      "added": 34,
+      "removed": 0,
+      "diff": ""
+     },
+     {
+      "name": "tsconfig.tsbuildinfo",
+      "folder": "",
+      "kind": "M",
+      "added": 1,
+      "removed": 1,
+      "diff": ""
+     }
+    ]
+   },
+   "hasRemote": true,
+   "merged": [
+    {
+     "name": "feat/storefront-currency",
+     "ago": 320,
+     "remote": 1
+    }
+   ]
+  }
+ ],
+ "tree": [
+  {
+   "depth": 0,
+   "name": "aeonmake",
+   "kind": "folder",
+   "path": "aeonmake"
+  },
+  {
+   "depth": 1,
+   "name": "backend",
+   "kind": "repo",
+   "path": "aeonmake/backend"
+  },
+  {
+   "depth": 2,
+   "name": "v3-price",
+   "kind": "worktree",
+   "path": "aeonmake/backend#v3-price"
+  },
+  {
+   "depth": 1,
+   "name": "frontend",
+   "kind": "repo",
+   "path": "aeonmake/frontend"
+  },
+  {
+   "depth": 2,
+   "name": "v3-price",
+   "kind": "worktree",
+   "path": "aeonmake/frontend#v3-price"
+  },
+  {
+   "depth": 2,
+   "name": "studio-quadrant",
+   "kind": "worktree",
+   "path": "aeonmake/frontend#studio-quadrant"
+  },
+  {
+   "depth": 0,
+   "name": "akl_flatmates_wanted",
+   "kind": "repo",
+   "path": "akl_flatmates_wanted"
+  },
+  {
+   "depth": 0,
+   "name": "archived",
+   "kind": "folder",
+   "path": "archived"
+  },
+  {
+   "depth": 1,
+   "name": "TurboSleep",
+   "kind": "repo",
+   "path": "archived/TurboSleep"
+  },
+  {
+   "depth": 0,
+   "name": "cove-edition",
+   "kind": "repo",
+   "path": "cove-edition"
+  },
+  {
+   "depth": 1,
+   "name": "hydrogen",
+   "kind": "repo",
+   "path": "cove-edition/hydrogen"
+  },
+  {
+   "depth": 0,
+   "name": "ecom",
+   "kind": "folder",
+   "path": "ecom"
+  },
+  {
+   "depth": 1,
+   "name": "video-creative-pipeline",
+   "kind": "repo",
+   "path": "ecom/video-creative-pipeline"
+  },
+  {
+   "depth": 1,
+   "name": "video-creative-suite",
+   "kind": "repo",
+   "path": "ecom/video-creative-suite"
+  },
+  {
+   "depth": 2,
+   "name": "inspector-refactor",
+   "kind": "worktree",
+   "path": "ecom/video-creative-suite#inspector-refactor"
+  },
+  {
+   "depth": 0,
+   "name": "parables",
+   "kind": "folder",
+   "path": "parables"
+  },
+  {
+   "depth": 1,
+   "name": "Backend",
+   "kind": "repo",
+   "path": "parables/Backend"
+  },
+  {
+   "depth": 2,
+   "name": "meta-att-fingerprint",
+   "kind": "worktree",
+   "path": "parables/Backend#meta-att-fingerprint"
+  },
+  {
+   "depth": 1,
+   "name": "Funnel",
+   "kind": "repo",
+   "path": "parables/Funnel"
+  },
+  {
+   "depth": 1,
+   "name": "aeon_metrics",
+   "kind": "repo",
+   "path": "parables/aeon_metrics"
+  },
+  {
+   "depth": 1,
+   "name": "ai-chat-dashboard",
+   "kind": "repo",
+   "path": "parables/ai-chat-dashboard"
+  },
+  {
+   "depth": 1,
+   "name": "app-lander",
+   "kind": "repo",
+   "path": "parables/app-lander"
+  },
+  {
+   "depth": 1,
+   "name": "parables-app",
+   "kind": "repo",
+   "path": "parables/parables-app"
+  },
+  {
+   "depth": 1,
+   "name": "parables-website",
+   "kind": "repo",
+   "path": "parables/parables-website"
+  },
+  {
+   "depth": 1,
+   "name": "story-pipeline",
+   "kind": "repo",
+   "path": "parables/story-pipeline"
+  },
+  {
+   "depth": 2,
+   "name": "nb-stills",
+   "kind": "worktree",
+   "path": "parables/story-pipeline#nb-stills"
+  },
+  {
+   "depth": 1,
+   "name": "turbowall",
+   "kind": "repo",
+   "path": "parables/turbowall"
+  },
+  {
+   "depth": 0,
+   "name": "Rutland_road_house",
+   "kind": "repo",
+   "path": "Rutland_road_house"
+  },
+  {
+   "depth": 0,
+   "name": "sync-menu-app",
+   "kind": "repo",
+   "path": "sync-menu-app"
+  },
+  {
+   "depth": 0,
+   "name": "watch-brand",
+   "kind": "folder",
+   "path": "watch-brand"
+  },
+  {
+   "depth": 1,
+   "name": "storefront",
+   "kind": "repo",
+   "path": "watch-brand/storefront"
+  }
+ ],
+ "history": [
+  {
+   "title": "Return the quote expiry to the studio",
+   "ago": 4800
+  },
+  {
+   "title": "Cache price books for a minute",
+   "ago": 8400
+  },
+  {
+   "title": "Queue upscales on the cheaper GPU first",
+   "ago": 15600
+  },
+  {
+   "title": "Show the price before a generation starts",
+   "ago": 33600
+  },
+  {
+   "title": "Retry failed uploads twice",
+   "ago": 115200
+  },
+  {
+   "title": "Add end frames to video requests",
+   "ago": 115200
+  },
+  {
+   "title": "Log the provider that served each job",
+   "ago": 201600
+  },
+  {
+   "title": "Refund credits when a job is cancelled",
+   "ago": 201600
+  },
+  {
+   "title": "Add the 1080p upscale preset",
+   "ago": 201600
+  },
+  {
+   "title": "Limit uploads to 200 MB",
+   "ago": 201600
+  },
+  {
+   "title": "Return 409 when a job is already running",
+   "ago": 288000
+  },
+  {
+   "title": "Move signed URLs behind the asset service",
+   "ago": 288000
+  },
+  {
+   "title": "Index jobs by workspace",
+   "ago": 288000
+  },
+  {
+   "title": "Split the upscaler into its own image",
+   "ago": 288000
+  },
+  {
+   "title": "Send the job id with every webhook",
+   "ago": 288000
+  },
+  {
+   "title": "Reject uploads without a workspace",
+   "ago": 288000
+  },
+  {
+   "title": "Move price rounding to one place",
+   "ago": 288000
+  },
+  {
+   "title": "Add the Kling 4.5 provider",
+   "ago": 288000
+  },
+  {
+   "title": "Stream generation events over SSE",
+   "ago": 288000
+  },
+  {
+   "title": "Bump the worker memory limit",
+   "ago": 288000
+  },
+  {
+   "title": "Store provider errors with the job",
+   "ago": 288000
+  },
+  {
+   "title": "Expire signed URLs after an hour",
+   "ago": 288000
+  },
+  {
+   "title": "Add a health check for the queue",
+   "ago": 288000
+  },
+  {
+   "title": "Trim prompts before they are saved",
+   "ago": 288000
+  },
+  {
+   "title": "Share the retry policy across providers",
+   "ago": 288000
+  },
+  {
+   "title": "Delete assets with their project",
+   "ago": 288000
+  },
+  {
+   "title": "Record seconds and resolution per job",
+   "ago": 288000
+  },
+  {
+   "title": "Index assets by created date",
+   "ago": 288000
+  },
+  {
+   "title": "Drop the old credits column",
+   "ago": 288000
+  },
+  {
+   "title": "Validate aspect ratios per model",
+   "ago": 288000
+  },
+  {
+   "title": "Pause the queue during deploys",
+   "ago": 288000
+  },
+  {
+   "title": "Cancel jobs that wait over an hour",
+   "ago": 288000
+  },
+  {
+   "title": "Name upscale containers by model",
+   "ago": 288000
+  },
+  {
+   "title": "Fix the thumbnail size on retina",
+   "ago": 288000
+  },
+  {
+   "title": "Drop the unused jobs view",
+   "ago": 374400
+  },
+  {
+   "title": "Raise the poll interval to 5 seconds",
+   "ago": 374400
+  },
+  {
+   "title": "Cache model lists per region",
+   "ago": 460800
+  },
+  {
+   "title": "Log slow queries",
+   "ago": 460800
+  },
+  {
+   "title": "Return the queue position with a job",
+   "ago": 460800
+  },
+  {
+   "title": "Add the voiceover provider",
+   "ago": 547200
+  },
+  {
+   "title": "Limit concurrent jobs per workspace",
+   "ago": 547200
+  }
+ ],
+ "historyFiles": {
+  "0": [
+   {
+    "name": "QuoteResponse.cs",
+    "folder": "src/AeonMake.Api/Models",
+    "kind": "M",
+    "added": 0,
+    "removed": 0,
+    "diff": "expiry"
+   },
+   {
+    "name": "QuoteController.cs",
+    "folder": "src/AeonMake.Api/Controllers",
+    "kind": "M",
+    "added": 11,
+    "removed": 6,
+    "diff": ""
+   }
+  ],
+  "1": [
+   {
+    "name": "PriceBookCache.cs",
+    "folder": "src/AeonMake.Api/Pricing",
+    "kind": "A",
+    "added": 64,
+    "removed": 0,
+    "diff": ""
+   },
+   {
+    "name": "PriceBook.cs",
+    "folder": "src/AeonMake.Api/Pricing",
+    "kind": "M",
+    "added": 0,
+    "removed": 0,
+    "diff": "book"
+   }
+  ],
+  "2": [
+   {
+    "name": "UpscaleQueue.cs",
+    "folder": "src/AeonMake.Api/Upscale",
+    "kind": "M",
+    "added": 0,
+    "removed": 0,
+    "diff": "queue"
+   },
+   {
+    "name": "GpuPool.cs",
+    "folder": "src/AeonMake.Api/Upscale",
+    "kind": "M",
+    "added": 24,
+    "removed": 5,
+    "diff": ""
+   }
+  ]
+ },
+ "pool": [
+  {
+   "name": "GenerationController.cs",
+   "folder": "src/AeonMake.Api/Controllers",
+   "kind": "M",
+   "added": 44,
+   "removed": 39,
+   "diff": ""
+  },
+  {
+   "name": "JobRefund.cs",
+   "folder": "src/AeonMake.Api/Jobs",
+   "kind": "A",
+   "added": 58,
+   "removed": 0,
+   "diff": ""
+  },
+  {
+   "name": "UploadRetryPolicy.cs",
+   "folder": "src/AeonMake.Api/Storage",
+   "kind": "A",
+   "added": 47,
+   "removed": 0,
+   "diff": ""
+  },
+  {
+   "name": "VideoRequest.cs",
+   "folder": "src/AeonMake.Api/Models",
+   "kind": "M",
+   "added": 38,
+   "removed": 9,
+   "diff": ""
+  },
+  {
+   "name": "AssetStore.cs",
+   "folder": "src/AeonMake.Api/Storage",
+   "kind": "M",
+   "added": 21,
+   "removed": 17,
+   "diff": ""
+  },
+  {
+   "name": "JobQueue.cs",
+   "folder": "src/AeonMake.Api/Jobs",
+   "kind": "M",
+   "added": 33,
+   "removed": 12,
+   "diff": ""
+  },
+  {
+   "name": "ProviderClient.cs",
+   "folder": "src/AeonMake.Api/Providers",
+   "kind": "M",
+   "added": 27,
+   "removed": 6,
+   "diff": ""
+  },
+  {
+   "name": "JobQueueTests.cs",
+   "folder": "tests/AeonMake.Api.Tests",
+   "kind": "A",
+   "added": 64,
+   "removed": 0,
+   "diff": ""
+  },
+  {
+   "name": "appsettings.json",
+   "folder": "src/AeonMake.Api",
+   "kind": "M",
+   "added": 3,
+   "removed": 1,
+   "diff": ""
+  }
+ ],
+ "changes": [
+  {
+   "name": "QuoteService.cs",
+   "folder": "src/AeonMake.Api/Pricing",
+   "kind": "M",
+   "added": 0,
+   "removed": 0,
+   "diff": "quote"
+  },
+  {
+   "name": "PriceBook.cs",
+   "folder": "src/AeonMake.Api/Pricing",
+   "kind": "M",
+   "added": 0,
+   "removed": 0,
+   "diff": "book"
+  },
+  {
+   "name": "PriceVersion.cs",
+   "folder": "src/AeonMake.Api/Pricing",
+   "kind": "A",
+   "added": 0,
+   "removed": 0,
+   "diff": "version"
+  },
+  {
+   "name": "CreditRounding.cs",
+   "folder": "src/AeonMake.Api/Pricing",
+   "kind": "D",
+   "added": 0,
+   "removed": 31,
+   "diff": ""
+  },
+  {
+   "name": "DiscountRules.cs",
+   "folder": "src/AeonMake.Api/Pricing",
+   "kind": "M",
+   "added": 12,
+   "removed": 40,
+   "diff": ""
+  },
+  {
+   "name": "IPriceBook.cs",
+   "folder": "src/AeonMake.Api/Pricing",
+   "kind": "M",
+   "added": 3,
+   "removed": 1,
+   "diff": ""
+  },
+  {
+   "name": "ModelPrice.cs",
+   "folder": "src/AeonMake.Api/Pricing",
+   "kind": "M",
+   "added": 28,
+   "removed": 6,
+   "diff": ""
+  },
+  {
+   "name": "PlanRates.cs",
+   "folder": "src/AeonMake.Api/Pricing",
+   "kind": "A",
+   "added": 19,
+   "removed": 0,
+   "diff": ""
+  },
+  {
+   "name": "PriceAudit.cs",
+   "folder": "src/AeonMake.Api/Pricing",
+   "kind": "A",
+   "added": 52,
+   "removed": 0,
+   "diff": ""
+  },
+  {
+   "name": "PriceImporter.cs",
+   "folder": "src/AeonMake.Api/Pricing",
+   "kind": "M",
+   "added": 64,
+   "removed": 88,
+   "diff": ""
+  },
+  {
+   "name": "PriceSeeder.cs",
+   "folder": "src/AeonMake.Api/Pricing",
+   "kind": "M",
+   "added": 41,
+   "removed": 17,
+   "diff": ""
+  },
+  {
+   "name": "PricingModule.cs",
+   "folder": "src/AeonMake.Api/Pricing",
+   "kind": "M",
+   "added": 6,
+   "removed": 9,
+   "diff": ""
+  },
+  {
+   "name": "Quote.cs",
+   "folder": "src/AeonMake.Api/Pricing",
+   "kind": "M",
+   "added": 14,
+   "removed": 3,
+   "diff": ""
+  },
+  {
+   "name": "QuoteOptions.cs",
+   "folder": "src/AeonMake.Api/Pricing",
+   "kind": "A",
+   "added": 11,
+   "removed": 0,
+   "diff": ""
+  },
+  {
+   "name": "QuoteRequest.cs",
+   "folder": "src/AeonMake.Api/Pricing",
+   "kind": "A",
+   "added": 24,
+   "removed": 0,
+   "diff": ""
+  },
+  {
+   "name": "UnknownModelException.cs",
+   "folder": "src/AeonMake.Api/Pricing",
+   "kind": "A",
+   "added": 8,
+   "removed": 0,
+   "diff": ""
+  },
+  {
+   "name": "WalletExtensions.cs",
+   "folder": "src/AeonMake.Api/Pricing",
+   "kind": "M",
+   "added": 5,
+   "removed": 12,
+   "diff": ""
+  },
+  {
+   "name": "PriceCache.cs",
+   "folder": "src/AeonMake.Api/Pricing",
+   "kind": "D",
+   "added": 0,
+   "removed": 73,
+   "diff": ""
+  },
+  {
+   "name": "V2PriceTables.cs",
+   "folder": "src/AeonMake.Api/Pricing/V2",
+   "kind": "D",
+   "added": 0,
+   "removed": 0,
+   "diff": "v2"
+  },
+  {
+   "name": "V2Discounts.cs",
+   "folder": "src/AeonMake.Api/Pricing/V2",
+   "kind": "D",
+   "added": 0,
+   "removed": 51,
+   "diff": ""
+  },
+  {
+   "name": "V2Importer.cs",
+   "folder": "src/AeonMake.Api/Pricing/V2",
+   "kind": "D",
+   "added": 0,
+   "removed": 126,
+   "diff": ""
+  },
+  {
+   "name": "V2PriceTable.cs",
+   "folder": "src/AeonMake.Api/Pricing/V2",
+   "kind": "D",
+   "added": 0,
+   "removed": 38,
+   "diff": ""
+  },
+  {
+   "name": "V2Rounding.cs",
+   "folder": "src/AeonMake.Api/Pricing/V2",
+   "kind": "D",
+   "added": 0,
+   "removed": 22,
+   "diff": ""
+  },
+  {
+   "name": "V2Seed.cs",
+   "folder": "src/AeonMake.Api/Pricing/V2",
+   "kind": "D",
+   "added": 0,
+   "removed": 204,
+   "diff": ""
+  }
+ ],
+ "changeFolders": [
+  {
+   "folder": "src/AeonMake.Api/Pricing",
+   "count": 18
+  },
+  {
+   "folder": "src/AeonMake.Api/Pricing/V2",
+   "count": 6
+  },
+  {
+   "folder": "src/AeonMake.Api/Controllers",
+   "count": 21
+  },
+  {
+   "folder": "src/AeonMake.Api/Generation",
+   "count": 96
+  },
+  {
+   "folder": "src/AeonMake.Api/Jobs",
+   "count": 44
+  },
+  {
+   "folder": "src/AeonMake.Api",
+   "count": 57
+  },
+  {
+   "folder": "tests/AeonMake.Api.Tests",
+   "count": 110
+  },
+  {
+   "folder": "tools/upscaler-regression",
+   "count": 9
+  },
+  {
+   "folder": "scripts",
+   "count": 3
+  }
+ ],
+ "sessions": [
+  {
+   "start": "13:05",
+   "end": "14:06",
+   "landed": "merged",
+   "breaksRule": false,
+   "repo": "parables/Backend",
+   "branch": "feat/purchase-match",
+   "title": "Match purchases to the install that caused them",
+   "count": 3,
+   "agent": "Claude",
+   "commits": [
+    {
+     "hash": "4e1c07a",
+     "title": "Match purchases to the install that caused them",
+     "time": "14:06"
+    },
+    {
+     "hash": "b90d2f3",
+     "title": "Skip events that were already sent",
+     "time": "13:31"
+    },
+    {
+     "hash": "7ac5511",
+     "title": "Test the matching window",
+     "time": "13:12"
+    }
+   ],
+   "files": [
+    {
+     "name": "PurchaseMatcher.cs",
+     "folder": "src/Attribution",
+     "kind": "M",
+     "added": 0,
+     "removed": 0,
+     "diff": "match"
+    },
+    {
+     "name": "SentPurchases.cs",
+     "folder": "src/Data",
+     "kind": "A",
+     "added": 44,
+     "removed": 0,
+     "diff": ""
+    },
+    {
+     "name": "PurchaseMatcherTests.cs",
+     "folder": "tests/Attribution",
+     "kind": "A",
+     "added": 88,
+     "removed": 0,
+     "diff": ""
+    }
+   ]
+  },
+  {
+   "start": "9:05",
+   "end": "13:10",
+   "landed": "trunk",
+   "breaksRule": false,
+   "repo": "aeonmake/backend",
+   "branch": "main",
+   "title": "Return the quote expiry to the studio",
+   "count": 2,
+   "agent": "Claude",
+   "commits": [
+    {
+     "hash": "c5d10be",
+     "title": "Return the quote expiry to the studio",
+     "time": "13:10"
+    },
+    {
+     "hash": "19f7a42",
+     "title": "Cache price books for a minute",
+     "time": "12:14"
+    }
+   ],
+   "files": [
+    {
+     "name": "QuoteResponse.cs",
+     "folder": "src/AeonMake.Api/Models",
+     "kind": "M",
+     "added": 0,
+     "removed": 0,
+     "diff": "expiry"
+    },
+    {
+     "name": "PriceBookCache.cs",
+     "folder": "src/AeonMake.Api/Pricing",
+     "kind": "A",
+     "added": 64,
+     "removed": 0,
+     "diff": ""
+    },
+    {
+     "name": "QuoteController.cs",
+     "folder": "src/AeonMake.Api/Controllers",
+     "kind": "M",
+     "added": 11,
+     "removed": 6,
+     "diff": ""
+    }
+   ]
+  },
+  {
+   "start": "11:10",
+   "end": "13:08",
+   "landed": "trunk",
+   "breaksRule": false,
+   "repo": "aeonmake/frontend",
+   "branch": "main",
+   "title": "Open the studio on the last project",
+   "count": 4,
+   "agent": "Claude",
+   "commits": [
+    {
+     "hash": "f02b9d6",
+     "title": "Open the studio on the last project",
+     "time": "13:08"
+    },
+    {
+     "hash": "8a6e3c1",
+     "title": "Remember the last project per workspace",
+     "time": "12:41"
+    },
+    {
+     "hash": "d47c0f5",
+     "title": "Add a skeleton for the canvas",
+     "time": "12:03"
+    },
+    {
+     "hash": "5b1ea88",
+     "title": "Move project queries to their own hook",
+     "time": "11:26"
+    }
+   ],
+   "files": [
+    {
+     "name": "StudioPage.tsx",
+     "folder": "src/studio",
+     "kind": "M",
+     "added": 0,
+     "removed": 0,
+     "diff": "studio"
+    },
+    {
+     "name": "useLastProject.ts",
+     "folder": "src/studio",
+     "kind": "A",
+     "added": 31,
+     "removed": 0,
+     "diff": ""
+    },
+    {
+     "name": "CanvasSkeleton.tsx",
+     "folder": "src/studio",
+     "kind": "A",
+     "added": 26,
+     "removed": 0,
+     "diff": ""
+    }
+   ]
+  },
+  {
+   "start": "12:05",
+   "end": "12:32",
+   "landed": "trunk",
+   "breaksRule": true,
+   "repo": "parables/story-pipeline",
+   "branch": "main",
+   "title": "Retry stills that time out",
+   "count": 1,
+   "agent": "Codex",
+   "commits": [
+    {
+     "hash": "e93a5c4",
+     "title": "Retry stills that time out",
+     "time": "12:32"
+    }
+   ],
+   "files": [
+    {
+     "name": "stills.ts",
+     "folder": "server/lib",
+     "kind": "M",
+     "added": 0,
+     "removed": 0,
+     "diff": "stills"
+    }
+   ]
+  },
+  {
+   "start": "11:00",
+   "end": "12:20",
+   "landed": "merged",
+   "breaksRule": false,
+   "repo": "parables/Backend",
+   "branch": "perf/cohort-weeks",
+   "title": "Batch cohort queries by week",
+   "count": 1,
+   "agent": "Claude",
+   "commits": [
+    {
+     "hash": "2dd81f0",
+     "title": "Batch cohort queries by week",
+     "time": "12:20"
+    }
+   ],
+   "files": [
+    {
+     "name": "CohortQuery.cs",
+     "folder": "src/Reports",
+     "kind": "M",
+     "added": 71,
+     "removed": 38,
+     "diff": ""
+    },
+    {
+     "name": "CohortQueryTests.cs",
+     "folder": "tests/Reports",
+     "kind": "A",
+     "added": 52,
+     "removed": 0,
+     "diff": ""
+    }
+   ]
+  },
+  {
+   "start": "11:05",
+   "end": "12:12",
+   "landed": "merged",
+   "breaksRule": false,
+   "repo": "parables/app-lander",
+   "branch": "exp/hero-headline",
+   "title": "Swap the hero headline test",
+   "count": 2,
+   "agent": "Claude",
+   "commits": [
+    {
+     "hash": "a17f6e9",
+     "title": "Swap the hero headline test",
+     "time": "12:12"
+    },
+    {
+     "hash": "6c40b2d",
+     "title": "Serve the hero video as AV1",
+     "time": "11:22"
+    }
+   ],
+   "files": [
+    {
+     "name": "Hero.tsx",
+     "folder": "src/sections",
+     "kind": "M",
+     "added": 0,
+     "removed": 0,
+     "diff": "hero"
+    },
+    {
+     "name": "copy.ts",
+     "folder": "src",
+     "kind": "M",
+     "added": 19,
+     "removed": 8,
+     "diff": ""
+    }
+   ]
+  },
+  {
+   "start": "10:30",
+   "end": "11:58",
+   "landed": "merged",
+   "breaksRule": false,
+   "repo": "parables/parables-app",
+   "branch": "feat/resume-reading",
+   "title": "Resume stories where you left off",
+   "count": 6,
+   "agent": "Claude",
+   "commits": [
+    {
+     "hash": "90be71c",
+     "title": "Resume stories where you left off",
+     "time": "11:58"
+    },
+    {
+     "hash": "3f5d2a8",
+     "title": "Save the reading position",
+     "time": "11:40"
+    },
+    {
+     "hash": "bb0716e",
+     "title": "Mark a story as finished on the last page",
+     "time": "11:17"
+    }
+   ],
+   "files": [
+    {
+     "name": "ReaderScreen.tsx",
+     "folder": "src/features/reader",
+     "kind": "M",
+     "added": 0,
+     "removed": 0,
+     "diff": "reader"
+    },
+    {
+     "name": "useReadingPosition.ts",
+     "folder": "src/features/reader",
+     "kind": "A",
+     "added": 58,
+     "removed": 0,
+     "diff": ""
+    },
+    {
+     "name": "completeStory.ts",
+     "folder": "src/data",
+     "kind": "A",
+     "added": 24,
+     "removed": 0,
+     "diff": ""
+    }
+   ]
+  },
+  {
+   "start": "7:30",
+   "end": "11:53",
+   "landed": "trunk",
+   "breaksRule": false,
+   "repo": "sync-menu-app",
+   "branch": "main",
+   "title": "Show progress on each sync row",
+   "count": 41,
+   "agent": "Claude",
+   "commits": [
+    {
+     "hash": "71ac9e3",
+     "title": "Show progress on each sync row",
+     "time": "11:53"
+    },
+    {
+     "hash": "0d8fb64",
+     "title": "Add a context menu to sync rows",
+     "time": "11:44"
+    },
+    {
+     "hash": "c62e157",
+     "title": "Animate the sync icon while running",
+     "time": "11:31"
+    }
+   ],
+   "files": [
+    {
+     "name": "SyncRow.swift",
+     "folder": "Packages/SyncBarKit/Sources",
+     "kind": "M",
+     "added": 0,
+     "removed": 0,
+     "diff": "syncbar"
+    }
+   ]
+  },
+  {
+   "start": "9:20",
+   "end": "10:50",
+   "landed": "worktree",
+   "breaksRule": false,
+   "repo": "aeonmake/frontend",
+   "branch": "feat/v3-price-question",
+   "title": "Add the price question dialog",
+   "count": 5,
+   "agent": "Claude",
+   "commits": [
+    {
+     "hash": "ea4470b",
+     "title": "Add the price question dialog",
+     "time": "10:50"
+    },
+    {
+     "hash": "12c9d7f",
+     "title": "Ask once per price step",
+     "time": "10:21"
+    }
+   ],
+   "files": [
+    {
+     "name": "PriceQuestion.tsx",
+     "folder": "src/studio",
+     "kind": "M",
+     "added": 0,
+     "removed": 0,
+     "diff": "question"
+    },
+    {
+     "name": "usePriceQuestion.ts",
+     "folder": "src/studio",
+     "kind": "A",
+     "added": 57,
+     "removed": 0,
+     "diff": ""
+    }
+   ]
+  },
+  {
+   "start": "8:40",
+   "end": "10:20",
+   "landed": "merged",
+   "breaksRule": false,
+   "repo": "parables/Backend",
+   "branch": "feat/storefront-country",
+   "title": "Store the storefront country on trials",
+   "count": 2,
+   "agent": "Codex",
+   "commits": [
+    {
+     "hash": "5e07c31",
+     "title": "Store the storefront country on trials",
+     "time": "10:20"
+    },
+    {
+     "hash": "d9b26fa",
+     "title": "Backfill missing renewal currencies",
+     "time": "9:12"
+    }
+   ],
+   "files": [
+    {
+     "name": "RenewalCurrency.cs",
+     "folder": "src/Billing",
+     "kind": "M",
+     "added": 0,
+     "removed": 0,
+     "diff": "currency"
+    },
+    {
+     "name": "Trial.cs",
+     "folder": "src/Billing",
+     "kind": "M",
+     "added": 12,
+     "removed": 2,
+     "diff": ""
+    }
+   ]
+  },
+  {
+   "start": "0:57",
+   "end": "4:20",
+   "landed": "trunk",
+   "breaksRule": false,
+   "repo": "sync-menu-app",
+   "branch": "main",
+   "title": "Move sync state into its own package",
+   "count": 29,
+   "agent": "Claude",
+   "commits": [
+    {
+     "hash": "43f1ce2",
+     "title": "Move sync state into its own package",
+     "time": "4:20"
+    },
+    {
+     "hash": "b8a05d9",
+     "title": "Add states for paused and failed",
+     "time": "3:48"
+    }
+   ],
+   "files": [
+    {
+     "name": "SyncRow.swift",
+     "folder": "Packages/SyncBarKit/Sources",
+     "kind": "M",
+     "added": 0,
+     "removed": 0,
+     "diff": "syncbar"
+    }
+   ]
+  },
+  {
+   "start": "1:03",
+   "end": "2:30",
+   "landed": "branch",
+   "breaksRule": false,
+   "repo": "parables/story-pipeline",
+   "branch": "feat/nb21-stills",
+   "title": "Generate stills with the new model",
+   "count": 3,
+   "agent": "Claude",
+   "commits": [
+    {
+     "hash": "6fd3b07",
+     "title": "Generate stills with the new model",
+     "time": "2:30"
+    }
+   ],
+   "files": [
+    {
+     "name": "stills.ts",
+     "folder": "server/lib",
+     "kind": "M",
+     "added": 0,
+     "removed": 0,
+     "diff": "stills"
+    }
+   ]
+  },
+  {
+   "start": "0:25",
+   "end": "2:10",
+   "landed": "trunk",
+   "breaksRule": false,
+   "repo": "aeonmake/frontend",
+   "branch": "main",
+   "title": "Keep the prompt when switching models",
+   "count": 3,
+   "agent": "Claude",
+   "commits": [
+    {
+     "hash": "cc91e08",
+     "title": "Keep the prompt when switching models",
+     "time": "2:10"
+    }
+   ],
+   "files": [
+    {
+     "name": "PromptBox.tsx",
+     "folder": "src/studio",
+     "kind": "M",
+     "added": 22,
+     "removed": 31,
+     "diff": ""
+    },
+    {
+     "name": "useModel.ts",
+     "folder": "src/studio",
+     "kind": "M",
+     "added": 9,
+     "removed": 4,
+     "diff": ""
+    }
+   ]
+  },
+  {
+   "start": "0:25",
+   "end": "1:40",
+   "landed": "trunk",
+   "breaksRule": false,
+   "repo": "aeonmake/backend",
+   "branch": "main",
+   "title": "Show the price before a generation starts",
+   "count": 5,
+   "agent": "Claude",
+   "commits": [
+    {
+     "hash": "27b0f4d",
+     "title": "Show the price before a generation starts",
+     "time": "1:40"
+    }
+   ],
+   "files": [
+    {
+     "name": "GenerationController.cs",
+     "folder": "src/AeonMake.Api/Controllers",
+     "kind": "M",
+     "added": 44,
+     "removed": 39,
+     "diff": ""
+    },
+    {
+     "name": "QuoteOptions.cs",
+     "folder": "src/AeonMake.Api/Pricing",
+     "kind": "M",
+     "added": 9,
+     "removed": 1,
+     "diff": ""
+    }
+   ]
+  },
+  {
+   "start": "0:12",
+   "end": "1:30",
+   "landed": "merged",
+   "breaksRule": false,
+   "repo": "parables/parables-app",
+   "branch": "fix/widget-timeline",
+   "title": "Refresh the widget at midnight",
+   "count": 2,
+   "agent": "Claude",
+   "commits": [
+    {
+     "hash": "f8e2a16",
+     "title": "Refresh the widget at midnight",
+     "time": "1:30"
+    }
+   ],
+   "files": [
+    {
+     "name": "widgetTimeline.ts",
+     "folder": "src/features/widget",
+     "kind": "M",
+     "added": 27,
+     "removed": 12,
+     "diff": ""
+    }
+   ]
+  },
+  {
+   "start": "0:16",
+   "end": "1:10",
+   "landed": "merged",
+   "breaksRule": false,
+   "repo": "parables/Backend",
+   "branch": "fix/webhook-order",
+   "title": "Split the webhook queue by store",
+   "count": 2,
+   "agent": "Claude",
+   "commits": [
+    {
+     "hash": "9b7c5e2",
+     "title": "Split the webhook queue by store",
+     "time": "1:10"
+    }
+   ],
+   "files": [
+    {
+     "name": "WebhookQueue.cs",
+     "folder": "src/Webhooks",
+     "kind": "M",
+     "added": 96,
+     "removed": 41,
+     "diff": ""
+    }
+   ]
+  }
+ ]
+}
