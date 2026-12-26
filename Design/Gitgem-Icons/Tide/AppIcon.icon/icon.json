@@ -1,0 +1,49 @@
+{
+  "fill": {
+    "linear-gradient": [
+      "srgb:0.08627,0.25490,0.33333,1.00000",
+      "srgb:0.01176,0.06667,0.10980,1.00000"
+    ],
+    "orientation": {
+      "start": {
+        "x": 0.5,
+        "y": 0
+      },
+      "stop": {
+        "x": 0.5,
+        "y": 1
+      }
+    }
+  },
+  "groups": [
+    {
+      "layers": [
+        {
+          "glass": false,
+          "image-name": "Tide.png",
+          "name": "Tide",
+          "position": {
+            "scale": 0.877,
+            "translation-in-points": [
+              0,
+              23
+            ]
+          }
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.36
+      },
+      "translucency": {
+        "enabled": false,
+        "value": 0.2
+      }
+    }
+  ],
+  "supported-platforms": {
+    "squares": [
+      "macOS"
+    ]
+  }
+}

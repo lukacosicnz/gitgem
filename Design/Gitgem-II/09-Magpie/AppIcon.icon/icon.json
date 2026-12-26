@@ -1,0 +1,72 @@
+{
+  "fill-specializations": [
+    {
+      "value": {
+        "linear-gradient": [
+          "srgb:1.00000,0.95686,0.58039,1.00000",
+          "srgb:1.00000,0.69804,0.16471,1.00000"
+        ],
+        "orientation": {
+          "start": {
+            "x": 0.27,
+            "y": 0
+          },
+          "stop": {
+            "x": 0.73,
+            "y": 1
+          }
+        }
+      }
+    },
+    {
+      "appearance": "dark",
+      "value": {
+        "linear-gradient": [
+          "srgb:1.00000,0.78431,0.34510,1.00000",
+          "srgb:0.91373,0.45490,0.18039,1.00000"
+        ],
+        "orientation": {
+          "start": {
+            "x": 0.27,
+            "y": 0
+          },
+          "stop": {
+            "x": 0.73,
+            "y": 1
+          }
+        }
+      }
+    }
+  ],
+  "groups": [
+    {
+      "layers": [
+        {
+          "glass": false,
+          "image-name": "Magpie-Mark.png",
+          "name": "Magpie",
+          "position": {
+            "scale": 0.926,
+            "translation-in-points": [
+              10,
+              1
+            ]
+          }
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0
+      },
+      "translucency": {
+        "enabled": false,
+        "value": 0.2
+      }
+    }
+  ],
+  "supported-platforms": {
+    "squares": [
+      "macOS"
+    ]
+  }
+}

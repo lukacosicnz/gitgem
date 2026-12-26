@@ -1,0 +1,49 @@
+{
+  "fill": {
+    "linear-gradient": [
+      "srgb:0.07059,0.23922,0.21569,1.00000",
+      "srgb:0.01569,0.05882,0.09020,1.00000"
+    ],
+    "orientation": {
+      "start": {
+        "x": 0.5,
+        "y": 0
+      },
+      "stop": {
+        "x": 0.5,
+        "y": 1
+      }
+    }
+  },
+  "groups": [
+    {
+      "layers": [
+        {
+          "glass": false,
+          "image-name": "Fork.png",
+          "name": "Fork",
+          "position": {
+            "scale": 0.735,
+            "translation-in-points": [
+              0,
+              28
+            ]
+          }
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.34
+      },
+      "translucency": {
+        "enabled": false,
+        "value": 0.2
+      }
+    }
+  ],
+  "supported-platforms": {
+    "squares": [
+      "macOS"
+    ]
+  }
+}

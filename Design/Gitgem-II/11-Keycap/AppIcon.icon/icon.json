@@ -1,0 +1,72 @@
+{
+  "fill-specializations": [
+    {
+      "value": {
+        "linear-gradient": [
+          "srgb:0.28627,0.93725,0.80784,1.00000",
+          "srgb:0.00000,0.58431,0.54902,1.00000"
+        ],
+        "orientation": {
+          "start": {
+            "x": 0.26,
+            "y": 0
+          },
+          "stop": {
+            "x": 0.74,
+            "y": 1
+          }
+        }
+      }
+    },
+    {
+      "appearance": "dark",
+      "value": {
+        "linear-gradient": [
+          "srgb:0.01961,0.54118,0.50980,1.00000",
+          "srgb:0.00784,0.26275,0.27059,1.00000"
+        ],
+        "orientation": {
+          "start": {
+            "x": 0.26,
+            "y": 0
+          },
+          "stop": {
+            "x": 0.74,
+            "y": 1
+          }
+        }
+      }
+    }
+  ],
+  "groups": [
+    {
+      "layers": [
+        {
+          "glass": false,
+          "image-name": "Keycap-Mark.png",
+          "name": "Keycap",
+          "position": {
+            "scale": 0.932,
+            "translation-in-points": [
+              4,
+              0
+            ]
+          }
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.42
+      },
+      "translucency": {
+        "enabled": false,
+        "value": 0.2
+      }
+    }
+  ],
+  "supported-platforms": {
+    "squares": [
+      "macOS"
+    ]
+  }
+}

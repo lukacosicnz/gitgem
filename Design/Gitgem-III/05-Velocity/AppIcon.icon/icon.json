@@ -1,0 +1,72 @@
+{
+  "fill-specializations": [
+    {
+      "value": {
+        "linear-gradient": [
+          "srgb:0.12549,0.10588,0.21961,1.00000",
+          "srgb:0.02353,0.02745,0.08235,1.00000"
+        ],
+        "orientation": {
+          "start": {
+            "x": 0.22999999999999998,
+            "y": 0
+          },
+          "stop": {
+            "x": 0.77,
+            "y": 1
+          }
+        }
+      }
+    },
+    {
+      "appearance": "dark",
+      "value": {
+        "linear-gradient": [
+          "srgb:0.07451,0.08235,0.12549,1.00000",
+          "srgb:0.01176,0.01176,0.04314,1.00000"
+        ],
+        "orientation": {
+          "start": {
+            "x": 0.22999999999999998,
+            "y": 0
+          },
+          "stop": {
+            "x": 0.77,
+            "y": 1
+          }
+        }
+      }
+    }
+  ],
+  "groups": [
+    {
+      "layers": [
+        {
+          "glass": false,
+          "image-name": "Velocity-Mark.png",
+          "name": "Velocity",
+          "position": {
+            "scale": 0.958,
+            "translation-in-points": [
+              -27,
+              0
+            ]
+          }
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.04
+      },
+      "translucency": {
+        "enabled": false,
+        "value": 0.2
+      }
+    }
+  ],
+  "supported-platforms": {
+    "squares": [
+      "macOS"
+    ]
+  }
+}
