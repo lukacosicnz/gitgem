@@ -16,6 +16,7 @@ final class FakeGit: GitService, @unchecked Sendable {
     private var stageClashes: [String: [String]] = [:]
     private var notes: [String: String] = [:]
     private var pending: [String: String] = [:]
+    private var inside: [String: FolderContents] = [:]
 
     // MARK: Setting it up
     subscript(path: String) -> Repo? {
@@ -47,6 +48,15 @@ final class FakeGit: GitService, @unchecked Sendable {
     func repos(below folder: String) async -> [String] {
         try? await script.call("repos", folder)
         return lock.withLock { repos.keys.filter { $0 == folder || $0.hasPrefix(folder + "/") } }.sorted()
+    }
+    func setContents(_ path: String, _ contents: FolderContents) { lock.withLock { inside[path] = contents } }
+    func contents(of folder: String) async -> FolderContents {
+        try? await script.call("contents", folder)
+        return lock.withLock { inside[folder] ?? (repos.keys.contains { $0 == folder || $0.hasPrefix(folder + "/") } ? .repos : .noRepo(inside: nil)) }
+    }
+    func makeRepo(at folder: String) async throws {
+        try await script.call("makeRepo", folder)
+        self[folder] = .make(folder, isPublished: false)
     }
     func repo(at path: String, group: String, settings: Settings) async throws -> Repo {
         try await script.call("repo", name(path))

@@ -26,7 +26,7 @@ import Testing
     }
     /// Says yes to the question that is open.
     private func agree(_ shop: Workshop, to action: Action) async throws -> Job.Phase? {
-        shop.model.answer(try #require(shop.model.question), true)
+        shop.model.answer(try #require(shop.model.question), .yes)
         await until("it is over") { self.isOver(shop.phase(action)) }
         return shop.phase(action)
     }

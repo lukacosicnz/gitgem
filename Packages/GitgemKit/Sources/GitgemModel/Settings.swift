@@ -37,6 +37,12 @@ public struct Settings: Hashable, Codable, Sendable {
     /// What to use for plans and conflicts.
     public func choice(of kind: CLIKind) -> AIChoice { choices[kind] ?? AIChoice(cli: kind) }
 
+    /// Whether a folder is one of `folders`, or somewhere in one of them.
+    public func hasFolder(_ path: String) -> Bool { folders.contains { Self.contains($0, path) } }
+    /// A folder inside another one would show its repos twice, so the outer one stands for both.
+    public mutating func add(_ folder: String) { if !hasFolder(folder) { folders = folders.filter { !Self.contains(folder, $0) } + [folder] } }
+    private static func contains(_ outer: String, _ inner: String) -> Bool { inner == outer || inner.hasPrefix(outer == "/" ? "/" : outer + "/") }
+
     public func rule(for repo: RepoID) -> RepoRule { rules[repo] ?? RepoRule() }
     public func allowsTrunk(_ repo: Repo) -> Bool { rule(for: repo.id).allowsTrunk ?? repo.usuallyWorksOnTrunk }
 

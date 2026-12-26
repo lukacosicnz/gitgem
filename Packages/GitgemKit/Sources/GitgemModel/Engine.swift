@@ -13,6 +13,11 @@ public protocol Engine: AnyObject {
     /// Looks for repos again and reads them all.
     func refresh()
 
+    /// Adds folders to the sidebar and goes to the repo that is there. When there is none, it asks whether to make one.
+    func add(_ folders: [String])
+    /// The answer to that.
+    func add(_ folders: [String], makingRepos: Bool)
+
     // MARK: Reading
     func changes(in source: DiffSource) async throws -> ChangeSet
     /// `force` also shows files that are too large or secret.

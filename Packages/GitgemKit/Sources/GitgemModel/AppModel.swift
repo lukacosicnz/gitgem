@@ -21,6 +21,8 @@ public final class AppModel {
     public var terminals: [InstalledApp] = []
     /// Looking for repos for the first time.
     public var isScanning = false
+    /// Looks at folders that somebody wants to add.
+    public var isAdding = false
     public var isGitHubReady = false
 
     // MARK: What is going on
@@ -114,9 +116,18 @@ extension AppModel {
     public func request(_ action: Action, seen: [RepoID: Repo]) {
         if let text = confirmation(for: action) { question = Question(action, text, seen: seen) } else { run(action, seen: seen) }
     }
-    public func answer(_ question: Question, _ isYes: Bool) {
+    public func answer(_ question: Question, _ answer: Confirmation.Answer) {
         if self.question == question { self.question = nil }
-        if isYes { run(question.action, seen: question.seen) }
+        guard answer != .no else { return }
+        if let action = question.action { run(action, seen: question.seen) } else { engine?.add(question.folders, makingRepos: answer == .yes) }
+    }
+    /// `notes`: what there is to know, for example why it didn't work the first time.
+    public func askToMakeRepos(in folders: [String], notes: [String] = []) {
+        guard !folders.isEmpty else { return }
+        let names = folders.map { ($0 as NSString).lastPathComponent }, isOne = folders.count == 1
+        // Those that are in sight already have nothing else to be added for.
+        question = Question(folders: folders, Confirmation(isOne ? "“\(names[0])” isn’t a git repo" : "\(folders.count) folders aren’t git repos", detail: ((isOne ? [] : names) + notes).joined(separator: "\n"),
+                                                           button: isOne ? "Create Repo" : "Create \(folders.count) Repos", other: folders.allSatisfy(settings.hasFolder) ? nil : "Just Add"))
     }
     public func run(_ action: Action) { run(action, seen: repos) }
     public func run(_ action: Action, seen: [RepoID: Repo]) { if jobs[action.job]?.isBusy != true { engine?.run(action, seen: seen) } }

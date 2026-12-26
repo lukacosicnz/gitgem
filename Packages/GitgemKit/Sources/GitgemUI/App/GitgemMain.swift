@@ -45,6 +45,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.window = window
         self.menuBar = menuBar
         follow({ $0.settings.appearance }) { NSApp.appearance = $0.ns }
+        // Folders can be added from everywhere, and the question about them is asked in this window.
+        follow({ $0.question.flatMap { $0.folders.isEmpty ? nil : $0.id } }) { if $0 != nil { window.show() } }
         follow({ $0.settings.appIcon }) { icon in
             // Let macOS render the default when running from the app bundle.
             NSApp.applicationIconImage = icon == .bundled && Bundle.main.bundleIdentifier != nil ? nil : icon.image

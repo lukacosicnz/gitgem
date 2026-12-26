@@ -11,6 +11,10 @@ public protocol GitService: Sendable {
     /// Paths of the main working trees below a folder, however deep, and of the folder itself. Leaves out hidden folders,
     /// dependencies and build products. Linked worktrees and submodules aren't repos of their own.
     func repos(below folder: String) async -> [String]
+    /// What git knows about a folder that somebody points at.
+    func contents(of folder: String) async -> FolderContents
+    /// Makes a new repo in a folder, without a commit.
+    func makeRepo(at folder: String) async throws
 
     // MARK: Reading
     /// Everything about a repo that can be read without the network: working trees, branches, stages.
@@ -249,4 +253,13 @@ public struct Cache: Codable, Sendable {
         self.clis = clis
         self.sessions = sessions
     }
+}
+
+public enum FolderContents: Hashable, Sendable {
+    /// There are repos in it, or it is one.
+    case repos
+    /// It belongs to a repo that is somewhere else. `checkout`: the working tree it is in.
+    case part(of: RepoID, checkout: CheckoutID)
+    /// `inside`: the working tree around it, which knows nothing of what is in there.
+    case noRepo(inside: CheckoutID?)
 }

@@ -166,6 +166,8 @@ final class FakeEngine: Engine {
     func stop(_ job: JobID) {}
     func loadModels(of kind: CLIKind) { loaded.append(kind) }
     func checkTools() { checks += 1 }
+    func add(_ folders: [String]) { asked.append("add " + folders.joined(separator: " ")) }
+    func add(_ folders: [String], makingRepos: Bool) { asked.append((makingRepos ? "make repos " : "just add ") + folders.joined(separator: " ")) }
     func think(in checkout: CheckoutID) { asked.append("think") }
     func runPlan(in checkout: CheckoutID, isolated: Bool) { asked.append("run \(isolated)") }
     func stopPlan(in checkout: CheckoutID) { asked.append("stop") }

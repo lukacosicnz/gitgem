@@ -41,11 +41,17 @@ struct SidebarTreeTests {
     @Test func eachRepoOnce() { #expect(SidebarTree.repos(in: nodes).map(\.path) == ["/a/backend", "/a/frontend", "/b/only", "/c", "/c/inside"]) }
 
     @Test func addedFolders() {
-        #expect(AppModel.folders([], adding: ["/p"]) == ["/p"])
-        #expect(AppModel.folders(["/p"], adding: ["/p", "/p/inner"]) == ["/p"])
-        #expect(AppModel.folders(["/p/inner", "/q"], adding: ["/p"]) == ["/q", "/p"])
-        #expect(AppModel.folders(["/p"], adding: ["/projects"]) == ["/p", "/projects"])
-        #expect(AppModel.folders(["/p", "/q"], adding: ["/"]) == ["/"])
+        func folders(_ folders: [String], adding new: [String]) -> [String] {
+            var settings = Settings()
+            settings.folders = folders
+            for folder in new { settings.add(folder) }
+            return settings.folders
+        }
+        #expect(folders([], adding: ["/p"]) == ["/p"])
+        #expect(folders(["/p"], adding: ["/p", "/p/inner"]) == ["/p"])
+        #expect(folders(["/p/inner", "/q"], adding: ["/p"]) == ["/q", "/p"])
+        #expect(folders(["/p"], adding: ["/projects"]) == ["/p", "/projects"])
+        #expect(folders(["/p", "/q"], adding: ["/"]) == ["/"])
     }
 
     @Test func busyLines() {

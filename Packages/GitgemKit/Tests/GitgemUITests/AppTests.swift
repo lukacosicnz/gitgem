@@ -25,12 +25,12 @@ import Testing
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         try Data().write(to: file)
-        let delegate = AppDelegate { _ in nil }, app = NSApplication.shared
+        let delegate = AppDelegate { _ in nil }, app = NSApplication.shared, engine = FakeEngine()
+        delegate.model.engine = engine
         delegate.application(app, open: [file])
-        #expect(delegate.model.settings.folders.isEmpty)
+        #expect(engine.asked.isEmpty)
         delegate.application(app, open: [folder, file])
-        delegate.application(app, open: [folder])
-        #expect(delegate.model.settings.folders.map { ($0 as NSString).lastPathComponent } == [folder.lastPathComponent])
+        #expect(engine.asked.count == 1 && engine.asked[0].hasPrefix("add /") && engine.asked[0].hasSuffix("/" + folder.lastPathComponent))
     }
 
     @Test func pagesOfferCommandsWhileTheyAreOnScreen() async {

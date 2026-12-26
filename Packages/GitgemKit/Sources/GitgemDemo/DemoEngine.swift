@@ -289,6 +289,8 @@ final class DemoEngine: Engine {
     // MARK: AI
     func loadModels(of kind: CLIKind) {}
     func checkTools() {}
+    func add(_ folders: [String]) { model.askToMakeRepos(in: folders) }
+    func add(_ folders: [String], makingRepos: Bool) { for folder in folders { model.settings.add(folder) } }
     func think(in checkout: CheckoutID) {
         model.asks[checkout, default: model.ask(in: checkout)].phase = .thinking
         plans[checkout] = Task {

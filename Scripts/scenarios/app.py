@@ -216,3 +216,97 @@ def app(c):
         os.remove(w.path + '/claude-broken')
     c.step('the AI is out of order', broken)
     c('quits', a.quit() == 0)
+
+
+def folders(c):
+    """Adding folders: with a repo, without one, inside of one, and where none can be made."""
+    w = World('folders')
+    # What the system says when a folder is chosen: /var, which is only a link to /private/var.
+    w.home = w.home.removeprefix('/private')
+    w.projects = w.projects.removeprefix('/private')
+    a = App(w, c.log, undoSeconds=0, folders=[w.projects])
+    saved = lambda: json.load(open(w.path + '/support/settings.json'))['folders']
+    is_repo = lambda path: os.path.isdir(path + '/.git')
+
+    def make(path, *files):
+        os.makedirs(path)
+        for f in files:
+            open(f'{path}/{f}', 'w').write('a\n')
+        return path
+
+    def add(path):
+        a.do('pick ' + path)
+        a.press('Add Folder')
+
+    def answer(name, button):
+        a.until('it asks', lambda: a.sees(f'“{name}” isn’t a git repo'), 5)
+        a.press(button)
+
+    def inside():
+        tool = make(w.projects + '/tool', 'a.txt', 'b.txt')
+        add(tool)
+        a.until('it asks', lambda: a.sees('“tool” isn’t a git repo'))
+        a.shot('question')
+        c('it is in the sidebar’s folder, so adding is all or nothing', not a.number('Just Add') and a.number('Cancel'), a.tree()[-12:])
+        a.press('Cancel')
+        a.until('the question goes away', lambda: not a.sees('isn’t a git repo'))
+        c('nothing was made', not is_repo(tool) and not a.number('tool'))
+        add(tool)
+        answer('tool', 'Create Repo')
+        a.until('it opens', lambda: a.number('tool') and a.sees('b.txt'))
+        a.shot('created')
+        c('on main, without a commit', w.git('tool', 'symbolic-ref', 'HEAD') == 'refs/heads/main' and w.git('tool', 'rev-parse', 'HEAD', '--', ok=False) is None)
+        c('its files wait for the first one', w.status('tool') == ['?? a.txt', '?? b.txt'], w.status('tool'))
+        c('the sidebar’s folder stands for it', saved() == [w.projects], saved())
+    c.step('inside a folder of the sidebar', inside)
+
+    def outside():
+        site = make(w.home + '/Sites/site', 'index.html')
+        add(site)
+        answer('site', 'Just Add')
+        a.until('it is saved', lambda: saved() == [w.projects, site])
+        c('only added', not is_repo(site) and a.sees('Sites/site'))
+        add(site)
+        answer('site', 'Create Repo')
+        a.until('it opens', lambda: a.sees('index.html'))
+        c('made', is_repo(site) and saved() == [w.projects, site], saved())
+    c.step('somewhere else', outside)
+
+    def there():
+        add(w.projects + '/shop/api')
+        a.until('it opens', lambda: not a.sees('index.html') and a.number('Branch'))
+        c('nothing is asked', not a.sees('isn’t a git repo') and len(saved()) == 2, saved())
+    c.step('one that is there already', there)
+
+    def locked():
+        place = make(w.home + '/locked')
+        os.chmod(place, 0o555)
+        try:
+            add(place)
+            answer('locked', 'Create Repo')
+            a.until('it says why not', lambda: a.sees('Can’t write to this folder'))
+            a.do('wait 0.6', 'shot locked')
+            a.press('Cancel')
+            a.until('the question goes away', lambda: not a.sees('isn’t a git repo'))
+            c('it isn’t added', len(saved()) == 2 and not is_repo(place), saved())
+        finally:
+            os.chmod(place, 0o755)
+    c.step('where none can be made', locked)
+
+    def dropped():
+        one = make(w.home + '/dropped')
+        a.do(f'drop Needs You={one}')
+        answer('dropped', 'Create Repo')
+        a.until('made', lambda: is_repo(one) and one in saved())
+        c('it is in the sidebar', a.until('its row', lambda: a.number('dropped')))
+    c.step('dropped on the sidebar', dropped)
+
+    def settings_only():
+        one = make(w.projects + '/later')
+        a.press('Settings')
+        a.do('wait 0.5', 'close Gitgem', 'wait 0.4')
+        add(one)
+        answer('later', 'Create Repo')
+        a.until('made', lambda: is_repo(one))
+    c.step('from the settings, without the window', settings_only)
+    c('quits', a.quit() == 0)

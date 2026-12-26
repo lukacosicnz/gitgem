@@ -40,6 +40,8 @@ final class DiffEngine: Engine {
     func stop(_ job: JobID) {}
     func loadModels(of kind: CLIKind) {}
     func checkTools() {}
+    func add(_ folders: [String]) {}
+    func add(_ folders: [String], makingRepos: Bool) {}
     func think(in checkout: CheckoutID) {}
     func runPlan(in checkout: CheckoutID, isolated: Bool) {}
     func stopPlan(in checkout: CheckoutID) {}

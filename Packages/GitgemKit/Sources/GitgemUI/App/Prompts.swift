@@ -134,11 +134,11 @@ struct ConfirmationSheet: NSViewRepresentable {
         Task {
             if let open = asker.alert?.window { open.sheetParent?.endSheet(open, returnCode: .abort) }
             guard let question, asker.question == question, let window = view.window else { return }
-            let alert = Self.alert(question.text, isReversible: question.action.isReversible)
+            let alert = Self.alert(question.text, isReversible: question.action?.isReversible ?? true)
             asker.alert = alert
             let answer = await alert.beginSheetModal(for: window)
             asker.alert = nil
-            model.answer(question, answer == .alertFirstButtonReturn)
+            model.answer(question, answer == .alertFirstButtonReturn ? .yes : answer == .alertSecondButtonReturn && question.text.other != nil ? .other : .no)
         }
     }
 
@@ -149,6 +149,7 @@ struct ConfirmationSheet: NSViewRepresentable {
         alert.messageText = question.title
         alert.informativeText = question.detail
         let button = alert.addButton(withTitle: question.button)
+        if let other = question.other { alert.addButton(withTitle: other) }
         alert.addButton(withTitle: "Cancel")
         if !isReversible {
             button.hasDestructiveAction = true

@@ -21,15 +21,8 @@ extension AppModel {
     func addFolders(_ urls: [URL]) -> Bool {
         let folders = urls.filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }.map(\.folderPath)
         guard !folders.isEmpty else { return false }
-        let all = Self.folders(settings.folders, adding: folders)
-        if all != settings.folders { settings.folders = all }
+        engine?.add(folders)
         return true
-    }
-
-    /// A folder inside another one would show its repos twice, so the outer one stands for both.
-    static func folders(_ folders: [String], adding new: [String]) -> [String] {
-        func contains(_ outer: String, _ inner: String) -> Bool { inner == outer || inner.hasPrefix(outer == "/" ? "/" : outer + "/") }
-        return new.reduce(folders) { all, folder in all.contains { contains($0, folder) } ? all : all.filter { !contains(folder, $0) } + [folder] }
     }
 }
 

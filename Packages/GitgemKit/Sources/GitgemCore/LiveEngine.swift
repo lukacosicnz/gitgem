@@ -53,6 +53,9 @@ public final class LiveEngine: Engine {
         return try await hearing(from: model.messageChoice, choice: model.messageChoice(of:), ask)
     }
 
+    /// How many times somebody wanted to add folders, and they aren't there yet.
+    var addings = 0
+
     // MARK: AI
     /// How often each tool gave no answer, in a row.
     var failures: [CLIKind: Int] = [:]
@@ -77,7 +80,7 @@ public final class LiveEngine: Engine {
     // MARK: Itself
     private var isLoadingSettings = false
     private var isFinishing = false
-    private var opening: Task<Void, Never>?
+    private(set) var opening: Task<Void, Never>?
     private var ticking: Task<Void, Never>?
     private var savingSettings: Task<Void, Never>?
     private var savingCache: Task<Void, Never>?

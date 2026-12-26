@@ -9,6 +9,32 @@ extension GitClient {
     }
 }
 
+extension GitClient {
+    public func contents(of folder: String) async -> FolderContents {
+        let hasRepo = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async { continuation.resume(returning: Scan.hasRepo(below: folder)) }
+        }
+        if hasRepo { return .repos }
+        var path = folder, isInside = false
+        while true {
+            if let link = FileFacts(at: path + "/.git") {
+                if let git = GitFolder(of: path), link.isFolder || git.isLinked {
+                    // A bare repo has no working tree of its own to go to. And of one that is just being synced there may be only a half.
+                    guard git.common.hasSuffix("/.git"), FileFacts(at: git.common + "/HEAD") != nil else { return .repos }
+                    // Git may leave a folder out on purpose. And some have a repo in their home that only knows a few files.
+                    if !isInside, path != folder, let files = try? await read(["ls-files", "-z", "--", "."], in: folder, limit: 1), files.text.isEmpty { return .noRepo(inside: CheckoutID(path)) }
+                    return .part(of: RepoID(String(git.common.dropLast(5))), checkout: CheckoutID(path))
+                }
+                // A submodule. It belongs to the repo around it.
+                isInside = true
+            }
+            // Without one around it, this repo keeps everything somewhere else. A new one would be wrong there.
+            guard path != "/", !path.isEmpty else { return isInside ? .repos : .noRepo(inside: nil) }
+            path = (path as NSString).deletingLastPathComponent
+        }
+    }
+}
+
 /// Looks through folders for repos. Files are never looked at, only listed.
 enum Scan {
     /// Folders that tools fill. There may be thousands in them, and repos of other people.
@@ -25,6 +51,17 @@ enum Scan {
             level = listings.flatMap(\.folders)
         }
         return found.sorted { RepoID($0) < RepoID($1) }
+    }
+
+    /// The same, but it stops at the first one.
+    static func hasRepo(below folder: String) -> Bool {
+        var level = [folder.count > 1 && folder.hasSuffix("/") ? String(folder.dropLast()) : folder]
+        while !level.isEmpty {
+            let listings = level.concurrently(at: 16, list)
+            if listings.contains(where: \.isRepo) { return true }
+            level = listings.flatMap(\.folders)
+        }
+        return false
     }
 
     private struct Listing {

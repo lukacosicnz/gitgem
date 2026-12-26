@@ -62,7 +62,7 @@ struct SidebarView: View {
             .onKeyPress(characters: .alphanumerics.union(CharacterSet(charactersIn: "-_.")), phases: .down) { press in press.modifiers.isDisjoint(with: [.command, .control]) ? type(press.characters, sections, scroller) : .ignored }
             .onChange(of: model.place) { if let line = sections.flatMap(\.lines).first(where: isSelected) { scroller.scrollTo(line.id) } }
             HStack {
-                IconButton(.plus, "Add Folder", size: 13) { model.askForFolders() }
+                if model.isAdding { Spinner(11).frame(width: 24, height: 24) } else { IconButton(.plus, "Add Folder", size: 13) { model.askForFolders() } }
                 Spacer()
                 IconButton(.gear, "Settings", size: 13) { openSettings() }
             }

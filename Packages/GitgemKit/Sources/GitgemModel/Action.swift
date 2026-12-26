@@ -212,24 +212,38 @@ public struct Confirmation: Hashable, Sendable {
     public var title: String
     public var detail: String
     public var button: String
-    public init(_ title: String, detail: String = "", button: String) {
+    /// Something else that can be done instead.
+    public var other: String?
+    public init(_ title: String, detail: String = "", button: String, other: String? = nil) {
         self.title = title
         self.detail = detail
         self.button = button
+        self.other = other
     }
+    public enum Answer: Hashable, Sendable { case yes, other, no }
 }
 
 /// A question that is open, and what it is about.
 public struct Question: Identifiable, Equatable, Sendable {
     public let id = UUID()
-    public let action: Action
+    /// nil: it is about `folders`.
+    public let action: Action?
+    /// Folders that somebody wants to add, without a repo in them.
+    public let folders: [String]
     public let text: Confirmation
     /// The repos as they were when it came up. That is what the answer is about, whatever happens meanwhile.
     public let seen: [RepoID: Repo]
     public init(_ action: Action, _ text: Confirmation, seen: [RepoID: Repo]) {
         self.action = action
+        folders = []
         self.text = text
         self.seen = seen
+    }
+    public init(folders: [String], _ text: Confirmation) {
+        action = nil
+        self.folders = folders
+        self.text = text
+        seen = [:]
     }
     public static func == (a: Self, b: Self) -> Bool { a.id == b.id }
 }
