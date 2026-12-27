@@ -172,6 +172,27 @@ import Testing
         state.override(path: nil, environment: ["HOME": ""])
         #expect(state.home == NSHomeDirectory() && state.path.contains(NSHomeDirectory() + "/.local/bin"))
     }
+
+    @Test(arguments: ["/bin/tcsh", "/bin/csh"]) func preparesPathUnderCshAndTcsh(shell: String) async throws {
+        let home = FileManager.default.temporaryDirectory.appending(path: "gitgem-csh-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        try Data("""
+            echo "banner"
+            set ignoreeof
+            alias printf 'echo wrong'
+            set path = (/custom/rc-bin $path)
+            if (! $?prompt) exit
+            set path = (/custom/interactive-bin $path)
+            """.utf8).write(to: home.appending(path: ".cshrc"))
+        try Data("setenv PATH \"/custom/login-bin:$PATH\"\n".utf8).write(to: home.appending(path: ".login"))
+
+        let state = Tools.State { ["HOME": home.path, "PATH": "/usr/bin:/bin", "SHELL": shell] }
+        await state.prepare()
+        #expect(state.path.contains("/custom/login-bin"))
+        #expect(state.path.contains("/custom/interactive-bin"))
+        #expect(state.path.contains("/custom/rc-bin"))
+    }
 }
 
 private final class Lines: @unchecked Sendable {
