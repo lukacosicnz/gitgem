@@ -111,8 +111,16 @@ public enum Tools {
             var isDirectory: ObjCBool = false
             let directory = FileManager.default.fileExists(atPath: home, isDirectory: &isDirectory) && isDirectory.boolValue ? home : NSHomeDirectory()
             // Profiles may print things of their own, hence the markers.
-            let script = (shell as NSString).lastPathComponent == "fish" ? "printf '\\n<<gitgem:%s>>\\n' (string join : $PATH)" : "printf '\\n<<gitgem:%s>>\\n' \"$PATH\""
-            let ask = Command(shell, ["-l", "-i", "-c", script], in: directory, environment: env, timeout: .seconds(6))
+            let name = (shell as NSString).lastPathComponent
+            let ask: Command = switch name {
+            case "csh", "tcsh":
+                // csh/tcsh reject `-l` alongside other options; reading commands from stdin loads both rc and `.login`.
+                Command(shell, ["-l"], in: directory, environment: env, input: Data("/usr/bin/printf '\\n<<gitgem:%s>>\\n' \"$PATH\"\nexit\n".utf8), timeout: .seconds(6))
+            case "fish":
+                Command(shell, ["-l", "-i", "-c", "printf '\\n<<gitgem:%s>>\\n' (string join : $PATH)"], in: directory, environment: env, timeout: .seconds(6))
+            default:
+                Command(shell, ["-l", "-i", "-c", "printf '\\n<<gitgem:%s>>\\n' \"$PATH\""], in: directory, environment: env, timeout: .seconds(6))
+            }
             guard let text = try? await ask.run().text, let start = text.range(of: "<<gitgem:"), let end = text.range(of: ">>", range: start.upperBound..<text.endIndex) else { return }
             let found = text[start.upperBound..<end.lowerBound].split(separator: ":").map(String.init)
             lock.withLock {

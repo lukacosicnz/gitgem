@@ -336,4 +336,17 @@ import Testing
         #expect(with("2026X01X01X00X00X00Z") { $0.time(at: 0) } == nil)
         #expect(with("2026-12-26T14:50:36+99:00") { $0.time(at: 0) } == nil)
     }
+
+    @Test func readsCodexLogsWithWholeSecondTimestamps() async throws {
+        let play = try Playground(), app = play.folder + "/work/app", other = play.folder + "/work/other"
+        let id = "01a2b064-9b98-7703-be94-cf2344ecd0d4"
+        func stamp(_ minute: Double) -> String { Self.date(minute).formatted(.iso8601) }
+        func line(_ minute: Double, _ type: String, _ payload: String) -> String { #"{"timestamp":"\#(stamp(minute))","type":"\#(type)","payload":\#(payload)}"# + "\n" }
+        try play.write("home/.codex/sessions/2026/12/26/rollout-2026-12-26T10-00-00-\(id).jsonl", [
+            line(0, "session_meta", #"{"id":"\#(id)","cwd":"\#(app)","git":{"branch":"feat/z"}}"#),
+            line(5, "event_msg", #"{"type":"item_completed","item":{"type":"CommandExecution","cwd":"\#(other)"}}"#),
+            line(10, "turn_context", #"{"cwd":"\#(other)"}"#),
+        ].joined())
+        #expect(await Self.sessions(play.client, play) == ["Codex work/other - 5–10 -", "Codex work/app feat/z 0–0 -"])
+    }
 }
