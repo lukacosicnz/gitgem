@@ -57,9 +57,10 @@ struct PromoteDetail: View {
         }
         let line = await desk.load(repo.id, from: model.engine)
         patience.cancel()
-        isSlow = false
         // A stage that moved is seen moving. Anything else just appears.
+        // The commits come first: an animation draws what has changed before it, and would then miss that they are there.
         if let line { withAnimation(reduceMotion || desk.lines[repo.id] == nil ? nil : .smooth(duration: 0.4)) { desk.show(line, of: repo.id) } }
+        isSlow = false
     }
 
     /// ⌘↩ does what the button of the run does.
