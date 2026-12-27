@@ -156,7 +156,9 @@ extension LiveEngine {
         guard let seen = run.seen(id) else { throw Failure("Folder is gone") }
         return try await change(seen.repo, for: run) { repo in
             guard let checkout = repo.checkouts.first(where: { $0.id == id }) else { throw Failure("Folder is gone") }
-            guard checkout.head.branch == seen.head.branch else { throw checkout.head.branch.map { Failure($0, "is checked out") } ?? Failure("No longer on a branch") }
+            guard seen.head.branch == nil ? checkout.head == seen.head : checkout.head.branch == seen.head.branch else {
+                throw checkout.head.branch.map { Failure($0, "is checked out") } ?? (seen.head.branch == nil ? Failure("HEAD", "has moved on") : Failure("No longer on a branch"))
+            }
             return try await work(checkout, repo)
         }
     }

@@ -230,6 +230,7 @@ extension LiveEngine {
                 for stage in seen.apart { if let index = repo.stages.firstIndex(where: { $0.name == stage.name && $0.tip == stage.tip }) { repo.stages[index].conflicts = clashes[stage.name] } }
             }
             merging[id] = nil
+            if let repo = library.repos[id] { checkResolutions(of: repo) }
         }
     }
 

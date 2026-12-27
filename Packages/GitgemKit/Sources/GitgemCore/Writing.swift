@@ -114,7 +114,9 @@ extension LiveEngine {
         case .last: if let title = try? await git.commits(from: last, notIn: nil, in: repo.id, skip: 0, limit: 1).first?.title { return title }
         case .files: break
         // What is secret stays here. Asking costs something, so it isn't done for somebody who only looks.
-        case .ai: if !isReadOnly, !commission.includesSecrets, let message = await askAI(about: checkout, last, commission.paths, fresh: fresh) { return message }
+        case .ai:
+            let hasSecret = commission.includesSecrets || commission.paths?.contains(where: SecretRule(settings.neverCommit).matches) == true
+            if !isReadOnly, !hasSecret, let message = await askAI(about: checkout, last, commission.paths, fresh: fresh) { return message }
         }
         try Task.checkCancellation()
         let files = try await git.changes(in: .working(id), of: repo, neverCommit: settings.neverCommit).files

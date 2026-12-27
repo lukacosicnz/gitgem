@@ -43,8 +43,19 @@ extension LiveEngine {
         case .trash(let id, let paths): try await change(id, for: run) { checkout, _ in try self.system.trash(paths.map { checkout.id.path + "/" + $0 }) }
         case .switchTo(let id, let branch): try await change(id, for: run) { checkout, _ in try await git.switchTo(branch, in: checkout, create: false) }
         case .newBranch(let id, let name): try await change(id, for: run) { checkout, _ in try await git.switchTo(name, in: checkout, create: true) }
-        case .settle(let id, let paths, let ours): try await change(id, for: run) { checkout, _ in try await git.settle(paths, ours: ours, in: checkout) }
-        case .abort(let id): try await change(id, for: run) { checkout, _ in try await git.abort(checkout) }
+        case .settle(let id, let paths, let ours):
+            try await change(id, for: run) { checkout, _ in
+                try self.expectOperation(of: checkout, run)
+                try await git.settle(paths, ours: ours, in: checkout)
+            }
+        case .abort(let id):
+            try await change(id, for: run) { checkout, _ in
+                if let was = run.seen(id)?.operation, checkout.operation != was {
+                    if let now = checkout.operation { throw Failure("\(now.title) in progress") }
+                    return
+                }
+                try await git.abort(checkout)
+            }
 
         // In a repo
         case .fetch(let ids): try await fetch(ids, run)
@@ -116,6 +127,7 @@ extension LiveEngine {
     private func commit(_ id: CheckoutID, _ commission: Commission, _ run: Run) async throws -> String {
         let message = try await message(for: run, canBeEmpty: commission.amends), neverCommit = settings.neverCommit, git = git
         return try await change(id, for: run) { checkout, repo in
+            try self.expectOperation(of: checkout, run)
             var commission = commission
             // An agent may have begun something else by now. And a folder sync can bring the commit of another machine before its files:
             // the old ones that are still here would take it back. The end of a merge takes everything that belongs to it.
@@ -187,6 +199,15 @@ extension LiveEngine {
         guard let branch = repo.branch(name) else { throw Failure(name, "is gone") }
         guard run.seen[repo.id]?.branch(name).map({ $0.tip == branch.tip }) ?? true else { throw Failure(name, "has moved on") }
         return branch
+    }
+
+    private func expectOperation(of checkout: Checkout, _ run: Run) throws {
+        let was = run.seen(checkout.id)?.operation
+        guard checkout.operation == was else {
+            if let now = checkout.operation { throw Failure("\(now.title) in progress", remedy: .abort(checkout.id)) }
+            if let was { throw Failure("\(was.title) is over") }
+            return
+        }
     }
 
     private func expect(_ stage: String, in repo: Repo, _ run: Run) throws {

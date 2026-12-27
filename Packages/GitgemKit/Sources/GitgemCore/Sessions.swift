@@ -14,7 +14,7 @@ struct History: Sendable {
             self.notes = notes
             branches = repo.branches.map { branch in
                 // Only the commits matter, and whether somebody has merged them.
-                Branch(name: branch.name, tip: branch.tip, date: branch.date, isLocal: branch.isLocal, remote: branch.remote, merge: branch.merge == .merged ? .merged : .unknown, checkout: branch.checkout)
+                Branch(name: branch.name, tip: branch.tip, date: branch.date, isLocal: branch.isLocal, remote: branch.remote, remoteTip: branch.remoteTip, merge: branch.merge == .merged ? .merged : .unknown, checkout: branch.checkout)
             }
             heads = repo.checkouts.map(\.head)
             trunk = repo.trunkRef
