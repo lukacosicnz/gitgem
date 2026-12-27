@@ -103,7 +103,7 @@ extension GitClient {
     /// Reflog entries of a ref, newest first, read through git for reftable repos that don't keep loose files under `.git/logs`.
     func reflog(_ ref: String, in folder: String, limit: Int? = nil) async -> [ReflogLine] {
         let cap = limit.map { ["--max-count=\($0)"] } ?? []
-        guard let output = try? await ask(["log", "-g", "-z", "--date=raw", "--format=tformat:%H%x00%gd%x00%ge%x00%gs"] + cap + ["--end-of-options", ref, "--"], in: folder), output.succeeded else { return [] }
+        guard let output = try? await ask(["log", "-g", "-z", "--no-show-signature", "--date=raw", "--format=tformat:%H%x00%gd%x00%ge%x00%gs"] + cap + ["--end-of-options", ref, "--"], in: folder), output.succeeded else { return [] }
         let fields = output.stdout.texts(), count = 4
         var entries: [(new: String, address: String, date: Date, zone: Int?, message: String)] = []
         for start in stride(from: 0, to: fields.count - count + 1, by: count) {

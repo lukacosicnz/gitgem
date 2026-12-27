@@ -423,7 +423,7 @@ import Testing
         let server = try await sandbox.addRemote(to: path)
         try await sandbox.run("symbolic-ref", "HEAD", "refs/heads/trunk", in: server)
         let oldDate = Date.now - 40 * 86_400
-        try await sandbox.commit("One", ["a": "1\n"], in: path, at: oldDate)
+        let oldCommit = try await sandbox.commit("One", ["a": "1\n"], in: path, at: oldDate)
         try await sandbox.run("push", "-q", "-u", "origin", "trunk", in: path)
         try await sandbox.run("remote", "set-head", "origin", "-a", in: path)
 
@@ -449,10 +449,9 @@ import Testing
         try sandbox.write("untracked\n", to: "new.txt", in: path)
         try await sandbox.run("stash", "push", "--include-untracked", "-m", "work in progress", in: path)
 
-        // Fresh linked worktree on an old commit isn't idle, and keeps moves after removal.
+        // Fresh linked worktree sitting on a 40-day-old commit isn't idle (relies on reftable HEAD reflog).
         let wt = sandbox.path("reftable-wt")
-        try await sandbox.run("worktree", "add", "-q", "-b", "wt", wt, "HEAD~1", in: path)
-        let wtCommit = try await sandbox.commit("WT work", ["w": "1\n"], in: wt)
+        try await sandbox.run("worktree", "add", "-q", "-b", "wt", wt, oldCommit, in: path)
 
         func snapshot() throws -> [String: Date] {
             let folder = path + "/.git"
@@ -469,7 +468,8 @@ import Testing
         #expect(repo.main?.upstream?.isRewritten == true)
         let stash = try #require(repo.stashes.first)
         #expect(repo.stashes.count == 1 && stash.branch == "rewritten" && stash.title == "work in progress")
-        #expect(repo.idleWorktrees().isEmpty)
+        let wtCheckout = try #require(repo.checkouts.first { $0.id == CheckoutID(wt) })
+        #expect(try #require(wtCheckout.touched) > Date.now - 60 && repo.idleWorktrees().isEmpty)
 
         let stashFiles = try await sandbox.git.changes(in: .commit(repo.id, stash.id), of: repo, neverCommit: []).files
         #expect(Set(stashFiles.map(\.path)) == ["r", "new.txt"])
@@ -477,14 +477,15 @@ import Testing
         let ffFiles = try await sandbox.git.changes(in: .branch(repo.id, "ff"), of: repo, neverCommit: []).files
         #expect(ffFiles.map(\.path) == ["ff1", "ff2"])
 
+        // Reading a reftable repo never modifies `.git`.
+        #expect(try snapshot() == before)
+
+        // Moves in a linked worktree (and after its folder is deleted) remain readable.
+        let wtCommit = try await sandbox.commit("WT work", ["w": "1\n"], in: wt)
         let moves = await sandbox.git.moves(in: repo, since: .distantPast)
         #expect(moves.contains { $0.checkout == CheckoutID(path) && $0.branch == "rewritten" })
         #expect(moves.contains { $0.checkout == CheckoutID(wt) && $0.commit == wtCommit && $0.branch == "wt" })
 
-        // Reading a reftable repo never modifies `.git`.
-        #expect(try snapshot() == before)
-
-        // Moves of a deleted linked worktree remain readable.
         try FileManager.default.removeItem(atPath: wt)
         #expect(await sandbox.git.moves(in: repo, since: .distantPast).contains { $0.checkout == CheckoutID(wt) && $0.commit == wtCommit })
 
@@ -493,6 +494,32 @@ import Testing
         try FileManager.default.removeItem(atPath: "\(path)/.git/objects/\(tree.prefix(2))/\(tree.dropFirst(2))")
         let broken = try await sandbox.read(path)
         #expect(broken.main?.head == .detached(""))
+    }
+
+    @Test func reftableReflogIgnoresShowSignature() async throws {
+        let path = sandbox.path("reftable-signed")
+        try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
+        try await sandbox.run("init", "-q", "--ref-format=reftable", "-b", "main", in: path)
+        try await sandbox.commit("One", ["a": "1\n"], in: path)
+
+        let tree = try await sandbox.run("rev-parse", "HEAD^{tree}", in: path)
+        let rawCommit = """
+        tree \(tree)
+        author Tester <tester@example.com> 1798000000 +0000
+        committer Tester <tester@example.com> 1798000000 +0000
+        gpgsig -----BEGIN SSH SIGNATURE-----
+         U1NIU0lHAAAAAQ==
+         -----END SSH SIGNATURE-----
+
+        Signed commit
+        """
+        let signed = try await sandbox.run("hash-object", "-t", "commit", "-w", "--stdin", in: path, input: rawCommit + "\n")
+        try await sandbox.run("update-ref", "-m", "commit: signed", "HEAD", signed, in: path)
+        try await sandbox.run("config", "log.showSignature", "true", in: path)
+
+        let repo = try await sandbox.read(path)
+        let moves = await sandbox.git.moves(in: repo, since: .distantPast)
+        #expect(moves.contains { $0.commit == signed && $0.kind == .commit })
     }
 
     private func ref(_ name: String, age: Int = 0, target: String? = nil) -> BranchRef {
