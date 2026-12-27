@@ -50,11 +50,13 @@ extension LiveEngine {
         let commits = Array(Set(repo.stages.map(\.tip)))
         async let checked = commits.isEmpty ? [:] : try? hub.checks(of: slug, commits: commits)
         let (pulls, checks) = await (asked, checked)
+        guard library.repos[id] != nil else { return }
         if let pulls { self.pulls[id] = pulls }
         library.change(id) { repo in
             if let pulls { repo.assign(pulls) }
             if let checks { for index in repo.stages.indices where commits.contains(repo.stages[index].tip) { repo.stages[index].check = checks[repo.stages[index].tip] ?? .none } }
         }
+        if let repo = library.repos[id] { checkResolutions(of: repo) }
     }
 
     /// What GitHub said last, or else what is remembered from the last launch.

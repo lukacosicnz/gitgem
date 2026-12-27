@@ -78,7 +78,7 @@ extension History {
         }
         for branch in repo.branches where branch.name != repo.trunk && branch.ahead > 0 && branch.date >= since && !inTrunk.contains(branch.tip) {
             var here = await chain(branch.isLocal ? "refs/heads/" + branch.name : (remote ?? "origin") + "/" + branch.name, tip: branch.tip), unpushed = 0
-            history.known[branch.tip] = here
+            if !here.isEmpty { history.known[branch.tip] = here }
             switch branch.remote {
             case .present(let ahead, let behind):
                 unpushed = branch.isLocal ? ahead : 0
@@ -97,14 +97,18 @@ extension History {
         for (name, moves) in Dictionary(grouping: history.moves.filter { $0.branch != nil }, by: { $0.branch ?? "" }) where merged.contains(name) && repo.branch(name) == nil {
             guard let end = moves.max(by: { $0.date < $1.date })?.commit, !inTrunk.contains(end) else { continue }
             let commits = await chain(end, tip: end)
-            history.known[end] = commits
-            if !commits.isEmpty { history.chains[name] = Chain(commits: commits) }
+            if !commits.isEmpty {
+                history.known[end] = commits
+                history.chains[name] = Chain(commits: commits)
+            }
         }
         for checkout in repo.checkouts {
             guard let end = checkout.head.commit, !inTrunk.contains(end), !history.chains.values.contains(where: { $0.commits.contains { $0.id == end } }) else { continue }
             let commits = await chain(end, tip: end)
-            history.known[end] = commits
-            if !commits.isEmpty { history.loose[checkout.id] = Chain(commits: commits, unpushed: checkout.unpushed) }
+            if !commits.isEmpty {
+                history.known[end] = commits
+                history.loose[checkout.id] = Chain(commits: commits, unpushed: checkout.unpushed)
+            }
         }
         return history
     }
@@ -146,7 +150,14 @@ extension LiveEngine {
             return history
         }
         let forbidden = Set(all.map(\.repo).filter { !settings.allowsTrunk($0) }.map(\.id))
-        sessions = await Self.build(all, logs, forbidden, since: now.addingTimeInterval(-Self.memory), now)
+        let built = await Self.build(all, logs, forbidden, since: now.addingTimeInterval(-Self.memory), now)
+        guard !isQuitting else { return }
+        sessions = built.compactMap { session in
+            guard let repo = library.repos[session.repo] else { return nil }
+            var session = session
+            session.breaksRule = Activity.breaksRule(session, !settings.allowsTrunk(repo))
+            return session
+        }
         publishSessions()
     }
     @concurrent private nonisolated static func build(_ histories: [History], _ logs: [SessionLog], _ forbidden: Set<RepoID>, since: Date, _ now: Date) async -> [AgentSession] {

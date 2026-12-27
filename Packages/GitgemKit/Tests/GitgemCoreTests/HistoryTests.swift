@@ -60,6 +60,14 @@ import Testing
         #expect(second.chains["feat/x"]?.commits.map(\.id) == ["x"] && !calls.contains { $0.contains("feat/x") })
     }
 
+    @Test func aTransientFailureIsNotCachedForever() async {
+        let repo = Repo.make("/w/a", branches: [branch("feat/x")])
+        let (first, _) = await load(repo) { $0.script.fail("commits", ToolError("fatal: bad object")) }
+        #expect(first.chains["feat/x"]?.commits.isEmpty == true)
+        let (second, _) = await load(repo, last: first) { $0.setLog("feat/x", in: "/w/a", [commit("x")]) }
+        #expect(second.chains["feat/x"]?.commits.map(\.id) == ["x"])
+    }
+
     @Test func aSquashedBranchThatIsGoneIsInTheReflog() async {
         let moves = [HeadMove(checkout: CheckoutID("/w/gone"), date: recent, commit: "w2", branch: "feat/x", kind: .commit), HeadMove(checkout: CheckoutID("/w/gone"), date: since, commit: "w1", branch: "feat/x", kind: .commit), HeadMove(checkout: CheckoutID("/w/a"), date: recent, commit: "z", branch: "feat/open", kind: .commit)]
         let (history, _) = await load(.make("/w/a") { $0.branches[0].date = recent }, pulls: [.make(31, "feat/x", state: .merged), .make(32, "feat/open")]) {
@@ -145,5 +153,23 @@ import Testing
         await until("it is over") { world.model.sessions.first?.isRunning != true }
         // Nothing else is asked for when no repo has changed.
         #expect(world.git.script.count("moves") == 0 && world.git.script.count("commits") == 0)
+    }
+
+    @Test func removingARepoWhileRefreshingDoesNotResurrectItsSessions() async {
+        let now = Date(timeIntervalSinceReferenceDate: 819_999_000), work = Commit(id: "1", title: "Prices", date: now, parents: ["0"], agent: "Claude")
+        let world = World(.make("/w/a") { $0.branches[0].date = now })
+        world.git.setLog("origin/main", in: "/w/a", [work])
+        world.git.setMoves("/w/a", [HeadMove(checkout: main, date: now, commit: "1", branch: "main", kind: .commit)])
+        await world.start()
+        #expect(world.model.sessions.count == 1)
+        world.agents.script.close("sessions")
+        world.engine.sessionsMayBeOld()
+        await world.time.pass(5)
+        await until("refreshing sessions") { world.agents.script.isRunning("sessions") }
+        world.model.settings.folders = []
+        await until("repo gone") { world.model.repos.isEmpty && world.model.sessions.isEmpty }
+        world.agents.script.open("sessions")
+        await until("refresh finished") { !world.engine.activity.isBusy(Once()) }
+        #expect(world.model.sessions.isEmpty)
     }
 }

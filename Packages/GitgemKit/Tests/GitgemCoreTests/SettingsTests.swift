@@ -165,6 +165,20 @@ import Testing
         #expect(world.model.asks[main]?.phase == .done && world.git.script.count("removeTemporaryWorktree") == 1)
     }
 
+    @Test func quittingCancelsPendingPublishAndSaveTimers() async {
+        let world = World(.make("/w/a"))
+        await world.start()
+        // Leave Library.publishing actively pending when finish() begins.
+        world.engine.library.change(a) { $0.checkouts[0].count = 2 }
+        await world.engine.finish()
+        let saves = world.system.savedCaches.count
+        await aMoment()
+        world.time.skip(30)
+        await aMoment()
+        #expect(world.model.repos[a]?.main?.count == 0)
+        #expect(world.system.savedCaches.count == saves)
+    }
+
     // MARK: Only looking
     @Test func readOnlyChangesNothing() async {
         let session = AgentSession(id: "s", agent: "Claude", repo: RepoID("/w/a"), start: .distantPast, end: .distantPast, landed: .trunk, title: "")

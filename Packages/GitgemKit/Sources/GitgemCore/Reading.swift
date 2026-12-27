@@ -60,15 +60,30 @@ extension LiveEngine {
 
     private func forget(_ repos: [RepoID]) {
         guard !repos.isEmpty else { return }
+        let gone = Set(repos)
+        let checkouts = Set(repos.flatMap { library.repos[$0]?.checkouts.map(\.id) ?? [] })
         library.remove(repos)
         for id in repos {
             merging.removeValue(forKey: id)?.cancel()
             mergeMarks[id] = nil
             retries.removeValue(forKey: id)?.task?.cancel()
+            quiet.removeValue(forKey: id)?.cancel()
             pulls[id] = nil
             histories[id] = nil
+            attentive[id] = nil
+            tried[id] = nil
+            notes[id] = nil
         }
-        sessions.removeAll { repos.contains($0.repo) }
+        let keys = Set(model.resolutions.keys).union(loadingConflicts.keys).union(resolving.keys).union(resolutionMarks.keys).filter { gone.contains($0.repo) }
+        for key in keys { forgetConflicts(of: key) }
+        for id in checkouts {
+            if model.asks[id]?.phase == .thinking { plans.removeValue(forKey: id)?.cancel() }
+            if model.asks[id]?.phase != .running {
+                undoPoints[id] = nil
+                model.asks[id] = nil
+            }
+        }
+        sessions.removeAll { gone.contains($0.repo) }
         publishSessions()
     }
 
@@ -76,7 +91,7 @@ extension LiveEngine {
         let folders = Tree(folders: settings.folders, found: [:]).folders, new = folders.filter { found[$0] == nil }
         found = found.filter { folders.contains($0.key) }
         // Repos that were in another folder so far stay in sight.
-        for folder in new { found[folder] = library.repos.keys.map(\.path).filter { $0 == folder || $0.hasPrefix(folder + "/") } }
+        for folder in new { found[folder] = library.repos.keys.map(\.path).filter { Tree.contains(folder, $0) } }
         arrange()
         watch()
         guard !new.isEmpty else { return }
@@ -93,7 +108,7 @@ extension LiveEngine {
     /// Something there looks like a repo that isn't known, or known ones aren't there any more.
     private func look(at place: String) {
         misses[place, default: 0] += 1
-        guard misses[place, default: 0] <= 3, let folder = library.tree?.folders.filter({ place == $0 || place.hasPrefix($0 + "/") }).max(by: { $0.count < $1.count }) else { return }
+        guard misses[place, default: 0] <= 3, let folder = library.tree?.folders.filter({ Tree.contains($0, place) }).max(by: { $0.count < $1.count }) else { return }
         scans.want(Once(), for: folder)
     }
 
@@ -205,7 +220,7 @@ extension LiveEngine {
     func watch() {
         guard !isQuitting else { return }
         let folders = Tree(folders: settings.folders, found: [:]).folders
-        let elsewhere = library.repos.values.flatMap(\.checkouts).map(\.id.path).filter { path in !folders.contains { path == $0 || path.hasPrefix($0 + "/") } }
+        let elsewhere = library.repos.values.flatMap(\.checkouts).map(\.id.path).filter { path in !folders.contains { Tree.contains($0, path) } }
         let all = folders + Set(elsewhere).sorted()
         guard all != watched else { return }
         watched = all

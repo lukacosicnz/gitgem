@@ -132,7 +132,7 @@ extension AppModel {
     public func run(_ action: Action) { run(action, seen: repos) }
     public func run(_ action: Action, seen: [RepoID: Repo]) { if jobs[action.job]?.isBusy != true { engine?.run(action, seen: seen) } }
     public func undo(_ job: JobID) { engine?.undo(job) }
-    public func dismiss(_ job: JobID) { jobs[job] = nil }
+    public func dismiss(_ job: JobID) { if jobs[job]?.isBusy != true { jobs[job] = nil } }
 
     public func ask(in checkout: CheckoutID) -> Ask { asks[checkout] ?? Ask(choice: choice) }
 
@@ -169,6 +169,8 @@ extension AppModel {
             let files = secrets + large.map(\.text)
             let title = !secrets.isEmpty && !large.isEmpty ? "Commit these files anyway?" : commission.includesSecrets && large.isEmpty ? "Commit files that match “never commit”?" : files.count == 1 ? "Commit a file that GitHub refuses?" : "Commit files that GitHub refuses?"
             return Confirmation(title, detail: (files.isEmpty ? commission.paths ?? [] : files).joined(separator: "\n"), button: "Commit")
+        case .commitHunk(_, let path, _) where SecretRule(settings.neverCommit).matches(path):
+            return Confirmation("Commit files that match “never commit”?", detail: path, button: "Commit")
         default: return nil
         }
     }

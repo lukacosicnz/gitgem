@@ -49,6 +49,14 @@ import Testing
         // A name that only begins the same is another folder.
         #expect(Tree(folders: ["/w/a"], found: ["/w": ["/w/ab"]]).repos.isEmpty)
     }
+
+    @Test func rootFolderWorksWithoutDoubleSlashes() {
+        let tree = Tree(folders: ["/"], found: ["/": ["/a", "/w/b"]])
+        #expect(tree.repos == [RepoID("/a"), RepoID("/w/b")])
+        #expect(tree.group(of: RepoID("/a")) == "" && tree.group(of: RepoID("/w/b")) == "w")
+        let nodes = tree.workspaces([:])[0].nodes
+        #expect(nodes.map(\.path) == ["/a", "/w"] && nodes[1].children.map(\.path) == ["/w/b"])
+    }
 }
 
 @Suite struct AtlasTests {
@@ -87,6 +95,7 @@ import Testing
     @Test func aFolderStandsForAllThatIsInIt() {
         #expect(atlas.subjects(["/w"]) { _ in true } == [.place("/w"), .log(a), .log(b)])
         #expect(atlas.subjects(["/w/a/sub"]) { $0 == "/w/a/sub" } == [.checkout(main, a), .log(b)])
+        #expect(atlas.subjects(["/"]) { _ in true } == [.place("/"), .log(a), .log(b)])
     }
 
     @Test func aRepoIncludesItsWorkingTrees() {

@@ -59,5 +59,5 @@ extension LiveEngine {
         if let url = library.repos[repo].flatMap(page.url) { system.open(url) }
     }
 
-    private func full(_ path: String, in checkout: CheckoutID) -> String { path.hasPrefix("/") ? path : checkout.path + "/" + path }
+    private func full(_ path: String, in checkout: CheckoutID) -> String { path.hasPrefix("/") ? path : Tree.join(checkout.path, path) }
 }

@@ -179,8 +179,9 @@ enum Activity {
         var oldest: Piece { pieces[pieces.count - 1] }
 
         func session(_ now: Date) -> AgentSession {
-            let earliest = before ?? .distantPast, start = max(start ?? oldest.commit.date.addingTimeInterval(-Activity.warmUp), min(earliest, oldest.commit.date))
-            return AgentSession(id: Activity.id(of: oldest.commit, on: newest.branch, in: repo.id), agent: newest.agent, isAgent: newest.isAgent, repo: repo.id, checkout: repo.checkouts.first { $0.id == newest.checkout }?.id, branch: newest.branch, start: start, end: min(max(end ?? .distantPast, newest.commit.date), now),
+            let end = min(max(end ?? .distantPast, newest.commit.date), now)
+            let earliest = before ?? .distantPast, start = min(end, max(start ?? oldest.commit.date.addingTimeInterval(-Activity.warmUp), min(earliest, oldest.commit.date)))
+            return AgentSession(id: Activity.id(of: oldest.commit, on: newest.branch, in: repo.id), agent: newest.agent, isAgent: newest.isAgent, repo: repo.id, checkout: repo.checkouts.first { $0.id == newest.checkout }?.id, branch: newest.branch, start: start, end: end,
                                 landed: newest.landed, title: newest.commit.title, commits: pieces.map(\.commit), isRunning: isRunning, isPushed: pieces.contains(where: \.isPushed))
         }
     }
@@ -191,7 +192,7 @@ enum Activity {
             var piece = piece
             let commit = piece.commit, isColleague = history.repo.user?.wrote(commit) == false && !commit.author.isEmpty
             // A commit that is signed says it best. Logs come last: those on this Mac can't be about work on another machine.
-            if let agent = commit.agent ?? piece.machine ?? (piece.isTraced || isColleague ? nil : clocks.machine(of: commit)) ?? shifts.agent(at: piece.commit.date, in: piece.checkout, on: piece.branch == history.repo.trunk ? nil : piece.branch) { piece.agent = agent } else {
+            if let agent = commit.agent ?? piece.machine ?? (piece.isTraced || isColleague ? nil : clocks.machine(of: commit)) ?? shifts.agent(at: piece.commit.date, in: piece.checkout, of: history.repo.id, on: piece.branch == history.repo.trunk ? nil : piece.branch) { piece.agent = agent } else {
                 piece.isAgent = false
                 // Agents on other machines commit under the user's name as well, so only what was made here was the user.
                 piece.agent = isColleague ? commit.author : piece.isTraced || commit.author.isEmpty ? "You" : commit.isFromGitHub == true ? "GitHub" : commit.author
@@ -232,7 +233,8 @@ enum Activity {
     // MARK: Logs
     /// The logs, and which working trees they are about.
     private struct Shifts {
-        private var logs: [(log: SessionLog, repo: Repo?, checkout: Checkout?)]
+        private typealias Entry = (log: SessionLog, repo: Repo?, checkout: Checkout?)
+        private var logs: [Entry]
 
         init(_ histories: [History], _ logs: [SessionLog]) {
             var places: [String: (Repo, Checkout?)] = [:]
@@ -241,32 +243,38 @@ enum Activity {
                 for move in history.moves where places[move.checkout.path] == nil { places[move.checkout.path] = (history.repo, nil) }
                 for checkout in history.repo.checkouts { places[checkout.id.path] = (history.repo, checkout) }
             }
-            self.logs = logs.map { ($0, places[$0.folder]?.0, places[$0.folder]?.1) }.sorted { ($0.log.start, $0.log.id) < ($1.log.start, $1.log.id) }
+            self.logs = logs.map {
+                var log = $0
+                log.folder = Tree.clean(log.folder)
+                return (log, places[log.folder]?.0, places[log.folder]?.1)
+            }.sorted { ($0.log.start, $0.log.id) < ($1.log.start, $1.log.id) }
         }
 
         /// How sure it is that a log is about work in this place. 0: it isn't.
-        private func fit(_ log: SessionLog, _ checkout: CheckoutID?, _ branch: String?) -> Int {
-            guard let checkout else { return branch != nil && log.branch == branch ? 1 : 0 }
-            if log.folder == checkout.path { return 3 }
+        private func fit(_ entry: Entry, _ checkout: CheckoutID?, _ repo: RepoID, _ branch: String?) -> Int {
+            if let logRepo = entry.repo, logRepo.id != repo { return 0 }
+            guard let checkout else { return branch != nil && entry.log.branch == branch ? 1 : 0 }
+            if entry.log.folder == checkout.path { return 3 }
             // Started further up, and it went from there.
-            return checkout.path.hasPrefix(log.folder + "/") ? 2 : 0
+            return Tree.contains(entry.log.folder, checkout.path) ? 2 : 0
         }
 
         /// Who was at work there at that time.
-        func agent(at date: Date, in checkout: CheckoutID?, on branch: String?) -> String? {
-            logs.filter { $0.log.start.addingTimeInterval(-Activity.slack) <= date && date <= $0.log.end.addingTimeInterval(Activity.slack) }.map { (fit($0.log, checkout, branch), $0.log.start, $0.log.agent) }.filter { $0.0 > 0 }.max { ($0.0, $0.1) < ($1.0, $1.1) }?.2
+        func agent(at date: Date, in checkout: CheckoutID?, of repo: RepoID, on branch: String?) -> String? {
+            logs.filter { $0.log.start.addingTimeInterval(-Activity.slack) <= date && date <= $0.log.end.addingTimeInterval(Activity.slack) }.map { (fit($0, checkout, repo, branch), $0.log.start, $0.log.agent) }.filter { $0.0 > 0 }.max { ($0.0, $0.1) < ($1.0, $1.1) }?.2
         }
 
-        private func fits(_ log: SessionLog, _ group: Group) -> Bool {
-            log.agent == group.newest.agent && group.newest.machine == nil && log.start.addingTimeInterval(-Activity.slack) <= group.newest.commit.date && log.end.addingTimeInterval(Activity.slack) >= group.oldest.commit.date
-                && fit(log, group.newest.checkout, group.newest.branch == group.repo.trunk ? nil : group.newest.branch) > 0
+        private func fits(_ entry: Entry, _ group: Group) -> Bool {
+            entry.log.agent == group.newest.agent && group.newest.machine == nil && entry.log.start.addingTimeInterval(-Activity.slack) <= group.newest.commit.date && entry.log.end.addingTimeInterval(Activity.slack) >= group.oldest.commit.date
+                && fit(entry, group.newest.checkout, group.repo.id, group.newest.branch == group.repo.trunk ? nil : group.newest.branch) > 0
         }
 
         /// Tells groups when their agents began and stopped. When one log is about several, the first of them gets its
         /// beginning and the last one its end.
         func assign(to groups: inout [Group], now: Date) {
-            for (log, _, _) in logs {
-                let mine = groups.indices.filter { fits(log, groups[$0]) }
+            for entry in logs {
+                let log = entry.log
+                let mine = groups.indices.filter { fits(entry, groups[$0]) }
                 guard let first = mine.min(by: { groups[$0].oldest.commit.date < groups[$1].oldest.commit.date }), let last = mine.max(by: { groups[$0].newest.commit.date < groups[$1].newest.commit.date }) else { continue }
                 if log.start <= groups[first].oldest.commit.date { groups[first].start = min(groups[first].start ?? .distantFuture, log.start) }
                 groups[last].end = max(groups[last].end ?? .distantPast, log.end)
@@ -284,11 +292,12 @@ enum Activity {
 
         /// What agents did without committing anything, or haven't committed yet.
         func sessions(without groups: [Group], now: Date) -> [AgentSession] {
-            logs.compactMap { log, repo, checkout in
+            logs.compactMap { entry in
+                let (log, repo, checkout) = entry
                 let isRunning = now.timeIntervalSince(log.end) <= Activity.quiet
-                guard let repo, isRunning || log.end.timeIntervalSince(log.start) >= Activity.shortest, !groups.contains(where: { fits(log, $0) }) else { return nil }
-                let branch = log.branch ?? checkout?.head.branch
-                return AgentSession(id: "\(repo.id.path) \(branch ?? "") \(log.id)", agent: log.agent, repo: repo.id, checkout: checkout?.id, branch: branch, start: log.start, end: min(log.end, now), landed: branch == repo.trunk ? .trunk : checkout?.isMain == false ? .worktree : .branch, title: log.title ?? branch ?? log.agent, isRunning: isRunning)
+                guard let repo, isRunning || log.end.timeIntervalSince(log.start) >= Activity.shortest, !groups.contains(where: { fits(entry, $0) }) else { return nil }
+                let branch = log.branch ?? checkout?.head.branch, end = min(log.end, now)
+                return AgentSession(id: "\(repo.id.path) \(branch ?? "") \(log.id)", agent: log.agent, repo: repo.id, checkout: checkout?.id, branch: branch, start: min(log.start, end), end: end, landed: branch == repo.trunk ? .trunk : checkout?.isMain == false ? .worktree : .branch, title: log.title ?? branch ?? log.agent, isRunning: isRunning)
             }
         }
     }

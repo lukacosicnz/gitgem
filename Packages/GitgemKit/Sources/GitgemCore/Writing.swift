@@ -90,7 +90,9 @@ extension LiveEngine {
     /// For only one hunk. The rest of the file's changes aren't what this commit is about.
     func words(for hunk: Hunk, of path: String, in id: CheckoutID) async throws -> String {
         let title = Titles.commit([FileChange(path: path, kind: .modified)])
-        guard settings.message == .ai, let repo = library.repos.values.first(where: { $0.checkouts.contains { $0.id == id } }), let head = repo.checkouts.first(where: { $0.id == id })?.head else { return settings.message == .blank ? "" : title }
+        guard settings.message == .ai, !isReadOnly, !SecretRule(settings.neverCommit).matches(path), let repo = library.repos.values.first(where: { $0.checkouts.contains { $0.id == id } }), let head = repo.checkouts.first(where: { $0.id == id })?.head else {
+            return settings.message == .blank ? "" : title
+        }
         let text = "M \(path)\n@@ -\(hunk.oldStart),\(hunk.oldCount) +\(hunk.newStart),\(hunk.newCount) @@ \(hunk.context)\n" + hunk.lines.map { ($0.kind == .added ? "+" : $0.kind == .removed ? "-" : " ") + $0.text }.joined(separator: "\n")
         return await ask(Digest(text: text, fingerprint: id.path + text), in: repo.id, head.commit ?? "refs/heads/" + head.label, id.path, fresh: false) ?? title
     }

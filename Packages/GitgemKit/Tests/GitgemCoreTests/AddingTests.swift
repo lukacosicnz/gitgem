@@ -114,4 +114,12 @@ import Testing
         await added(world)
         #expect(world.model.question?.text.detail == "“new” is inside the repo “a”")
     }
+
+    @Test func addingCleansEmptyAndDuplicateTrailingSlashFolders() async {
+        let world = World(.make("/w/a"))
+        await world.start()
+        world.engine.add(["", "/x/tool", "/x/tool/"])
+        await added(world)
+        #expect(world.model.question?.folders == ["/x/tool"])
+    }
 }

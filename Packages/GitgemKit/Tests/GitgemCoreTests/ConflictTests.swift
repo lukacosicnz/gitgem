@@ -185,4 +185,45 @@ import Testing
         #expect(LiveEngine.parts(conflicts).map { $0.map(\.id) } == [[1, 3, 2, 4], [5, 6, 7, 8, 9], [10]])
         #expect(LiveEngine.parts([]).isEmpty)
     }
+
+    @Test func resolvingEndsCleanlyWhenReloadFindsNoConflicts() async {
+        let world = await loaded(Self.conflict(1))
+        world.git.script.close("conflicts")
+        moveOn(world)
+        await world.time.pass(1)
+        await until("reload started") { world.git.script.isRunning("conflicts") }
+        world.engine.resolve(key, with: claude)
+        #expect(world.model.resolutions[key]?.phase == .resolving)
+        world.git.script.open("conflicts")
+        await until("reload finished") { world.model.resolutions[key]?.conflicts.isEmpty == true }
+        await until("no longer stuck resolving") { world.model.resolutions[key]?.phase == .open }
+    }
+
+    @Test func stoppedResolveDoesNotKeepStaleFailureAcrossUpdates() async {
+        let world = await loaded(Self.conflict(1))
+        world.agents.script.close("resolve")
+        world.engine.resolve(key, with: claude)
+        await until("it is being asked") { world.agents.script.isRunning("resolve") }
+        world.engine.stopResolving(key)
+        world.agents.script.open("resolve")
+        await until("cleanup done") { world.git.script.count("removeTemporaryWorktree") == 1 }
+        world.model.resolutions[key]?.phase = .failed("Overloaded")
+        moveOn(world, Self.conflict(2))
+        await world.time.pass(1)
+        await until("reloaded") { world.model.resolutions[key]?.conflicts.map(\.id) == [2] }
+        #expect(world.model.resolutions[key]?.phase == .open)
+    }
+
+    @Test func readOnlyResolveReportsErrorEvenBeforeConflictsFinishLoading() async {
+        let world = World(.make("/w/a", branches: [.make("feat/x", merge: .conflicts(["a.txt"]))]), isReadOnly: true)
+        world.git.setMerge("feat/x", .conflicts(["a.txt"]))
+        world.git.setConflicts("feat/x", Resolution(conflicts: [Self.conflict(1)]))
+        await world.start()
+        world.git.script.close("conflicts")
+        world.engine.resolve(key, with: claude)
+        await until("loading conflicts") { world.git.script.isRunning("conflicts") }
+        world.git.script.open("conflicts")
+        await until("read-only shown") { world.model.resolutions[key]?.phase == .failed("Read-only") }
+        #expect(world.agents.script.count("resolve") == 0)
+    }
 }

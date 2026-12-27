@@ -241,4 +241,20 @@ import Testing
         let a = history(trunk: [commit("a", 50)]), b = history(.make("/w/b"), trunk: [commit("b", 20)]), c = history(.make("/w/c"), trunk: [commit("c", 500)])
         #expect(sessions(a, b, c).map(\.repo.path) == ["/w/b", "/w/a", "/w/c"] && sessions(c, b, a) == sessions(a, b, c))
     }
+
+    @Test func logsInOneRepoDoNotMatchSameBranchInAnotherRepo() {
+        let a = history(.make("/w/a", branches: [.make("feat/shared")]), chains: ["feat/shared": .init(commits: [commit("c1", 30, nil)])])
+        let b = history(.make("/w/b", branches: [.make("feat/shared")]))
+        let logInB = log(40, 20, by: "Codex", in: "/w/b", on: "feat/shared", title: "Work in B", id: "b1")
+        let found = sessions(a, b, logs: [logInB])
+        #expect(found.first { $0.repo == RepoID("/w/a") }?.agent != "Codex")
+        #expect(found.contains { $0.repo == RepoID("/w/b") && $0.agent == "Codex" && $0.title == "Work in B" })
+    }
+
+    @Test func futureTimestampsNeverInvertStartAndEnd() {
+        let futureCommit = Commit(id: "f", title: "Future", author: "Me", email: "me@example.com", date: Self.now.addingTimeInterval(3600), parents: ["p"], agent: "Claude")
+        let futureLog = SessionLog(id: "fl", agent: "Codex", folder: "/w/a", start: Self.now.addingTimeInterval(600), end: Self.now.addingTimeInterval(1200), title: "Ahead")
+        let found = sessions(history(trunk: [futureCommit], moves: [move(futureCommit, on: "main")]), logs: [futureLog])
+        #expect(found.count == 2 && found.allSatisfy { $0.start <= $0.end })
+    }
 }

@@ -79,11 +79,11 @@ extension Need {
 
     private static func uncommitted(_ checkout: Checkout, _ repo: Repo, _ settings: Settings) -> Need? {
         let onlyLeftOut = checkout.count == 0 && !checkout.leftOut.isEmpty
-        let hasRemote = repo.remote != nil
-        guard checkout.count > 0 || onlyLeftOut || (hasRemote && checkout.unpushed > 0) || checkout.operation != nil else { return nil }
+        let hasRemote = repo.remote != nil, canPush = hasRemote && checkout.head.branch != nil
+        guard checkout.count > 0 || onlyLeftOut || (canPush && checkout.unpushed > 0) || checkout.operation != nil else { return nil }
         let onTrunk = checkout.head.branch == repo.trunk
         var need = Need(id: checkout.id.path, group: .uncommitted, subject: .checkout(checkout.id), glyph: onTrunk ? .trunk : checkout.isMain ? .branch : .worktree, folder: repo.group.isEmpty ? "" : repo.group + "/", name: repo.name,
-                        detail: checkout.head.label, count: checkout.count > 0 ? checkout.count : nil, unpushed: hasRemote ? checkout.unpushed : 0, date: checkout.touched, title: checkout.pushing.title, action: checkout.pushing.action)
+                        detail: checkout.head.label, count: checkout.count > 0 ? checkout.count : nil, unpushed: canPush ? checkout.unpushed : 0, date: checkout.touched, title: checkout.pushing.title, action: checkout.pushing.action)
         if let operation = checkout.operation {
             need.flag = operation.title
             if checkout.conflicts == 0, operation.takesCommits {
@@ -100,7 +100,7 @@ extension Need {
             need.title = "Ignore"
             need.action = .ignore(checkout.id, paths: checkout.leftOut)
         } else if checkout.count > 0 {
-            let commission = Commission(pushes: hasRemote && settings.commitButton != .commit)
+            let commission = Commission(pushes: canPush && settings.commitButton != .commit)
             need.title = commission.pushes ? "Commit & Push" : "Commit"
             need.action = .commit(checkout.id, commission)
             // Work that is on a branch already doesn't need another one.

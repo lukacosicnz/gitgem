@@ -66,7 +66,9 @@ public final class LiveEngine: Engine {
     var undoPoints: [CheckoutID: UndoPoint] = [:]
     var loadingModels: [CLIKind: Task<Void, Never>] = [:]
     var loadingConflicts: [BranchKey: Task<Void, Never>] = [:]
+    var loadingConflictMarks: [BranchKey: [String]] = [:]
     var resolving: [BranchKey: Task<Void, Never>] = [:]
+    var resolvingTokens: [BranchKey: UUID] = [:]
     /// The commits that `AppModel.resolutions` are about.
     var resolutionMarks: [BranchKey: [String]] = [:]
 
@@ -80,6 +82,9 @@ public final class LiveEngine: Engine {
     // MARK: Itself
     private var isLoadingSettings = false
     private var isFinishing = false
+    private var isFinished = false
+    private var needsSettingsSave = false
+    private var needsCacheSave = false
     private(set) var opening: Task<Void, Never>?
     private var ticking: Task<Void, Never>?
     private var savingSettings: Task<Void, Never>?
@@ -138,6 +143,7 @@ public final class LiveEngine: Engine {
 
     private func open() async {
         await surroundings.prepare()
+        guard !isFinishing else { return }
         // Before anything is read, so that no change is missed.
         watch()
         await scanAll()
@@ -221,7 +227,9 @@ public final class LiveEngine: Engine {
     // MARK: Saving
     /// Not on every key that is pressed in a text field.
     private func saveSettingsSoon() {
-        guard !isReadOnly else { return }
+        guard !isReadOnly, !isFinished else { return }
+        needsSettingsSave = true
+        guard !isFinishing else { return }
         savingSettings?.cancel()
         savingSettings = Task {
             try? await surroundings.sleep(0.8)
@@ -229,20 +237,24 @@ public final class LiveEngine: Engine {
         }
     }
     private func saveSettings() {
-        guard savingSettings != nil else { return }
+        guard !isReadOnly, needsSettingsSave else { return }
+        needsSettingsSave = false
         savingSettings = nil
         system.save(settings)
     }
 
     func saveCacheSoon() {
-        guard !isReadOnly, savingCache == nil else { return }
+        guard !isReadOnly, !isFinished else { return }
+        needsCacheSave = true
+        guard !isFinishing, savingCache == nil else { return }
         savingCache = Task {
             try? await surroundings.sleep(20)
             if !Task.isCancelled { saveCache() }
         }
     }
     private func saveCache() {
-        guard savingCache != nil else { return }
+        guard !isReadOnly, needsCacheSave else { return }
+        needsCacheSave = false
         savingCache = nil
         // Not what the model has: a row that is about to go away would be back after the next launch.
         system.save(Cache(workspaces: model.workspaces, repos: library.repos.values.sorted { $0.id < $1.id }, clis: model.clis, sessions: sessions))
@@ -262,6 +274,7 @@ public final class LiveEngine: Engine {
         }
         activation.map(NotificationCenter.default.removeObserver)
         watcher = nil
+        opening?.cancel()
         ticking?.cancel()
         quiet.values.forEach { $0.cancel() }
         merging.values.forEach { $0.cancel() }
@@ -276,10 +289,12 @@ public final class LiveEngine: Engine {
         scans.stop()
         hubs.stop()
         activity.stop()
+        library.stop()
         savingSettings?.cancel()
         savingCache?.cancel()
         saveSettings()
         saveCache()
+        isFinished = true
     }
 
     /// Changes the model only when there's something new, because every change draws the windows again.

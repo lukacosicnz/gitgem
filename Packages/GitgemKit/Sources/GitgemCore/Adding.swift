@@ -4,6 +4,8 @@ import GitgemModel
 extension LiveEngine {
     // MARK: Adding folders
     public func add(_ folders: [String]) {
+        var seen = Set<String>()
+        let folders = folders.map(Tree.clean).filter { !$0.isEmpty && seen.insert($0).inserted }
         adding {
             var places: [CheckoutID?] = [], bare: [String] = [], notes: [String] = []
             for folder in folders {
@@ -21,6 +23,8 @@ extension LiveEngine {
     }
 
     public func add(_ folders: [String], makingRepos: Bool) {
+        var seen = Set<String>()
+        let folders = folders.map(Tree.clean).filter { !$0.isEmpty && seen.insert($0).inserted }
         adding {
             var places: [CheckoutID?] = [], failed: [String] = [], reasons: Set<String> = []
             for folder in folders {
@@ -59,10 +63,10 @@ extension LiveEngine {
     /// Puts a folder into the sidebar, where that isn't the case already, and reads what is in it. The working tree to go to.
     private func show(_ folder: String, _ checkout: CheckoutID? = nil) async -> CheckoutID? {
         let folder = Tree.clean(folder)
-        func isInside(_ repo: RepoID) -> Bool { repo.path == folder || repo.path.hasPrefix(folder == "/" ? "/" : folder + "/") }
+        func isInside(_ repo: RepoID) -> Bool { Tree.contains(folder, repo.path) }
         func scan() async -> [RepoID] {
             await opening?.value
-            for outer in Tree(folders: settings.folders, found: [:]).folders where folder == outer || folder.hasPrefix(outer == "/" ? "/" : outer + "/") || outer.hasPrefix(folder + "/") { await scans.now(Once(), for: outer) }
+            for outer in Tree(folders: settings.folders, found: [:]).folders where Tree.contains(outer, folder) || Tree.contains(folder, outer) { await scans.now(Once(), for: outer) }
             return library.tree?.repos.filter(isInside).sorted() ?? []
         }
         model.settings.add(folder)

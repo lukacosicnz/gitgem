@@ -154,6 +154,14 @@ private func needs(_ repos: Repo..., settings: Settings = Settings()) -> [Need] 
         }
         #expect(needs(everything).map(\.group) == [.uncommitted, .merge, .promote, .cleanUp])
     }
+
+    @Test func detachedHeadCannotPush() throws {
+        // Unpushed detached commits cannot be pushed, so they shouldn't offer a broken Push button.
+        #expect(needs(repo { $0.checkouts[0].head = .detached("4e1c07a1234567"); $0.checkouts[0].unpushed = 2 }).isEmpty)
+        // Dirty detached checkouts can still commit, without trying to push.
+        let dirty = try #require(needs(repo { $0.checkouts[0].head = .detached("4e1c07a1234567"); $0.checkouts[0].count = 2; $0.checkouts[0].unpushed = 1 }).first)
+        #expect(dirty.title == "Commit" && dirty.unpushed == 0 && dirty.action == .commit(CheckoutID("/p/shop/api"), Commission(pushes: false)))
+    }
 }
 
 @MainActor @Suite struct ConfirmationTests {
@@ -211,5 +219,25 @@ private func needs(_ repos: Repo..., settings: Settings = Settings()) -> [Need] 
         let model = model(), id = CheckoutID("/p/shop/api"), repo = RepoID("/p/shop/api")
         for action in [Action.discard(id, paths: nil), .forcePush(id), .dropExtra(repo, stage: "dev"), .abort(id)] { #expect(!action.waits && model.confirmation(for: action) != nil) }
         for action in [Action.commit(id, Commission()), .push(id), .promote(Promotion(repo, from: "main", to: "dev")), .deleteMerged([repo], .local)] { #expect(action.waits && model.confirmation(for: action) == nil) }
+    }
+
+    @Test func hunkCommitInSecretFileAsksFirst() {
+        let model = model(), id = CheckoutID("/p/shop/api"), hunk = Hunk(id: 0, oldStart: 1, oldCount: 1, newStart: 1, newCount: 1, lines: [])
+        #expect(model.confirmation(for: .commitHunk(id, path: "src/a.swift", hunk)) == nil)
+        #expect(model.confirmation(for: .commitHunk(id, path: ".env", hunk)) != nil)
+        #expect(model.confirmation(for: .commitHunk(id, path: "config/server.pem", hunk)) != nil)
+    }
+
+    @Test func dismissDoesNotClearBusyJobs() {
+        let model = model(), id = CheckoutID("/p/shop/api"), job = JobID.checkout(id)
+        model.jobs[job] = Job(action: .push(id), phase: .running(nil))
+        model.dismiss(job)
+        #expect(model.jobs[job]?.isBusy == true)
+        model.jobs[job] = Job(action: .push(id), phase: .waiting(until: now))
+        model.dismiss(job)
+        #expect(model.jobs[job]?.isBusy == true)
+        model.jobs[job] = Job(action: .push(id), phase: .failed(Failure("Offline")))
+        model.dismiss(job)
+        #expect(model.jobs[job] == nil)
     }
 }
