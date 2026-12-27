@@ -231,6 +231,7 @@ extension LiveEngine {
     private func hasMerged(_ number: Int, at tip: String, in id: RepoID) {
         var known = knownPulls(of: id)
         for index in known.indices where known[index].number == number { (known[index].state, known[index].tip) = (.merged, tip) }
+        hubVersions[id, default: 0] += 1
         pulls[id] = known
         library.change(id) { $0.assign(known) }
     }
@@ -279,6 +280,7 @@ extension LiveEngine {
         let commits = try await git.commits(from: ref(of: branch, in: repo), notIn: repo.trunkRef, in: repo.id, skip: 0, limit: 100), text = Titles.pull(name, commits)
         let pull = try await hub.openPull(in: slug, head: name, base: repo.trunk, title: text.title, body: text.body)
         let known = knownPulls(of: repo.id).filter { $0.number != pull.number } + [pull]
+        hubVersions[repo.id, default: 0] += 1
         pulls[repo.id] = known
         library.change(repo.id) { $0.assign(known) }
         return "#\(pull.number)"

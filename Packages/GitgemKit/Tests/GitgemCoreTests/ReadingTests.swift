@@ -343,4 +343,68 @@ import Testing
         await world.time.pass(1)
         await until("it isn't any more") { world.system.watched.last == ["/w"] }
     }
+
+    @Test func removingARepoWhileReadFailsDoesNotResurrectIt() async {
+        let world = World(.make("/w/a"))
+        await world.start()
+        world.git.script.close("repo a")
+        world.git.script.fail("repo a", ToolError("fatal: bad object HEAD"))
+        world.system.change("/w/a/.git/HEAD")
+        await world.time.pass(1)
+        await until("read started") { world.git.script.isRunning("repo") }
+        world.model.settings.folders = []
+        await until("repo removed") { world.repo("a") == nil }
+        world.git.script.open("repo a")
+        await until("read finished") { !world.git.script.isRunning("repo") }
+        world.time.skip(10)
+        await aMoment()
+        #expect(world.model.repos.isEmpty && world.engine.library.repos.isEmpty && world.engine.retries.isEmpty)
+    }
+
+    @Test func removingARepoCleansUpWaitingAndFailedJobs() async {
+        let b = RepoID("/v/b")
+        let world = World(.make("/w/a") { $0.checkouts[0].count = 1 }, .make("/v/b"), folders: ["/w", "/v"]) { $0.message = .ai; $0.undoSeconds = 3 }
+        await world.start()
+        let failed = Action.rebase(BranchKey(a, "none"))
+        #expect(await world.finish(failed) == .failed(Failure("none is gone")))
+        world.agents.script.close("message")
+        let commit = Action.commit(main, Commission())
+        let multi = Action.deleteMerged([a, b], .local)
+        world.engine.run(commit)
+        world.engine.run(multi)
+        await until("message started") { world.agents.script.isRunning("message") }
+
+        world.model.settings.folders = ["/v"]
+        await until("first repo removed") { world.repo("a") == nil }
+        await until("message stopped") { !world.agents.script.isRunning("message") }
+        #expect(world.phase(failed) == nil && world.phase(commit) == nil && world.phase(multi) != nil)
+
+        world.model.settings.folders = []
+        await until("second repo removed") { world.repo("b") == nil }
+        #expect(world.model.jobs.isEmpty && world.engine.runs.isEmpty)
+        world.agents.script.open("message")
+        world.time.skip(5)
+        await aMoment()
+        #expect(world.model.jobs.isEmpty && world.git.script.count("commit") == 0 && world.git.script.count("delete") == 0)
+    }
+
+    @Test func changingOrRemovingRemoteClearsStalePullRequests() async {
+        let world = World(.make("/w/a", branches: [.make("feat/x", merge: .clean)]))
+        world.hub.setPulls("me/a", [.make(31, "feat/x")])
+        world.hub.setPulls("me/b", [.make(99, "feat/x")])
+        await world.start()
+        #expect(world.repo("a")?.branch("feat/x")?.pull?.number == 31)
+
+        world.git.change("/w/a") { $0.remote = Remote(name: "origin", url: "git@github.com:me/b.git", slug: "me/b") }
+        world.system.change("/w/a/.git/config")
+        await world.time.pass(1)
+        await until("new remote read") { world.repo("a")?.remote?.slug == "me/b" }
+        #expect(world.repo("a")?.branch("feat/x")?.pull == nil)
+        await world.time.pass(10, until: "new remote pulls loaded") { world.repo("a")?.branch("feat/x")?.pull?.number == 99 }
+
+        world.git.change("/w/a") { $0.remote = nil }
+        world.system.change("/w/a/.git/config")
+        await world.time.pass(1, until: "remote removed") { world.repo("a")?.remote == nil }
+        #expect(world.repo("a")?.branch("feat/x")?.pull == nil)
+    }
 }

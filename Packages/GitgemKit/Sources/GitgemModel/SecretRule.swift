@@ -175,9 +175,9 @@ public struct SecretRule: Sendable {
                         negated = true
                         i += 1
                     }
-                    var ranges: [ClosedRange<UnicodeScalar>] = [], closed = false
+                    var ranges: [ClosedRange<UnicodeScalar>] = [], hasItem = false, closed = false
                     while i < count {
-                        if scalars[i] == "]", !ranges.isEmpty {
+                        if scalars[i] == "]", hasItem {
                             closed = true
                             i += 1
                             break
@@ -204,6 +204,7 @@ public struct SecretRule: Sendable {
                         } else {
                             ranges.append(low...low)
                         }
+                        hasItem = true
                     }
                     if closed {
                         tokens.append(.set(negated: negated, ranges: ranges))

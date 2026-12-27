@@ -59,7 +59,13 @@ extension Failure {
     /// "feat/a-very-long-n… has moved on". There's only little room in a row, and what comes last would be cut off.
     init(_ name: String, _ what: String) {
         let room = 31 - what.count
-        self.init((name.count <= room ? name : name.prefix(room - 1) + "…") + " " + what)
+        if name.count <= room {
+            self.init(name + " " + what)
+        } else if room > 1 {
+            self.init(name.prefix(room - 1) + "… " + what)
+        } else {
+            self.init(String((name + " " + what).prefix(31)) + "…")
+        }
     }
 
     /// Any error in a few words, with everything the tool wrote below.

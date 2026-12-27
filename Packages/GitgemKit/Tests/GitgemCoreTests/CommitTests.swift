@@ -308,4 +308,28 @@ import Testing
         _ = await world.finish(.commit(main, Commission()))
         #expect(world.git.script.all("commit") == ["commit a “Written 1”"] && world.agents.messages.first?.recent == [])
     }
+
+    @Test func staleDraftDoesNotOverwriteFresherMessageInCache() async {
+        let time = FakeTime()
+        let surroundings = Surroundings(now: { time.now }, sleep: { try await time.sleep($0) })
+        let agents = FakeAgents()
+        let script = Script()
+        var calls = 0
+        let writer = Writer(agents, surroundings) { _ in
+            calls += 1
+            let n = calls
+            try await script.call("draft", "\(n)")
+            return "Written \(n)"
+        }
+        let digest = Digest(text: "diff", fingerprint: "fp")
+        script.close("draft 1")
+        async let first = writer.message(for: digest, recent: [], in: "/w/a", fresh: false)
+        await until("first running") { script.isRunning("draft") }
+        let second = await writer.message(for: digest, recent: [], in: "/w/a", fresh: true)
+        #expect(second == "Written 2" && writer.known["fp"] == "Written 2")
+        script.open("draft 1")
+        #expect(await first == "Written 1")
+        #expect(writer.known["fp"] == "Written 2")
+        #expect(await writer.message(for: digest, recent: [], in: "/w/a", fresh: false) == "Written 2")
+    }
 }

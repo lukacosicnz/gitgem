@@ -43,19 +43,23 @@ extension LiveEngine {
 
     /// Gets pull requests and checks. Without an answer everything stays the way it was.
     func askHub(about id: RepoID) async {
-        guard model.isGitHubReady, let repo = library.repos[id], let slug = repo.remote?.slug, !settings.rule(for: id).isHidden else { return }
+        guard model.isGitHubReady, let repo = library.repos[id], repo.remote?.slug != nil, !settings.rule(for: id).isHidden else { return }
         await hubGate.enter()
         defer { Task { await hubGate.leave() } }
+        guard model.isGitHubReady, let repo = library.repos[id], let slug = repo.remote?.slug, !settings.rule(for: id).isHidden else { return }
+        let version = hubVersions[id] ?? 0
         async let asked = try? hub.pulls(of: slug)
         let commits = Array(Set(repo.stages.map(\.tip)))
         async let checked = commits.isEmpty ? [:] : try? hub.checks(of: slug, commits: commits)
         let (pulls, checks) = await (asked, checked)
-        guard library.repos[id] != nil else { return }
-        if let pulls { self.pulls[id] = pulls }
+        guard library.repos[id]?.remote?.slug == slug else { return }
+        let isCurrent = (hubVersions[id] ?? 0) == version
+        if isCurrent, let pulls { self.pulls[id] = pulls }
         library.change(id) { repo in
-            if let pulls { repo.assign(pulls) }
+            if isCurrent, let pulls { repo.assign(pulls) }
             if let checks { for index in repo.stages.indices where commits.contains(repo.stages[index].tip) { repo.stages[index].check = checks[repo.stages[index].tip] ?? .none } }
         }
+        if !isCurrent { hubs.want(Once(), for: id) }
         if let repo = library.repos[id] { checkResolutions(of: repo) }
     }
 

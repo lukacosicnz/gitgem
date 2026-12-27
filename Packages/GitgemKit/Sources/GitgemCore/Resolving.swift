@@ -42,7 +42,7 @@ extension LiveEngine {
 
     /// After a repo was read: what was found out about branches that have moved on, or whose trunk has, is worked out again.
     func checkResolutions(of repo: Repo) {
-        for key in model.resolutions.keys where key.repo == repo.id {
+        for key in Set(model.resolutions.keys).union(loadingConflicts.keys) where key.repo == repo.id {
             guard let mark = Self.resolutionMark(key, in: repo) else {
                 forgetConflicts(of: key)
                 continue
@@ -65,14 +65,14 @@ extension LiveEngine {
         guard !isQuitting, last?.isCancelled != false else { return }
         loadConflicts(of: key)
         if isReadOnly {
-            if model.resolutions[key] != nil {
-                model.resolutions[key]?.phase = .failed("Read-only")
-            } else if let loading = loadingConflicts[key] {
+            if loadingConflicts[key] != nil {
                 Task {
-                    await loading.value
+                    while !isQuitting, let loading = loadingConflicts[key] { await loading.value }
                     guard !isQuitting, model.resolutions[key]?.conflicts.isEmpty == false else { return }
                     model.resolutions[key]?.phase = .failed("Read-only")
                 }
+            } else if model.resolutions[key] != nil {
+                model.resolutions[key]?.phase = .failed("Read-only")
             }
             return
         }
@@ -88,7 +88,7 @@ extension LiveEngine {
             }
             // One that was stopped still has to clean up.
             await last?.value
-            await loadingConflicts[key]?.value
+            while !Task.isCancelled, let loading = loadingConflicts[key] { await loading.value }
             guard !Task.isCancelled else { return }
             guard model.resolutions[key]?.conflicts.isEmpty == false else {
                 end(key, .open)
@@ -187,6 +187,6 @@ extension Resolution {
             known.remove(at: match)
         }
         by = old.by
-        if isResolving, !conflicts.isEmpty { phase = old.phase }
+        if isResolving, old.phase == .resolving, !conflicts.isEmpty { phase = .resolving }
     }
 }

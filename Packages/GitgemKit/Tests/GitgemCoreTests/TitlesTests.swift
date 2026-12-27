@@ -44,6 +44,7 @@ import Testing
         #expect(Failure(from: ToolError(String(repeating: "long ", count: 40))).title.count == 90 && Failure(from: ToolError("")).title == "Failed")
         #expect(Failure(from: ToolError("One line")) == Failure("One line"))
         #expect(Failure("feat/x", "has moved on").title == "feat/x has moved on" && Failure("feat/something-with-a-long-name", "has moved on").title == "feat/something-wit… has moved on")
+        #expect(Failure("feat/very-long-name", String(repeating: "a", count: 35)).title.count <= 32)
     }
 
     @Test func pagesOnGitHub() {
