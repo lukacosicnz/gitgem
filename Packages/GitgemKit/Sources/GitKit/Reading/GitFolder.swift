@@ -51,10 +51,13 @@ struct GitFolder: Hashable, Sendable {
 
     private func has(_ name: String) -> Bool { FileFacts(at: own + "/" + name) != nil }
 
+    /// The contents of a file, replacing invalid UTF-8 bytes rather than failing.
+    static func text(_ path: String) -> String? {
+        FileManager.default.contents(atPath: path).map { String(decoding: $0, as: UTF8.self) }
+    }
     /// The first line of a file that has only one.
     static func line(_ path: String) -> String? {
-        guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { return nil }
-        return text.split(whereSeparator: \.isNewline).first.map(String.init)
+        text(path)?.split(whereSeparator: \.isNewline).first.map(String.init)
     }
     static func resolve(_ path: String, from folder: String) -> String {
         path.hasPrefix("/") ? path : ((folder as NSString).appendingPathComponent(path) as NSString).standardizingPath

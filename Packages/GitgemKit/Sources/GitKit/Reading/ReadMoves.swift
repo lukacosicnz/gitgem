@@ -5,13 +5,13 @@ extension GitClient {
     /// The newest first. Worktrees that are gone but that git still remembers are included, because the work done there isn't gone.
     public func moves(in repo: Repo, since: Date) async -> [HeadMove] {
         guard let folder = GitFolder(of: repo.id.path) else { return [] }
-        let spelling = Spelling(of: repo.id.path), worktrees = folder.common + "/worktrees"
+        let spelling = Spelling(of: repo.id.path), worktrees = folder.common + "/worktrees", realCommon = Spelling.real(folder.common) + "/"
         var places = [(checkout: repo.id.path, own: folder.common)]
         for name in (try? FileManager.default.contentsOfDirectory(atPath: worktrees)) ?? [] {
             let own = worktrees + "/" + name
             guard let link = GitFolder.line(own + "/gitdir") else { continue }
             let path = spelling.restore((GitFolder.resolve(link, from: own) as NSString).deletingLastPathComponent)
-            if !path.hasPrefix(folder.common + "/") { places.append((path, own)) }
+            if !path.hasPrefix(folder.common + "/"), !Spelling.real(path).hasPrefix(realCommon) { places.append((path, own)) }
         }
         return places.flatMap { Self.moves(of: CheckoutID($0.checkout), in: $0.own, since: since) }.sorted { $0.date > $1.date }
     }
@@ -50,7 +50,7 @@ extension GitClient {
 
     /// A local branch was at this commit once.
     static func had(_ commit: String, on branch: String, in folder: GitFolder) -> Bool {
-        guard let text = try? String(contentsOfFile: folder.common + "/logs/refs/heads/" + branch, encoding: .utf8) else { return false }
+        guard let text = GitFolder.text(folder.common + "/logs/refs/heads/" + branch) else { return false }
         return text.split(whereSeparator: \.isNewline).contains { line in
             let words = line.split(separator: " ", maxSplits: 2)
             return words.count == 3 && (words[0] == commit || words[1] == commit)
@@ -59,7 +59,7 @@ extension GitClient {
 
     /// The other machine that a branch was made on, by the full name of its ref. When it is only on the server, that is where it was pushed from.
     static func machine(of ref: String, in folder: GitFolder) -> String? {
-        guard let text = try? String(contentsOfFile: folder.common + "/logs/" + ref, encoding: .utf8) else { return nil }
+        guard let text = GitFolder.text(folder.common + "/logs/" + ref) else { return nil }
         let lines = text.split(whereSeparator: \.isNewline).reversed().compactMap(ReflogLine.init)
         // Whoever fetches it has nothing to do with it.
         return ref.hasPrefix("refs/remotes/") ? lines.first { $0.message.hasPrefix("update by push") }?.machine : ReflogLine.machines(of: lines).first ?? nil

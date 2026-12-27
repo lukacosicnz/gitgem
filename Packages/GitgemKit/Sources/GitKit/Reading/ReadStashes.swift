@@ -4,7 +4,7 @@ import GitgemModel
 extension GitClient {
     /// The newest first. What `git stash list` says is in this log, and most repos don't have one.
     func stashes(in folder: GitFolder) -> [Stash] {
-        guard let log = try? String(contentsOfFile: folder.common + "/logs/refs/stash", encoding: .utf8) else { return [] }
+        guard let log = GitFolder.text(folder.common + "/logs/refs/stash") else { return [] }
         return log.split(whereSeparator: \.isNewline).reversed().compactMap { ReflogLine($0) }.map { line in
             let (branch, title) = Self.stashed(String(line.message))
             return Stash(id: String(line.new), branch: branch, title: title, date: line.date)
@@ -16,7 +16,7 @@ extension GitClient {
         guard let match = message.wholeMatch(of: /(WIP on|On) (.+?): (.*)/) else { return (nil, message) }
         let branch = String(match.2), words = String(match.3)
         // What git puts before the title there is the commit's hash.
-        let title = match.1 == "WIP on" ? words.replacing(#/^[0-9a-f]{4,40} /#, with: "") : words
+        let title = match.1 == "WIP on" ? words.replacing(#/^[0-9a-f]{4,64} /#, with: "") : words
         return (branch == "(no branch)" ? nil : branch, title.isEmpty ? message : title)
     }
 

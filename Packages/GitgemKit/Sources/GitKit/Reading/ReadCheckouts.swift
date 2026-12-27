@@ -10,12 +10,12 @@ struct WorkingTree: Sendable {
     /// The main one first. Without those whose folder is gone, and without the ones this app makes for a moment.
     static func all(of repo: String, _ folder: GitFolder) -> [WorkingTree] {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.common + "/worktrees")) ?? []
-        let spelling = names.isEmpty ? nil : Spelling(of: repo)
+        let spelling = names.isEmpty ? nil : Spelling(of: repo), realCommon = names.isEmpty ? "" : Spelling.real(folder.common) + "/"
         let linked = names.compactMap { name -> WorkingTree? in
             let own = folder.common + "/worktrees/" + name
             guard let link = GitFolder.line(own + "/gitdir") else { return nil }
             let place = (GitFolder.resolve(link, from: own) as NSString).deletingLastPathComponent, path = spelling?.restore(place) ?? place
-            guard !path.hasPrefix(folder.common + "/"), let there = GitFolder(of: path), Spelling.real(there.own) == Spelling.real(own) else { return nil }
+            guard !path.hasPrefix(folder.common + "/"), !Spelling.real(path).hasPrefix(realCommon), let there = GitFolder(of: path), Spelling.real(there.own) == Spelling.real(own) else { return nil }
             return WorkingTree(path: path, folder: there, isMain: false)
         }
         return [WorkingTree(path: repo, folder: folder, isMain: true)] + linked.sorted { CheckoutID($0.path) < CheckoutID($1.path) }
@@ -34,7 +34,7 @@ struct WorkingTree: Sendable {
     }
 
     /// When HEAD last moved here, as the reflog says.
-    var moved: Date? { (try? String(contentsOfFile: folder.own + "/logs/HEAD", encoding: .utf8))?.split(whereSeparator: \.isNewline).last.flatMap(ReflogLine.init)?.date }
+    var moved: Date? { GitFolder.text(folder.own + "/logs/HEAD")?.split(whereSeparator: \.isNewline).last.flatMap(ReflogLine.init)?.date }
 }
 
 /// git resolves symbolic links in paths. This turns them back into how the user got there, so that paths can be compared.
@@ -95,12 +95,12 @@ extension GitClient {
         let paths = status.entries.prefix(20_000).map { tree.path + "/" + $0.path }, facts = FileFacts.all(paths)
         // A deleted file has no date any more, but the folder it was in changed when it went.
         let changed = zip(paths, facts).compactMap { path, facts in facts?.modified ?? Self.remains(of: path)?.modified }.max()
-        let hidden = status.entries.filter { $0.kind != .deleted && secrets.matches($0.path) }.map(\.path)
+        // A submodule that is only behind isn't part of "everything". Nothing else that has changed is a folder.
+        let hasModules = facts.contains { $0?.isFolder == true }, entries = hasModules ? (try? await Workbench(self, tree.path).withoutOlder(status.entries, on: status.commit)) ?? status.entries : status.entries
+        let hidden = entries.filter { $0.kind != .deleted && secrets.matches($0.path) }.map(\.path)
         let there = known.home?.slug == nil ? [] : zip(status.entries, facts).filter { $0.0.kind != .deleted }
         // Of a secret file it doesn't matter how large it is.
         let large = ((try? await large(there.map(\.0.path), there.map(\.1), in: tree.path)) ?? []).filter { !secrets.matches($0.path) }, heavy = Set(large.map(\.path))
-        // A submodule that is only behind isn't part of "everything". Nothing else that has changed is a folder.
-        let hasModules = facts.contains { $0?.isFolder == true }, entries = hasModules ? (try? await Workbench(self, tree.path).withoutOlder(status.entries, on: status.commit)) ?? status.entries : status.entries
         // Names that aren't text can't be passed on to git.
         let files = entries.count > 5_000 ? nil : entries.filter { ($0.kind == .deleted || !(secrets.matches($0.path) || heavy.contains($0.path))) && !$0.path.contains("\u{FFFD}") }.flatMap { [$0.path] + ($0.oldPath.map { [$0] } ?? []) }
         // A worktree that was only just made hasn't been lying around since the last commit.

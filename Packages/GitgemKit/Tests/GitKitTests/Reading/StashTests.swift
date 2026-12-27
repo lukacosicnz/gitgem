@@ -48,9 +48,38 @@ import Testing
         }
     }
 
-    @Test(arguments: [("WIP on main: 365bff8 Add quotes", "main", "Add quotes"), ("On feat/x: 365bff8 is the last good one", "feat/x", "365bff8 is the last good one"), ("WIP on (no branch): 365bff8 One: two", nil, "One: two"), (#"Created via "git stash store"."#, nil, #"Created via "git stash store"."#), ("", nil, "")] as [(String, String?, String)])
+    @Test(arguments: [("WIP on main: 365bff8 Add quotes", "main", "Add quotes"), ("On feat/x: 365bff8 is the last good one", "feat/x", "365bff8 is the last good one"), ("WIP on (no branch): 365bff8 One: two", nil, "One: two"), ("WIP on main: \(String(repeating: "a", count: 64)) Add quotes", "main", "Add quotes"), (#"Created via "git stash store"."#, nil, #"Created via "git stash store"."#), ("", nil, "")] as [(String, String?, String)])
     func whatItIsAbout(message: String, branch: String?, title: String) {
         let stashed = GitClient.stashed(message)
         #expect(stashed.branch == branch && stashed.title == title)
+    }
+
+    @Test func stashesWithNonUTF8Bytes() async throws {
+        let path = try await sandbox.makeRepo()
+        try await sandbox.commit("One", ["a": "1\n"], in: path)
+        try sandbox.write("2\n", to: "a", in: path)
+        try await sandbox.run("stash", in: path)
+        try sandbox.write("3\n", to: "a", in: path)
+        try await sandbox.run("stash", "push", "-m", "second", in: path)
+        let logPath = path + "/.git/logs/refs/stash"
+        var data = try #require(FileManager.default.contents(atPath: logPath))
+        // Inject a Latin-1 byte into the first stash entry.
+        if let newline = data.firstIndex(of: 0x0A) { data.insert(0xFC, at: newline) }
+        try data.write(to: URL(filePath: logPath))
+
+        let stashes = try await sandbox.read(path).stashes
+        #expect(stashes.count == 2 && stashes[0].title == "second")
+    }
+
+    @Test func stashWithUntrackedAfterRemovingFromIndex() async throws {
+        let path = try await sandbox.makeRepo()
+        try await sandbox.commit("One", ["foo": "1\n"], in: path)
+        try await sandbox.run("rm", "-q", "--cached", "foo", in: path)
+        try sandbox.write("2\n", to: "foo", in: path)
+        try await sandbox.run("stash", "push", "--include-untracked", in: path)
+
+        let repo = try await sandbox.read(path), stash = try #require(repo.stashes.first)
+        let files = try await sandbox.git.changes(in: .commit(repo.id, stash.id), of: repo, neverCommit: []).files
+        #expect(files.map(\.path) == ["foo"])
     }
 }

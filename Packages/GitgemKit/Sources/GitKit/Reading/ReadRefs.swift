@@ -48,9 +48,12 @@ extension GitClient {
         if output.succeeded { return BranchList(refs: Self.refs(from: output.stdout)) }
         // While a repo is being synced or fetched into, a branch can be there before its commits are. git then stops at the first one of them, so
         // it's only asked for the others.
-        let names = try await read(["for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/remotes"], in: folder).lines.map { $0.split(separator: " ", maxSplits: 1).map(String.init) }
-        let kinds = try await read(["cat-file", "--batch-check=%(objecttype)"], in: folder, input: Data(names.map { $0[0] + "\n" }.joined().utf8)).lines
-        let whole = zip(names, kinds).filter { $1 == "commit" }.map(\.0[1])
+        let names = try await read(["for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/remotes"], in: folder).lines.compactMap { line -> (String, String)? in
+            let parts = line.split(separator: " ", maxSplits: 1)
+            return parts.count == 2 ? (String(parts[0]), String(parts[1])) : nil
+        }
+        let kinds = names.isEmpty ? [] : try await read(["cat-file", "--batch-check=%(objecttype)"], in: folder, input: Data(names.map { $0.0 + "\n" }.joined().utf8)).lines
+        let whole = zip(names, kinds).filter { $1 == "commit" }.map(\.0.1)
         let rest = whole.isEmpty ? Data() : try await read(["for-each-ref", format, "--stdin"], in: folder, input: Data(whole.map { $0 + "\n" }.joined().utf8)).stdout
         return BranchList(refs: Self.refs(from: rest), problem: output.errorText)
     }

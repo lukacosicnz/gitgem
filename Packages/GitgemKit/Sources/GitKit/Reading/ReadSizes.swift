@@ -10,7 +10,15 @@ extension GitClient {
         let answers = try await read(["check-attr", "-z", "--stdin", "filter"], in: folder, input: Workbench.joined(large.map(\.path))).stdout.texts()
         let handedOver = Set(stride(from: 0, to: answers.count - 2, by: 3).filter { answers[$0 + 2] == "lfs" }.map { answers[$0] })
         // As long as nobody has set it up, git takes them as they are.
-        guard !handedOver.isEmpty, try await ask(["config", "--get-regexp", "^filter\\.lfs\\.(clean|process)$"], in: folder).succeeded else { return large }
+        guard !handedOver.isEmpty else { return large }
+        let config = try await ask(["config", "--get-regexp", "-z", "^filter\\.lfs\\.(clean|process)$"], in: folder)
+        guard config.succeeded else { return large }
+        var filters: [String: String] = [:]
+        for entry in config.stdout.texts() {
+            let parts = entry.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
+            if let key = parts.first { filters[String(key)] = parts.count > 1 ? String(parts[1]) : "" }
+        }
+        guard filters.values.contains(where: { !$0.isEmpty }) else { return large }
         return large.filter { !handedOver.contains($0.path) }
     }
 

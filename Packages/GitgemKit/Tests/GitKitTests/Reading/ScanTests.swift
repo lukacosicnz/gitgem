@@ -120,4 +120,12 @@ import Testing
     }
 
     @Test func aMissingFolderHasNone() async { #expect(await scan("nowhere").isEmpty) }
+
+    @Test func trailingSlashesAreNormalized() async throws {
+        let repo = try await sandbox.makeRepo("repo"), id = RepoID(repo)
+        try await sandbox.commit("One", ["a": "1\n"], in: repo)
+        try await sandbox.run("worktree", "add", "-q", "-b", "feat", sandbox.path("tree"), in: repo)
+        #expect(await sandbox.git.contents(of: sandbox.path("tree") + "/") == .part(of: id, checkout: CheckoutID(sandbox.path("tree"))))
+        #expect(await sandbox.git.repos(below: repo + "//") == [repo])
+    }
 }

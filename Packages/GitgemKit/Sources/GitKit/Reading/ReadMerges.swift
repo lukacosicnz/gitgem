@@ -136,10 +136,11 @@ extension GitClient {
         if !each.isEmpty, each.allSatisfy({ $0 == "=" }) { return true }
         guard each.count > 1 else { return false }
         // All of it as one commit, the way GitHub would squash it.
-        let name = ["GIT_AUTHOR_NAME": "Gitgem", "GIT_AUTHOR_EMAIL": "gitgem", "GIT_COMMITTER_NAME": "Gitgem", "GIT_COMMITTER_EMAIL": "gitgem"].merging(scratch.environment) { $1 }
+        let name = ["GIT_AUTHOR_NAME": "Gitgem", "GIT_AUTHOR_EMAIL": "gitgem", "GIT_COMMITTER_NAME": "Gitgem", "GIT_COMMITTER_EMAIL": "gitgem"]
         // Not `false` when one of these fails. Whoever asks is stopped when the trunk moves on, and the answer is remembered.
         guard let base = try? await read(["merge-base", trunk, tip], in: folder).text,
-              let squashed = try? await read(["commit-tree", tip + "^{tree}", "-p", base, "-m", "Squashed"], in: folder, environment: name).text, let all = await marks(squashed) else { return nil }
+              let squashed = try? await attempt(["commit-tree", tip + "^{tree}", "-p", base, "-m", "Squashed"], in: folder, environment: name, scratch),
+              squashed.succeeded, let all = await marks(squashed.text) else { return nil }
         return all == ["="]
     }
 }

@@ -11,6 +11,7 @@ extension GitClient {
 
 extension GitClient {
     public func contents(of folder: String) async -> FolderContents {
+        let folder = Scan.normalized(folder)
         let hasRepo = await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async { continuation.resume(returning: Scan.hasRepo(below: folder)) }
         }
@@ -43,8 +44,14 @@ enum Scan {
     private static let bundles: Set = ["app", "appex", "bundle", "docarchive", "dSYM", "framework", "imageset", "noindex", "photoslibrary", "playground", "sparsebundle",
                                        "xcarchive", "xcassets", "xcdatamodeld", "xcframework", "xcodeproj", "xcworkspace"]
 
+    static func normalized(_ folder: String) -> String {
+        var path = folder
+        while path.count > 1, path.hasSuffix("/") { path.removeLast() }
+        return path
+    }
+
     static func repos(below folder: String) -> [String] {
-        var found: [String] = [], level = [folder.count > 1 && folder.hasSuffix("/") ? String(folder.dropLast()) : folder]
+        var found: [String] = [], level = [normalized(folder)]
         while !level.isEmpty {
             let listings = level.concurrently(at: 16, list)
             found += zip(level, listings).filter(\.1.isRepo).map(\.0)
@@ -55,7 +62,7 @@ enum Scan {
 
     /// The same, but it stops at the first one.
     static func hasRepo(below folder: String) -> Bool {
-        var level = [folder.count > 1 && folder.hasSuffix("/") ? String(folder.dropLast()) : folder]
+        var level = [normalized(folder)]
         while !level.isEmpty {
             let listings = level.concurrently(at: 16, list)
             if listings.contains(where: \.isRepo) { return true }

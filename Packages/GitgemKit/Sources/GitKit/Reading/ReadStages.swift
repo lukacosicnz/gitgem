@@ -4,7 +4,7 @@ import GitgemModel
 extension GitClient {
     func stages(_ stages: [BranchLayout.Entry], in folder: String) async throws -> [Stage] {
         guard let trunk = stages.first else { return [] }
-        async let distances = distances(of: stages.map(\.ref.full), from: stages.map(\.ref.full), in: folder)
+        async let distances = distances(of: stages.map(\.ref.full), from: stages.map(\.ref.tip), in: folder)
         async let extras = stages.dropFirst().concurrentMap { stage in try await onlyInStage(stage.ref.tip, trunk: trunk.ref.tip, in: folder).count }
         async let depths = stages.dropFirst().concurrentMap { stage in try await depth(of: stage.ref.tip, below: trunk.ref.tip, in: folder) }
         let apart = try await distances, extra = [0] + (try await extras), depth = [0] + (try await depths)

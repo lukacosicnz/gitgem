@@ -201,4 +201,58 @@ import Testing
         let repo = try await sandbox.read(path), tree = try #require(repo.checkouts.last)
         #expect(tree.operation == .rebase && tree.head == .branch("feat") && repo.branch("feat")?.checkout == tree.id && repo.main?.operation == nil)
     }
+
+    @Test func olderSubmoduleMatchingSecretRule() async throws {
+        let path = try await sandbox.makeRepo(), library = try await sandbox.makeRepo("library")
+        let first = try await sandbox.commit("First", ["a": "1"], in: library)
+        try await sandbox.run("submodule", "--quiet", "add", library, "sub.key", in: path)
+        try await sandbox.commit("Add sub", in: path)
+        try await sandbox.commit("Second", ["a": "2"], in: path + "/sub.key")
+        try await sandbox.run("add", "sub.key", in: path)
+        try await sandbox.commit("Bump sub", in: path)
+        try await sandbox.run("checkout", "-q", first, in: path + "/sub.key")
+
+        let checkout = try await sandbox.git.checkout(at: path, of: RepoID(path), neverCommit: Settings.usualSecrets)
+        #expect(checkout.count == 0 && checkout.secrets.isEmpty && checkout.isClean)
+    }
+
+    @Test func emptyLFSFilterOverrideIsNotActive() async throws {
+        let path = try await sandbox.makeRepo()
+        try await sandbox.run("remote", "add", "origin", "https://github.com/me/repo.git", in: path)
+        try await sandbox.commit("One", [".gitattributes": "*.bin filter=lfs\n"], in: path)
+        try await sandbox.run("config", "filter.lfs.clean", "", in: path)
+        let filePath = path + "/big.bin"
+        FileManager.default.createFile(atPath: filePath, contents: nil)
+        let handle = try #require(FileHandle(forWritingAtPath: filePath))
+        try handle.truncate(atOffset: UInt64(LargeFile.limit + 1))
+        try handle.close()
+
+        let checkout = try await sandbox.git.checkout(at: path, of: RepoID(path), neverCommit: [])
+        #expect(checkout.large == [LargeFile(path: "big.bin", size: LargeFile.limit + 1)])
+    }
+
+    @Test func relativeInternalWorktreeUnderRealPath() async throws {
+        let path = try await sandbox.makeRepo("repo"), real = Spelling.real(path)
+        try await sandbox.commit("One", ["a": "1\n"], in: real)
+        try await sandbox.run("worktree", "add", "-q", "--relative-paths", "--detach", real + "/.git/gitgem/plan", "main", in: real)
+        try await sandbox.commit("Plan", ["b": "1\n"], in: real + "/.git/gitgem/plan")
+
+        let repo = try await sandbox.read(real)
+        #expect(repo.checkouts.count == 1)
+        let moves = await sandbox.git.moves(in: repo, since: .distantPast)
+        #expect(moves.allSatisfy { $0.checkout == CheckoutID(real) })
+    }
+
+    @Test func fingerprintHandlesExtremeDates() throws {
+        try sandbox.write("1", to: "sample", in: sandbox.root)
+        var facts = try #require(FileFacts(at: sandbox.path("sample")))
+        var future = Fingerprint(), past = Fingerprint(), normal = Fingerprint()
+        facts.modified = Date(timeIntervalSince1970: 1e14)
+        future.add(facts)
+        facts.modified = Date(timeIntervalSince1970: -1e14)
+        past.add(facts)
+        facts.modified = Date(timeIntervalSince1970: 1_700_000_000)
+        normal.add(facts)
+        #expect(future.number != past.number && future.number != normal.number && past.number != normal.number)
+    }
 }

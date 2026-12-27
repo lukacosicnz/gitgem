@@ -32,7 +32,7 @@ struct BranchLayout: Sendable {
 
         let usual = remote.first { $0.name == "HEAD" }?.ref.target.flatMap { target in there.first { $0.value.full == target }?.key }
         let newest = (here.isEmpty ? there : here).max { ($0.value.date, $1.key) < ($1.value.date, $0.key) }?.key
-        let trunk = chosen?.first(where: exists) ?? ["main", "master"].first(where: exists) ?? usual ?? current ?? newest ?? "main"
+        let trunk = chosen?.first(where: exists) ?? ["main", "master"].first(where: exists) ?? usual ?? current.flatMap { exists($0) ? $0 : nil } ?? newest ?? current ?? "main"
         (self.trunk, localTrunk, remoteTrunk, published) = (trunk, here[trunk], there[trunk], there)
         branches = local + there.filter { here[$0.key] == nil }.map { Entry(name: $0.key, ref: $0.value) }
 
