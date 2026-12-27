@@ -104,7 +104,7 @@ public struct HubClient: HubService {
         if output.succeeded, let opened = try? Self.decoder.decode(OpenedPull.self, from: output.stdout) { return opened.pull }
 
         let objection = try? Self.decoder.decode(Objection.self, from: output.stdout)
-        let words = objection?.words ?? output.errorText
+        let words = objection?.words ?? (output.errorText.isEmpty ? output.text : output.errorText)
         if output.succeeded || words.contains("already exists"), let pull = try await openPull(in: slug, head: head, base: base) { return pull }
         let title: String? = switch objection?.errors?.lazy.compactMap(\.field).first {
         case "head": "Branch isn’t on GitHub"
@@ -131,11 +131,13 @@ public struct HubClient: HubService {
             try await Task.sleep(for: pause)
             output = try await gh.change(arguments)
         }
-        let wasMerged = output.succeeded ? output.errorText.contains("was already merged") && !output.errorText.contains("✓ Merged pull request") : output.errorText.contains("already merged")
+        let message = output.errorText.isEmpty ? output.text : output.errorText
+        let merged = ["✓ Merged pull request", "✓ Squashed and merged pull request", "✓ Rebased and merged pull request"].contains(where: output.errorText.contains)
+        let wasMerged = output.succeeded ? output.errorText.contains("was already merged") && !merged : message.contains("already merged")
         guard !output.succeeded || wasMerged else { return }
 
         let trouble = Refusal.failure(output)
-        if !wasMerged, Refusal.title(of: output.errorText) != nil { throw trouble }
+        if !wasMerged, Refusal.title(of: message) != nil { throw trouble }
         guard let pull = try? await pulls([number], of: slug, "reviewDecision")[number] else {
             if wasMerged { return }
             throw trouble

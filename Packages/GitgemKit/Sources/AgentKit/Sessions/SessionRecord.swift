@@ -41,6 +41,12 @@ struct SessionRecord: Sendable {
 extension SessionLog {
     /// Puts together what several logs say about the same sessions. Only what happened since `since` below `folders` is left.
     static func all(from records: [SessionRecord], by agent: String, since: Date, below folders: [String]) -> [SessionLog] {
+        let folders = folders.compactMap { raw -> String? in
+            var root = raw
+            while root.count > 1, root.hasSuffix("/") { root.removeLast() }
+            return root.isEmpty ? nil : root
+        }
+        guard !folders.isEmpty else { return [] }
         struct Place: Hashable { var session: String, folder: String }
         var titles: [String: String] = [:], chosenTitles = Set<String>(), places: [Place: [SessionRecord.Stretch]] = [:], roots: [String: String?] = [:]
         for record in records {
@@ -71,6 +77,8 @@ extension SessionLog {
     /// The working tree a folder is in, or the folder itself when it's in none. nil: it isn't below `folders`.
     private static func workingTree(of folder: String, below folders: [String]) -> String? {
         var folder = folder
+        while folder.count > 1, folder.hasSuffix("/") { folder.removeLast() }
+        guard !folder.isEmpty else { return nil }
         // Logs have real paths, and the user may have chosen a link.
         for root in folders {
             let real = realPath(root)

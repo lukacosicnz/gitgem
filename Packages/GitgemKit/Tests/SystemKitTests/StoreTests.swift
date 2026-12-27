@@ -72,6 +72,17 @@ import Testing
         try place.write("cache.json", #"{"repos": 1}"#)
         #expect(Store(in: place.path).loadCache() == nil)
     }
+
+    @Test func readOnlyStoreNeverWritesOrRenamesFiles() throws {
+        let place = try Temporary(), store = Store(in: place.path, isReadOnly: true)
+        try place.write("settings.json", "{")
+        #expect(store.loadSettings() == nil)
+        #expect(place.has("settings.json") && !place.has("settings.damaged.json"))
+        store.save(settings)
+        store.save(cache)
+        store.flush()
+        #expect(place.read("settings.json") == "{" && !place.has("cache.json"))
+    }
 }
 
 @Suite struct UsualFoldersTests {
