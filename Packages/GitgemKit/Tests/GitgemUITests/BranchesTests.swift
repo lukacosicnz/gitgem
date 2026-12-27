@@ -402,6 +402,32 @@ struct NextStepTests {
             #expect(commands.primary?.isEnabled == false)
         }
     }
+
+    @Test func singleBranchDeleteControlsDisableWhileDeleteAllIsBusy() async throws {
+        let commands = Commands(), repoID = RepoID("/tmp/delete-all-busy-repo"), mainID = CheckoutID("/tmp/delete-all-busy-repo")
+        let merged = Branch(name: "old", tip: "m1", date: .now, isLocal: true, ahead: 0, remote: .present(ahead: 0, behind: 0), merge: .merged)
+        let repo = Repo(id: repoID, name: "repo", group: "", remote: Remote(name: "origin", url: "https://github.com/a/b", slug: "a/b"), trunkRef: "origin/main",
+                        checkouts: [Checkout(id: mainID, repo: repoID, name: "repo", head: .branch("main"))], branches: [merged], stages: [], fetched: nil, revision: 1)
+        let bench = Bench(repo, size: CGSize(width: 1000, height: 600)) { model in
+            model.open(mainID)
+            return BranchesTab(checkout: repo.checkouts[0]).environment(commands)
+        }
+        #expect(await bench.until { commands.primary?.title == "Delete" && commands.primary?.isEnabled == true && bench.item("Delete")?.isEnabled == true })
+        let rowActions: () -> [String] = {
+            let actions = bench.item("old")?.element.value(forKey: "accessibilityCustomActions") as? [NSAccessibilityCustomAction] ?? []
+            return actions.map(\.name)
+        }
+        #expect(rowActions().contains("Delete"))
+
+        let deleteAll = Action.deleteMerged([repo.id], .local)
+        bench.model.jobs[deleteAll.job] = Job(action: deleteAll, phase: .running(nil))
+        await bench.settle()
+        #expect(NextStep(merged, in: repo, bench.model) == .run(.delete(repo.id, branches: ["old"], .local), title: "Delete", isPossible: false))
+        #expect(commands.primary?.isEnabled == false)
+        #expect(bench.item("Delete")?.isEnabled == false)
+        #expect(Menus(bench.model).delete(BranchKey(repo.id, "old")).allSatisfy { !$0.isEnabled })
+        #expect(!rowActions().contains("Delete"))
+    }
 }
 
 struct ConflictSideTests {

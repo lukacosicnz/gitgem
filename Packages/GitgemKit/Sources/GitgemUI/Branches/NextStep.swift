@@ -20,7 +20,7 @@ enum NextStep: Equatable {
                 let action = checkout.isMain ? Action.switchTo(checkout.id, branch: repo.trunk) : .removeWorktrees(repo.id, [checkout.id])
                 self = .run(action, title: checkout.isMain ? action.title(in: model) : "Remove Worktree", isPossible: checkout.isMain || (checkout.isClean && !checkout.isLocked))
             } else {
-                self = .run(.delete(repo.id, branches: [branch.name], branch.isLocal ? .local : .localAndRemote), title: "Delete", isPossible: true)
+                self = .run(.delete(repo.id, branches: [branch.name], branch.isLocal ? .local : .localAndRemote), title: "Delete", isPossible: !model.isDeleteBusy(for: [branch.name], in: repo.id))
             }
         } else if case .conflicts = branch.merge, let resolution, resolution.phase == .resolving {
             self = .resolving(done: resolution.conflicts.count { $0.answer != nil }, all: resolution.conflicts.count)
