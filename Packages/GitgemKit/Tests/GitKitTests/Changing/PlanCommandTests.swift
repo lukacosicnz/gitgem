@@ -82,6 +82,11 @@ struct PlanCommandTests {
             "git push origin stash^{commit}:refs/heads/leaked",
             "git push origin refs/stash^0:refs/heads/leaked",
             "git fetch . stash^0:refs/heads/leaked",
+            "git push origin GITGEM/discarded/1:refs/heads/leaked1",
+            "git push origin STASH:refs/heads/leaked2",
+            "git push origin REFS/GITGEM/discarded/1:refs/heads/leaked3",
+            "git push origin Stash^0:refs/heads/leaked4",
+            "git push origin REFS/STASH:refs/heads/leaked5",
         ] {
             #expect(arguments(blocked) == nil, "\(blocked)")
         }
@@ -119,10 +124,18 @@ struct PlanCommandTests {
             let plan = try #require(PlanCommand.words(in: allowed).flatMap(PlanCommand.init), "\(allowed)")
             #expect(plan.isReading, "\(allowed)")
         }
+        let writePlan = try #require(PlanCommand.words(in: "git config --local user.name foo").flatMap(PlanCommand.init))
+        #expect(!writePlan.isReading)
         for blocked in [
             "git config --local --get --unset core.hooksPath",
             "git config --file=/etc/passwd --list",
             "git config edit --list",
+            "git config --local core.hooksPath /evil --get",
+            "git config --global core.sshCommand pwned --list",
+            "git config --local core.fsmonitor ./evil -l",
+            "git config --local core.hooksPath --local",
+            "git config --local core.hooksPath --",
+            "git config --local --list core.hooksPath /evil",
         ] {
             #expect(arguments(blocked) == nil, "\(blocked)")
         }

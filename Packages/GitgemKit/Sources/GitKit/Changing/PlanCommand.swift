@@ -69,7 +69,11 @@ struct PlanCommand: Sendable {
         guard let (name, rule, isReading) = tool == "git" ? Self.git(&rest) : Self.hub(&rest) else { return nil }
         (self.name, self.isReading, kinds) = (name, isReading, Self.kinds(rule))
         guard read(rest) else { return nil }
-        if name == "config" { self.isReading = has("get", "get-all", "get-regexp", "list", "l") || (operands.count == 1 && !has("add", "replace-all", "unset", "unset-all")) }
+        if name == "config" {
+            let leading = parts.prefix { if case .option = $0 { true } else { false } }
+            func leads(_ options: String...) -> Bool { leading.contains { if case .option(let name, _) = $0 { options.contains(name) } else { false } } }
+            self.isReading = leads("get", "get-all", "get-regexp", "list", "l") || (operands.count == 1 && !leads("add", "replace-all", "unset", "unset-all"))
+        }
         guard isHarmless else { return nil }
     }
 
@@ -208,7 +212,13 @@ struct PlanCommand: Sendable {
         case "clean": return values("f", "force").count <= 1 && values("e", "exclude").allSatisfy { !$0.hasPrefix("!") }
         // Nobody is there to edit the list. This way it's put in order without that.
         case "rebase": return !has("i", "interactive") || has("autosquash")
-        case _ where name.hasPrefix("config"): return isReading || isHarmlessSetting
+        case _ where name.hasPrefix("config"):
+            // git config stops parsing options at the first non-option, so trailing flags or "--" become values.
+            let rest = parts.drop { if case .option = $0 { true } else { false } }
+            let trailing = rest.first == .divider ? rest.dropFirst() : rest
+            guard trailing.allSatisfy({ if case .operand = $0 { true } else { false } }) else { return false }
+            if has("list", "l") || name == "config list" { guard operands.isEmpty else { return false } }
+            return isReading || isHarmlessSetting
         case _ where !isGit && !isReading: return operands.allSatisfy { !$0.contains("/") || !$0.contains(":") }
         default: return true
         }
@@ -240,8 +250,9 @@ struct PlanCommand: Sendable {
         return isKnown && !(writes && text.contains("*"))
     }
     private static func isInternalRef(_ part: String) -> Bool {
-        let base = part.drop { $0 == "^" }.prefix { !"^~@".contains($0) }
-        return base == "stash" || base == "refs/stash" || base == "gitgem" || base.hasPrefix("gitgem/") || base == "refs/gitgem" || base.hasPrefix("refs/gitgem/") || part.contains("refs/gitgem") || part.contains("refs/stash")
+        let lowered = part.lowercased()
+        let base = lowered.drop { $0 == "^" }.prefix { !"^~@".contains($0) }
+        return base == "stash" || base == "refs/stash" || base == "gitgem" || base.hasPrefix("gitgem/") || base == "refs/gitgem" || base.hasPrefix("refs/gitgem/") || lowered.contains("refs/gitgem") || lowered.contains("refs/stash")
     }
 
     /// Settings can start programs and lead elsewhere. These can't.
@@ -282,9 +293,11 @@ struct PlanCommand: Sendable {
             words.removeFirst()
             let isReading = form == "get" || form == "list"
             return ("config " + form, "local all" + (isReading ? " global show-origin show-scope name-only regexp" : ""), isReading)
-        case _ where form.hasPrefix("-") && words.contains(where: { ["--get", "--get-all", "--get-regexp", "--list", "-l"].contains($0) }):
-            return ("config", "local global show-origin show-scope name-only get get-all get-regexp list l", true)
         default:
+            let leading = words.prefix { $0.hasPrefix("-") && $0 != "--" }
+            if leading.contains(where: { ["--get", "--get-all", "--get-regexp", "--list", "-l"].contains($0) }) {
+                return ("config", "local global show-origin show-scope name-only get get-all get-regexp list l", true)
+            }
             // "edit", "rename-section" and whatever else there may be one day. A setting has a dot in its name.
             guard let key = words.first(where: { !$0.hasPrefix("-") }), key.contains(".") else { return nil }
             // Only a name: it wants to know the value.

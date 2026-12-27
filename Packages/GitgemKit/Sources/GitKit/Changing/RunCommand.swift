@@ -230,12 +230,18 @@ extension Workbench {
         note.traces.add(new)
         note.kept += kept
 
-        var commits: Set<String> = [], trees = new.files.flatMap { [$0.old, $0.new] }, files: [String] = []
+        var commits: Set<String> = [], trees = new.files.flatMap { [$0.old, $0.new] }, files: [String] = [], visited: Set<String> = []
         func keepObject(_ oid: String) async throws {
+            guard visited.insert(oid).inserted else { return }
             switch try await text(["cat-file", "-t", oid]) {
             case "tag":
-                note.tags.append(try await data(["cat-file", "tag", oid]))
-                try await keepObject(try await text(["rev-parse", "--verify", "--end-of-options", oid + "^{}"]))
+                let raw = try await data(["cat-file", "tag", oid])
+                // Peel one level at a time so intermediate tag objects in nested tag chains also survive GC.
+                let header = String(decoding: raw, as: UTF8.self).split(separator: "\n", omittingEmptySubsequences: false).prefix { !$0.isEmpty }
+                if let target = header.first(where: { $0.hasPrefix("object ") }).map({ String($0.dropFirst(7)).trimmingCharacters(in: .whitespacesAndNewlines) }), target.isHash {
+                    try await keepObject(target)
+                }
+                if !note.tags.contains(raw) { note.tags.append(raw) }
             case "commit": commits.insert(oid)
             case "tree": trees.append(oid)
             case "blob": files.append(oid)
