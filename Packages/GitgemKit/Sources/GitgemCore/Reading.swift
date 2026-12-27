@@ -77,7 +77,7 @@ extension LiveEngine {
         }
         for (jobID, job) in model.jobs {
             let target = job.action.repos(runs[jobID]?.seen ?? snapshot)
-            guard !target.isEmpty, target.allSatisfy(gone.contains) else { continue }
+            guard target.contains(where: gone.contains), target.allSatisfy({ library.repos[$0] == nil }) else { continue }
             switch job.phase {
             case .waiting: undo(jobID)
             case .done: if let run = runs[jobID] { end(run) } else { model.jobs[jobID] = nil }

@@ -241,8 +241,8 @@ import Testing
         await until("reload started") { world.git.script.isRunning("conflicts") }
         world.git.script.open("conflicts")
         await until("conflicts loaded") { world.model.resolutions[key]?.conflicts.count == 1 }
-        await aMoment()
-        #expect(world.model.resolutions[key]?.phase == .failed("Read-only") && world.agents.script.count("resolve") == 0)
+        await until("read-only shown") { world.model.resolutions[key]?.phase == .failed("Read-only") }
+        #expect(world.agents.script.count("resolve") == 0)
     }
 
     @Test func reloadDuringResolveDoesNotCopyStaleFailurePhase() {
