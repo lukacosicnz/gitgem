@@ -240,8 +240,7 @@ extension Workbench {
         }
         if place.isReftable {
             for name in Self.pseudorefs where all[name] == nil {
-                let output = try await ask(["rev-parse", "--verify", "--quiet", "--end-of-options", name])
-                if output.succeeded, !output.text.isEmpty { all[name] = Data((output.text + "\n").utf8) }
+                if let oid = try await pseudoref(name) { all[name] = Data((oid + "\n").utf8) }
             }
         }
         return all

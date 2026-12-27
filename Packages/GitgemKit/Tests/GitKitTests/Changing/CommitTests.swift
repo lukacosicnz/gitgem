@@ -854,4 +854,34 @@ struct CommitTests {
         _ = try await commit(Commission(amends: true), "Better title", in: lab)
         #expect(try await lab.message() == "Better title\n\nCo-Authored-By: Ada <ada@example.com>")
     }
+
+    @Test func mergeStraysIgnoresBranchNamedLikePseudoref() async throws {
+        let lab = try await ChangingLab(hasServer: false), reftable = lab.root + "/reftable"
+        try FileManager.default.createDirectory(atPath: reftable, withIntermediateDirectories: true)
+        try await lab.run("init", "-q", "--ref-format=reftable", "-b", "main", in: reftable)
+        try await lab.run("config", "user.name", "Tester", in: reftable)
+        try await lab.run("config", "user.email", "tester@example.com", in: reftable)
+        try await lab.commit("Base", ["a.txt": "base\n", "stray.txt": "base\n"], in: reftable)
+
+        // Create a branch literally named AUTO_MERGE that modifies stray.txt.
+        try await lab.run("switch", "-q", "-c", "AUTO_MERGE", in: reftable)
+        try await lab.commit("Branch named AUTO_MERGE", ["stray.txt": "from-branch\n"], in: reftable)
+
+        // Create a conflicting feat branch that only touches a.txt.
+        try await lab.run("switch", "-q", "-c", "feat", "main", in: reftable)
+        try await lab.commit("Feat", ["a.txt": "feat\n"], in: reftable)
+        try await lab.run("switch", "-q", "main", in: reftable)
+        try await lab.commit("Main", ["a.txt": "main\n"], in: reftable)
+
+        // Merge with -s resolve so git does not create an AUTO_MERGE pseudoref.
+        try await lab.run("merge", "-s", "resolve", "feat", in: reftable, mayFail: true)
+        try lab.write("resolved\n", to: "a.txt", in: reftable)
+        // Stage an unrelated stray edit to stray.txt; committing only a.txt must exclude stray.txt.
+        try lab.write("staged-stray\n", to: "stray.txt", in: reftable)
+        try await lab.run("add", "stray.txt", in: reftable)
+
+        _ = try await lab.git.commit(Commission(paths: ["a.txt"], pushes: false), message: "Merge feat", in: try await lab.checkout(in: reftable), neverCommit: [])
+        #expect(try await lab.text("a.txt", at: "HEAD", in: reftable) == "resolved\n")
+        #expect(try await lab.text("stray.txt", at: "HEAD", in: reftable) == "base\n")
+    }
 }

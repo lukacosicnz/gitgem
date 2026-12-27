@@ -221,11 +221,12 @@ extension Workbench {
 
     /// What is staged although it isn't part of what git is in the middle of and nobody has chosen it, with what a commit has to have instead.
     private func strays(besides chosen: Set<String>, _ operation: Checkout.Operation, _ secrets: SecretRule) async throws -> [String: FileEntry?] {
-        guard let head = await hash("HEAD") else { return [:] }
+        guard let head = try await pseudoref("HEAD") else { return [:] }
         let different = Set(try await list(["diff-index", "--cached", "--no-renames", "--name-only", "-z", head])).subtracting(chosen)
         guard !different.isEmpty else { return [:] }
         // The files as git has put them together, and those that differ in what is being merged.
-        let result = try? await text(["rev-parse", "--verify", "--quiet", "AUTO_MERGE^{tree}"]), made = if let result { try await files(of: result) } else { [String: FileEntry]() }, last = try await files(of: head)
+        let result = if let auto = try await pseudoref("AUTO_MERGE") { try? await text(["rev-parse", "--verify", "--quiet", auto + "^{tree}"]) } else { String?.none }
+        let made = if let result { try await files(of: result) } else { [String: FileEntry]() }, last = try await files(of: head)
         var brought = if let result { Set(try await steps(from: head, to: result).map(\.path)) } else { Set<String>() }
         let own = try place.own, name = switch operation {
         case .merge: "/MERGE_HEAD"
@@ -234,7 +235,7 @@ extension Workbench {
         case .rebase, .bisect: FileFacts(at: own + "/rebase-apply") == nil ? "/REBASE_HEAD" : "/rebase-apply/original-commit"
         }
         var incoming = ((try? String(contentsOfFile: own + name, encoding: .utf8)) ?? "").split(whereSeparator: \.isNewline).map(String.init).filter(\.isHash)
-        if incoming.isEmpty, ["/CHERRY_PICK_HEAD", "/REVERT_HEAD", "/REBASE_HEAD"].contains(name), let oid = await hash(String(name.dropFirst())) { incoming = [oid] }
+        if incoming.isEmpty, ["/CHERRY_PICK_HEAD", "/REVERT_HEAD", "/REBASE_HEAD"].contains(name), let oid = try await pseudoref(String(name.dropFirst())) { incoming = [oid] }
         for theirs in incoming {
             let base = operation == .merge ? try await ask(["merge-base", head, theirs]).text : await hash(theirs + "^") ?? ""
             brought.formUnion(try await steps(from: base.isEmpty ? try await emptyTree() : base, to: theirs).map(\.path))

@@ -201,7 +201,8 @@ struct PlanCommand: Sendable {
         if ["merge", "pull", "rebase", "cherry-pick", "revert"].contains(name), !values("s", "strategy").allSatisfy({ ["", "ort", "recursive", "resolve", "octopus", "ours", "subtree"].contains($0) }) { return false }
         switch name {
         case "push": return operands.first.map(Self.isRemote) != false && operands.dropFirst().allSatisfy { Self.isRefspec($0, writes: true) }
-        case "fetch", "pull": return operands.first.map { $0 == "." || Self.isRemote($0) } != false && operands.dropFirst().allSatisfy { Self.isRefspec($0, writes: false) }
+        case "fetch": return operands.first.map { $0 == "." || Self.isRemote($0) } != false && operands.dropFirst().allSatisfy { Self.isRefspec($0, writes: false) }
+        case "pull": return operands.first.map { $0 == "." || Self.isRemote($0) } != false && operands.dropFirst().allSatisfy(Self.isPullRefspec)
         case "ls-remote", "remote show", "remote get-url", "remote prune", "remote remove", "remote rm", "remote set-head": return operands.first.map(Self.isRemote) != false
         case "remote update", "remote rename": return operands.allSatisfy(Self.isRemote)
         case "remote add", "remote set-url": return operands.count == 2 && Self.isRemote(operands[0]) && Self.isOnGitHub(operands[1])
@@ -248,6 +249,14 @@ struct PlanCommand: Sendable {
         guard !target.isEmpty, !parts.contains(where: { $0.contains(":") || $0.drop { $0 == "^" }.hasPrefix("-") || isInternalRef($0) }) else { return false }
         let isKnown = !target.hasPrefix("refs/") || ["refs/heads/", "refs/tags/"].contains(where: target.hasPrefix) || (!writes && (parts.count == 1 || target.hasPrefix("refs/remotes/")))
         return isKnown && !(writes && text.contains("*"))
+    }
+    /// Wildcards on a pull are only kept when they exclude refs or target remote-tracking refs, never local branches or tags.
+    private static func isPullRefspec(_ text: String) -> Bool {
+        guard isRefspec(text, writes: false) else { return false }
+        guard text.contains("*") else { return true }
+        if text.hasPrefix("^") { return !text.contains(":") }
+        let parts = text.drop { $0 == "+" }.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+        return parts.count == 2 && parts[1].hasPrefix("refs/remotes/") && !parts[1].contains("..")
     }
     private static func isInternalRef(_ part: String) -> Bool {
         let lowered = part.lowercased()

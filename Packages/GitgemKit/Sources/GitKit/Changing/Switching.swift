@@ -204,7 +204,7 @@ extension Workbench {
         var goal = status
         (goal.head, goal.commit) = (branch.map(Checkout.Head.branch) ?? .detached(commit), commit)
         // With --no-checkout it hasn't gone anywhere.
-        if (goal.head, goal.commit) != (status.head, status.commit), await hash("BISECT_HEAD") == nil {
+        if (goal.head, goal.commit) != (status.head, status.commit), try await pseudoref("BISECT_HEAD") == nil {
             let kept = try await keepLost(status)
             do { try await go(from: status, to: goal, by: ["switch", "--no-guess", "--no-overwrite-ignore", "--ignore-other-worktrees"] + (branch.map { [$0] } ?? ["--detach", commit])) } catch {
                 await Self.finishing { await forget(kept) }

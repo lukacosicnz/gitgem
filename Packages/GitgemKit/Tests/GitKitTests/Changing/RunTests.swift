@@ -586,6 +586,100 @@ struct RunTests {
         #expect(lab.text("ignored.local") == "keep me\n")
     }
 
+    @Test func pullColonRefspecChecksRemoteHeadAndLeavesTargetUntouched() async throws {
+        let lab = try await fork()
+        // Switch to feat (tracking origin/feat, which does NOT have ignored.local) while origin/HEAD (main) adds ignored.local.
+        try await lab.run("switch", "-q", "feat")
+        try await lab.pushFromElsewhere(["ignored.local": "from-remote-head\n"], to: "main")
+        try await lab.run("branch", "foo")
+        let fooBefore = try await lab.hash("foo")
+        try lab.write("ignored.local\n", to: ".git/info/exclude")
+        try lab.write("keep me\n", to: "ignored.local")
+        for command in ["git pull origin :foo", "git pull origin +:foo", "git pull origin :newbranch"] {
+            try await fails(command, "Local changes in the way", in: lab)
+            #expect(lab.text("ignored.local") == "keep me\n", "\(command)")
+            #expect(try await lab.hash("foo") == fooBefore, "\(command)")
+            #expect(try await lab.find("refs/heads/newbranch") == nil, "\(command)")
+        }
+    }
+
+    @Test func pullWildcardRemoteRefspecSucceedsAndChecksIgnoredFiles() async throws {
+        let lab = try await fork()
+        try await lab.pushFromElsewhere(["extra.txt": "extra\n"], to: "main")
+        try await run("git pull --no-rebase origin 'refs/heads/*:refs/remotes/origin/*' '^refs/heads/feat'", in: lab)
+        #expect(lab.text("extra.txt") == "extra\n")
+
+        // When multiple branches are fetched by a wildcard refspec, an ignored file on any mergeable branch is blocked.
+        try await lab.pushFromElsewhere(["ignored.local": "from-main\n"], to: "main")
+        try lab.write("ignored.local\n", to: ".git/info/exclude")
+        try lab.write("keep me\n", to: "ignored.local")
+        try await fails("git pull --no-rebase origin 'refs/heads/*:refs/remotes/origin/*'", "Local changes in the way", in: lab)
+        #expect(lab.text("ignored.local") == "keep me\n")
+
+        // Wildcard refspecs targeting local branches are refused by PlanCommand.
+        try await lab.fails("Not allowed") { try await lab.git.run(["git", "pull", "origin", "refs/heads/*:refs/heads/*"], in: lab.repo) }
+    }
+
+    @Test func pullTagBlockedByIgnoredFileDoesNotCreateLocalTag() async throws {
+        let lab = try await ChangingLab()
+        let other = try await lab.clone("other")
+        _ = try await lab.commit("Tagged", ["ignored.local": "from-tag\n"], in: other)
+        try await lab.run("tag", "-a", "v2", "-m", "Release v2", in: other)
+        try await lab.run("tag", "v3", in: other)
+        try await lab.run("push", "-q", "origin", "v2", "v3", in: other)
+
+        try lab.write("ignored.local\n", to: ".git/info/exclude")
+        try lab.write("keep me\n", to: "ignored.local")
+        for command in ["git pull origin tag v2", "git pull origin tag v3"] {
+            try await fails(command, "Local changes in the way", in: lab)
+            #expect(lab.text("ignored.local") == "keep me\n", "\(command)")
+            #expect(try await lab.find("refs/tags/v2") == nil, "\(command)")
+            #expect(try await lab.find("refs/tags/v3") == nil, "\(command)")
+        }
+
+        // Once the ignored file is out of the way, pulling the tag works and creates the local tag.
+        try lab.delete("ignored.local")
+        try await run("git pull --no-edit origin tag v2", in: lab)
+        #expect(try await lab.find("refs/tags/v2") != nil)
+        #expect(lab.text("ignored.local") == "from-tag\n")
+    }
+
+    @Test func reftableBranchesNamedLikePseudorefsDoNotCreateBogusPseudorefs() async throws {
+        let lab = try await ChangingLab(hasServer: false), reftable = lab.root + "/reftable"
+        try FileManager.default.createDirectory(atPath: reftable, withIntermediateDirectories: true)
+        try await lab.run("init", "-q", "--ref-format=reftable", "-b", "main", in: reftable)
+        try await lab.run("config", "user.name", "Tester", in: reftable)
+        try await lab.run("config", "user.email", "tester@example.com", in: reftable)
+        let first = try await lab.commit("First", ["a.txt": "base\n"], in: reftable)
+
+        for name in ["CHERRY_PICK_HEAD", "AUTO_MERGE", "REBASE_HEAD", "REVERT_HEAD", "MERGE_AUTOSTASH"] {
+            try await lab.run("branch", name, in: reftable)
+        }
+        try await lab.run("tag", "BISECT_HEAD", in: reftable)
+
+        // Commit on branch CHERRY_PICK_HEAD and then undo: Traces must not treat the branch as a pseudoref and write a root CHERRY_PICK_HEAD.
+        try await lab.run("switch", "-q", "CHERRY_PICK_HEAD", in: reftable)
+        let point = try await lab.git.remember(try await lab.read(in: reftable), try await lab.checkout(in: reftable))
+        try await run("git commit --allow-empty -m 'Move branch'", in: lab, folder: reftable)
+        try await lab.git.restore(point)
+        #expect(try await lab.hash("refs/heads/CHERRY_PICK_HEAD", in: reftable) == first)
+
+        // Rollback of a conflicting merge while branch AUTO_MERGE exists must delete the root AUTO_MERGE pseudoref rather than setting it to the branch OID.
+        try await lab.run("switch", "-q", "-c", "side", in: reftable)
+        _ = try await lab.commit("Side", ["a.txt": "side\n"], in: reftable)
+        try await lab.run("switch", "-q", "AUTO_MERGE", in: reftable)
+        _ = try await lab.commit("Main conflict", ["a.txt": "ours\n"], in: reftable)
+        await #expect(throws: Failure.self) { try await run("git merge side", in: lab, folder: reftable) }
+        try lab.hook("pre-commit", "exit 1", in: reftable + "/.git")
+        await #expect(throws: Failure.self) { try await run("git commit --allow-empty -m 'Blocked'", in: lab, folder: reftable) }
+
+        let bench = Workbench(lab.git, reftable)
+        for name in ["CHERRY_PICK_HEAD", "AUTO_MERGE", "REBASE_HEAD", "REVERT_HEAD", "MERGE_AUTOSTASH", "BISECT_HEAD"] {
+            #expect(try await bench.pseudoref(name) == nil, "bogus root pseudoref \(name) was created")
+        }
+        #expect(try await lab.checkout(in: reftable).operation == nil)
+    }
+
     @Test func reftableRunCommandStashBackupConflictRollbackAndPushRemote() async throws {
         let lab = try await ChangingLab(hasServer: false), reftable = lab.root + "/reftable", fork = lab.root + "/fork.git", origin = lab.root + "/origin.git"
         try FileManager.default.createDirectory(atPath: reftable, withIntermediateDirectories: true)

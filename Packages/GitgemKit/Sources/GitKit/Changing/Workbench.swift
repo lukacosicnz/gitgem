@@ -76,6 +76,11 @@ extension Workbench {
     func hash(_ ref: String) async -> String? { await git.hash(of: ref, in: folder) }
     func local(_ branch: String) async -> String? { await hash("refs/heads/" + branch) }
     func remote(_ branch: String, on remote: String) async -> String? { await hash("refs/remotes/\(remote)/\(branch)") }
+    /// The exact hash of a root pseudoref (like `HEAD`, `CHERRY_PICK_HEAD`, or `AUTO_MERGE`), without matching branches or tags of the same name.
+    func pseudoref(_ name: String) async throws -> String? {
+        let output = try await ask(["show-ref", "--verify", "-s", name])
+        return output.succeeded && output.text.isHash ? output.text : nil
+    }
 
     /// Everything that `commit` has is in `other` as well.
     func isAncestor(_ commit: String, of other: String) async throws -> Bool {

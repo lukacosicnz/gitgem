@@ -328,10 +328,19 @@ extension Workbench {
             if !plan.has("no-overwrite-ignore"), !plan.has("abort", "continue", "quit") { plan.add("no-overwrite-ignore") }
         case "push": settings += try await prepare(push: &plan, now)
         case "pull":
-            // What comes is only known once it's here. Fetch only into FETCH_HEAD so no local branch moves before the pull runs.
-            let sources = plan.operands.prefix(1) + plan.operands.dropFirst().compactMap { refspec -> String? in
-                let source = String(refspec.drop { $0 == "+" }.prefix { $0 != ":" })
-                return source.isEmpty ? nil : source
+            // What comes is only known once it's here. Fetch only into FETCH_HEAD (or remote-tracking wildcards) so no local branch or tag moves before the pull runs.
+            var sources = Array(plan.operands.prefix(1)), rest = plan.operands.dropFirst()[...]
+            while let spec = rest.popFirst() {
+                if spec == "tag", let name = rest.popFirst() {
+                    sources.append("refs/tags/" + name)
+                } else if spec.contains("*") {
+                    sources.append(spec)
+                } else if let colon = spec.firstIndex(of: ":") {
+                    let source = String(spec[..<colon].drop { $0 == "+" })
+                    sources.append(source.isEmpty ? "HEAD" : source)
+                } else {
+                    sources.append(spec)
+                }
             }
             _ = try await write(["fetch", "--quiet", "--no-tags"] + sources, timeout: .seconds(3600))
         case "worktree add":
@@ -425,7 +434,10 @@ extension Workbench {
             return Set(targets.filter { FileFacts(at: folder + "/" + $0)?.isFolder == false && now.things[.staged($0)] == nil && !listed.contains($0) }).sorted()
         case "restore": if let source = plan.values("s", "source").last, let tree = await files(source) { changes = [(nothing, tree, plan.operands)] }
         case "reset": if plan.has("hard", "merge", "keep"), let tree = await files(first) { changes = [(nothing, tree, [])] }
-        case "pull": if let tree = await files("FETCH_HEAD") { changes = [(nothing, tree, [])] }
+        case "pull":
+            let lines = ((try? String(contentsOfFile: (try place.own) + "/FETCH_HEAD", encoding: .utf8)) ?? "").split(whereSeparator: \.isNewline)
+            let targets = lines.filter { !$0.contains("\tnot-for-merge\t") }.compactMap { $0.split(separator: "\t", maxSplits: 1).first.map(String.init) }.filter(\.isHash)
+            for target in targets.isEmpty ? ["FETCH_HEAD"] : targets { if let tree = await files(target) { changes.append((nothing, tree, [])) } }
         case "rebase":
             let names = [plan.values("onto").last ?? plan.operands.first ?? "@{upstream}"] + plan.operands.dropFirst()
             for name in names { if let tree = await files(name) { changes.append((nothing, tree, [])) } }
