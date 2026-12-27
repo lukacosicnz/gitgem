@@ -18,9 +18,9 @@ import Testing
     @Test func missingAndBrokenValuesKeepTheirDefaults() throws {
         let settings = try JSONDecoder().decode(Settings.self, from: Data(#"{"folders":["/p"],"undoSeconds":"soon","ai":"somethingNew","fetchMinutes":15}"#.utf8))
         #expect(settings.folders == ["/p"] && settings.undoSeconds == 3 && settings.ai == .codex && settings.fetchMinutes == 15 && settings.neverCommit == Settings.usualSecrets)
-        #expect(settings.appIcon == .needle)
+        #expect(settings.appIcon == .vein)
         let unknown = try JSONDecoder().decode(Settings.self, from: Data(#"{"appIcon":"unknown","appearance":"dark"}"#.utf8))
-        #expect(unknown.appIcon == .needle && unknown.appearance == .dark)
+        #expect(unknown.appIcon == .vein && unknown.appearance == .dark)
     }
 
     @Test func workOnTheTrunkDependsOnTheRepoUnlessTheUserDecided() {

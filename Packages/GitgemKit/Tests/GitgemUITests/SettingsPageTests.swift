@@ -4,11 +4,11 @@ import Testing
 @testable import GitgemUI
 
 @Suite struct IconSettingsTests {
-    @Test(arguments: [300, 460]) func chooseAnyBundledIconAndRestoreNeedle(height: Int) async {
+    @Test(arguments: [300, 460]) func chooseAnyBundledIconAndRestoreVein(height: Int) async {
         let bench = Bench([], size: CGSize(width: 680, height: height)) { _ in SettingsView() }
         await bench.settle()
         #expect(await bench.press("App Icon"))
-        #expect(bench.selected.contains("Needle"))
+        #expect(bench.selected.contains("Vein"))
         #expect(bench.item("Restore Default")?.isEnabled == false)
         for icon in AppIcon.allCases {
             #expect(icon.image?.isValid == true)
@@ -17,8 +17,8 @@ import Testing
             #expect(bench.selected.contains(icon.title))
         }
         #expect(await bench.press("Restore Default"))
-        #expect(bench.model.settings.appIcon == .needle)
-        #expect(bench.selected.contains("Needle"))
+        #expect(bench.model.settings.appIcon == .vein)
+        #expect(bench.selected.contains("Vein"))
     }
 }
 

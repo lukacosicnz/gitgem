@@ -38,6 +38,8 @@ if [ "${1:-}" = install ]; then
   fi
   rm -rf "$target"
   ditto "$app" "$target"
+  # Its folder is as old as the first build otherwise, and then macOS goes on showing the icon it had.
+  touch "$target"
   # An app gets the variables of the shell that opens it, for example those of an agent's session. From the Dock it gets none.
   env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin open "$target"
   echo "Installed $target"

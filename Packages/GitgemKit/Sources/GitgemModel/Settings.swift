@@ -74,7 +74,7 @@ public enum AppIcon: String, CaseIterable, Codable, Sendable {
     case strata, slip, fluorite, phosphor, prism, pickup, vein, needle, socket, section
 
     /// The artwork in App/AppIcon.icon.
-    public static let bundled = AppIcon.needle
+    public static let bundled = AppIcon.vein
 }
 
 public enum DiffMode: String, Hashable, Codable, Sendable { case unified, split }
