@@ -92,7 +92,7 @@ extension Workbench {
         guard try await isAncestor(tip, of: commit) else { throw Failure.movedOn(branch) }
         guard let use = try await used()[branch] else { return try await update([RefChange("refs/heads/" + branch, from: tip, to: commit)], note: note) }
         let place = Workbench(git, use.folder)
-        if let operation = try place.operation()?.kind { throw Failure("\(operation.title) in progress", remedy: .abort(CheckoutID(use.folder))) }
+        if let operation = try await place.operation()?.kind { throw Failure("\(operation.title) in progress", remedy: .abort(CheckoutID(use.folder))) }
         try await place.move(from: tip, to: commit, on: branch, note: note)
     }
 

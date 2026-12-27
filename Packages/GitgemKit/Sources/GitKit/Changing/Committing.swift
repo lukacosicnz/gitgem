@@ -53,7 +53,7 @@ extension GitClient {
     }
 
     public func pendingMessage(in checkout: CheckoutID) async -> String? {
-        guard let place = GitFolder(of: checkout.path), let operation = place.operation, operation != .bisect else { return nil }
+        guard let place = GitFolder(of: checkout.path), let operation = try? await Workbench(self, checkout.path).operation()?.kind, operation != .bisect else { return nil }
         let isSquash = FileFacts(at: place.own + "/rebase-merge/current-fixups") != nil, files = (isSquash ? ["/rebase-merge/message-fixup"] : []) + ["/MERGE_MSG", "/rebase-apply/final-commit"]
         guard let text = files.lazy.compactMap({ try? String(contentsOfFile: place.own + $0, encoding: .utf8) }).first else { return nil }
         // Below are comments: which files are in conflict. When several commits become one, there are more of them between their messages.
@@ -151,7 +151,7 @@ extension Workbench {
     /// Takes all that has changed in files git knows, because what a merge brings belongs together. New files stay for later. So does what an agent has
     /// staged meanwhile, when it has nothing to do with the merge and nobody has chosen it. If it doesn't work or is stopped, everything is as before.
     fileprivate func goOn(_ commission: Commission, _ message: String, in checkout: Checkout, _ neverCommit: [String]) async throws -> String? {
-        guard let operation = try operation()?.kind, operation != .bisect, !commission.amends, commission.branch == nil, try isStuck(operation) else { return nil }
+        guard let operation = try await operation()?.kind, operation != .bisect, !commission.amends, commission.branch == nil, try isStuck(operation) else { return nil }
         var status = try await status(of: checkout, forCommit: true, goingOn: true)
         let mixed = Set(status.entries.filter(\.isMixed).map(\.path)), secrets = SecretRule(neverCommit)
         status.entries = try await git.settled(status.entries, in: folder).filter { !$0.isUntracked }
@@ -200,7 +200,7 @@ extension Workbench {
         }
         return try await Self.finishing {
             // In the middle of the next one they would only be in the way.
-            if try self.operation() == nil { await restore(spare) } else { await refresh() }
+            if try await self.operation() == nil { await restore(spare) } else { await refresh() }
             guard let commit = await hash("HEAD") else { throw Failure("No commits yet") }
             return commit
         }

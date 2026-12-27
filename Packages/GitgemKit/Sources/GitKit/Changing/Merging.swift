@@ -65,7 +65,7 @@ extension GitClient {
             let place = try await bench.published(branch, at: tip, in: repo), use = try await bench.used()[branch]
             if let use {
                 let there = Workbench(self, use.folder), id = CheckoutID(use.folder)
-                if let operation = try there.operation()?.kind { throw Failure("\(operation.title) in progress", remedy: .abort(id)) }
+                if let operation = try await there.operation()?.kind { throw Failure("\(operation.title) in progress", remedy: .abort(id)) }
                 // Somebody is working on it.
                 let changed = try await there.status().harmless(repo.checkouts.first { Workbench.isSame($0.id.path, use.folder) }).map(\.path)
                 guard changed.isEmpty else { throw Failure("Uncommitted changes", detail: changed.joined(separator: "\n"), remedy: .stash(id)) }

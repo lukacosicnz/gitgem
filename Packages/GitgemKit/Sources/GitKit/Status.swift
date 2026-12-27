@@ -62,6 +62,15 @@ struct Status: Sendable {
             // 2 XY sub mH mI mW hH hI X100 path, and then the old path
             case "2" where words.count >= 10:
                 let path = words[9...].joined(separator: " "), old = fields.popFirst()
+                if words[1].hasPrefix("C") {
+                    if words[1] == "CD" { continue }
+                    if FolderSync.isPartial(path) {
+                        arriving.append(path)
+                        continue
+                    }
+                    entries.append(Entry(path: path, kind: .added))
+                    continue
+                }
                 if let old { gone[old] = entries.count }
                 // Moved and then deleted: what is left of that is a deleted file with the old name.
                 entries.append(words[1].hasSuffix("D") ? Entry(path: old ?? path, kind: .deleted) : Entry(path: path, oldPath: old, kind: .renamed))

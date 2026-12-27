@@ -32,7 +32,7 @@ extension Workbench {
 
     /// HEAD is where it was when `status` was read, and git isn't in the middle of something new.
     func isStill(at status: Status) async throws -> Bool {
-        if let operation = try operation(), operation.kind != .bisect { return false }
+        if let operation = try await operation(), operation.kind != .bisect { return false }
         let output = try await ask(["rev-parse", "HEAD", "--symbolic-full-name", "HEAD"])
         if output.succeeded { return output.text.split(separator: "\n").map(String.init) == [status.commit, status.head.ref] }
         // Before the first commit there is only a name.
