@@ -32,7 +32,9 @@ extension GitClient {
             let entries = status.entries.filter { !$0.isUntracked }, tree = try await bench.withIndex(of: status.commit) { try await bench.capture(entries, index: $0, keepingForgotten: true) }
             if let commit = goal.commit, commit != status.commit { try await bench.checkFree(try await bench.steps(from: tree, to: commit)) }
             // Git won't touch files that somebody went on with after it had merged them. As they are kept now, it can.
-            let merged = Set(try await bench.list(["diff-index", "--cached", "--name-only", "-z", "HEAD"])), changed = Set(try await bench.list(["diff-files", "--diff-filter=u", "--name-only", "-z"])), both = operation.kind == .rebase ? [] : merged.intersection(changed)
+            let both: Set<String> = if operation.kind == .rebase || status.commit == nil { [] } else {
+                Set(try await bench.list(["diff-index", "--cached", "--name-only", "-z", "HEAD"])).intersection(try await bench.list(["diff-files", "--diff-filter=u", "--name-only", "-z"]))
+            }
             let before = try await bench.staged(of: both), command = switch operation.kind {
             case .merge: "merge"
             case .cherryPick: "cherry-pick"

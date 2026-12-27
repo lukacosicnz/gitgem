@@ -62,6 +62,14 @@ struct PlanCommandTests {
         #expect(again.parts == plan.parts && again.name == plan.name && again.place == plan.place && again.words == plan.words)
     }
 
+    @Test func configSetAndUnsetDoNotChangeFiles() throws {
+        for command in ["git config set pull.ff only", "git config unset pull.ff"] {
+            let plan = try #require(PlanCommand.words(in: command).flatMap(PlanCommand.init))
+            #expect(!plan.isReading)
+            #expect(!plan.changesFiles)
+        }
+    }
+
     // MARK: What would run something else
 
     @Test(arguments: [
@@ -98,6 +106,7 @@ struct PlanCommandTests {
         "git config trailer.x.command sh", "git config trailer.x.cmd sh", "git config safe.directory '*'", "git config protocol.ext.allow always", "git config extensions.worktreeConfig true", "git config uploadpack.packObjectsHook sh", "git config --global user.name x", "git config --system user.name x", "git config --file x user.name y",
         "git config -f x user.name y", "git config --edit", "git config -e", "git config edit", "git config edit --local", "git config rename-section a.b c.d", "git config remove-section a.b", "git config foo", "git config set alias.x y", "git config set --global user.name x", "git config --unset core.hooksPath", "git config unset remote.origin.url", "git config --remove-section remote.origin", "git config --rename-section a b",
         "git config rename-section a b", "git config status.showUntrackedFiles all", "git config --worktree user.name x", "git config --blob HEAD:x --list", "git config --file=/etc/x --list", "git config Core.HooksPath x",
+        "git config core.hooksPath -", "git config core.sshCommand -", "git config --add core.fsmonitor -", "git config --replace-all core.hooksPath -", "git config core.hooksPath -- -", "git config --local --add core.hooksPath -",
         // What can't be undone
         "git reflog expire --expire=now --all", "git reflog delete HEAD@{1}", "git reflog drop x", "git gc --prune=now", "git gc --aggressive --prune=all", "git prune", "git repack -ad", "git clean -fdx", "git clean -fX", "git clean -xdf", "git clean -ffd", "git clean -f -f -d", "git clean --force -f", "git add -f .env", "git add --force x",
         "git add -Af", "git stash -a", "git stash push --all", "git stash store x", "git stash export --print", "git stash import x", "git stash create", "git worktree remove --force ../x", "git worktree remove -f ../x", "git checkout --ignore-other-worktrees x", "git switch --ignore-other-worktrees x", "git checkout --overwrite-ignore x",

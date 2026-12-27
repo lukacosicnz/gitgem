@@ -180,9 +180,22 @@ extension Workbench {
     private func objects(of paths: [String]) async -> [String: String] {
         for _ in 0..<3 {
             // One may be deleted while git looks at them.
-            let there = onDisk(paths).sorted(), names = there.map { path in "\"" + path.map { ["\\": "\\\\", "\"": "\\\"", "\n": "\\n", "\r": "\\r"][$0] ?? String($0) }.joined() + "\"\n" }
+            let there = onDisk(paths).sorted()
             guard !there.isEmpty else { return [:] }
-            if let objects = try? await text(["hash-object", "--stdin-paths"], input: Data(names.joined().utf8)).split(separator: "\n").map(String.init), objects.count == there.count { return Dictionary(uniqueKeysWithValues: zip(there, objects)) }
+            var found: [String: String] = [:], regular: [String] = [], failed = false
+            for path in there {
+                if FileFacts(at: folder + "/" + path)?.isLink == true {
+                    guard let target = try? FileManager.default.destinationOfSymbolicLink(atPath: folder + "/" + path),
+                          let object = try? await text(["hash-object", "--stdin"], input: Data(target.utf8)) else { failed = true; break }
+                    found[path] = object
+                } else { regular.append(path) }
+            }
+            if failed { continue }
+            if regular.isEmpty { return found }
+            let names = regular.map { path in "\"" + path.map { ["\\": "\\\\", "\"": "\\\"", "\n": "\\n", "\r": "\\r"][$0] ?? String($0) }.joined() + "\"\n" }
+            if let objects = try? await text(["hash-object", "--stdin-paths"], input: Data(names.joined().utf8)).split(separator: "\n").map(String.init), objects.count == regular.count {
+                return found.merging(Dictionary(uniqueKeysWithValues: zip(regular, objects))) { $1 }
+            }
         }
         return [:]
     }

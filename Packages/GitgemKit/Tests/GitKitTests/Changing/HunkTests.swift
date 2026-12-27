@@ -285,4 +285,23 @@ struct HunkTests {
         _ = try await lab.git.commit(whole, of: "run.sh", message: "Whole", in: try await lab.checkout())
         #expect(try await lab.run("ls-tree", "HEAD", "run.sh").hasPrefix("100755"))
     }
+
+    @Test func untrackedSymlinksAndTrailingNewlineChanges() async throws {
+        let lab = try await ChangingLab()
+        try FileManager.default.createSymbolicLink(atPath: lab.repo + "/link", withDestinationPath: "a.txt")
+        try FileManager.default.createSymbolicLink(atPath: lab.repo + "/broken", withDestinationPath: "missing.txt")
+        try await commit(try await hunks("link", in: lab)[0], of: "link", in: lab)
+        #expect(try await lab.run("ls-tree", "HEAD", "link").hasPrefix("120000"))
+        try await discard(try await hunks("broken", in: lab)[0], of: "broken", in: lab)
+        #expect(!lab.exists("broken"))
+
+        // Whitespace-only message is rejected as "No message".
+        try lab.write("one\ntwo\nTHREE\n", to: "a.txt")
+        let hunk = try #require(try await hunks("a.txt", in: lab).first)
+        try await lab.fails("No message") { _ = try await lab.git.commit(hunk, of: "a.txt", message: "  \n\t ", in: try await lab.checkout()) }
+
+        // Trailing newline changed between reading the hunk and committing it.
+        try lab.write("one\ntwo\nTHREE", to: "a.txt")
+        try await lab.fails("File has changed") { try await commit(hunk, in: lab) }
+    }
 }

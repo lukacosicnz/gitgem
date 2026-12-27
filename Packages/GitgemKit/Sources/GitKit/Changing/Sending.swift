@@ -33,7 +33,7 @@ extension Workbench {
         let leases = shipments.compactMap { shipment in shipment.lease.map { "--force-with-lease=\(shipment.ref):\($0)" } }, refs = shipments.map { ($0.commit ?? "") + ":" + $0.ref }
         // A branch here can go on while it's on its way.
         var goals = shipments
-        for index in goals.indices { if let commit = goals[index].commit { goals[index].commit = await hash(commit) ?? commit } }
+        for index in goals.indices { if let commit = goals[index].commit, !commit.isHash { goals[index].commit = await hash(commit) ?? commit } }
         let log = PushLog()
         defer { log.remove() }
         func push(_ options: [String]) async throws -> Output {
@@ -79,10 +79,13 @@ extension Workbench {
         let there = try await there(goals.map(\.ref), on: remote)
         var isThere = true
         for goal in goals {
-            let now = there[goal.ref], known = "refs/remotes/\(remote)/" + goal.ref.dropFirst("refs/heads/".count), old = await hash(known)
-            if let now, await hash(now) == nil { try await briefly(["fetch", "--quiet", "--no-recurse-submodules", remote, "+\(goal.ref):\(known)"]) } else if old != now { try? await update([RefChange(known, from: old, to: now)], note: "update by push") }
+            let now = there[goal.ref], isBranch = goal.ref.hasPrefix("refs/heads/")
+            if isBranch {
+                let known = "refs/remotes/\(remote)/" + goal.ref.dropFirst("refs/heads/".count), old = await hash(known)
+                if let now, await hash(now) == nil { try await briefly(["fetch", "--quiet", "--no-recurse-submodules", remote, "+\(goal.ref):\(known)"]) } else if old != now { try? await update([RefChange(known, from: old, to: now)], note: "update by push") }
+            }
             guard now != goal.commit else { continue }
-            guard let commit = goal.commit, let now, now != goal.lease, try await isAncestor(commit, of: now) else {
+            guard isBranch, let commit = goal.commit, let now, now != goal.lease, try await isAncestor(commit, of: now) else {
                 isThere = false
                 continue
             }

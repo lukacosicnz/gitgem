@@ -44,7 +44,7 @@ extension Failure {
 
 extension PlanCommand {
     /// These don't touch any files, nor what is staged.
-    private static let light: Set = ["branch", "config", "fetch", "gc", "push", "tag", "stash clear", "stash drop", "remote add", "remote prune", "remote remove", "remote rename", "remote rm", "remote set-head", "remote set-url", "remote update", "submodule init", "submodule sync",
+    private static let light: Set = ["branch", "config", "config set", "config unset", "fetch", "gc", "push", "tag", "stash clear", "stash drop", "remote add", "remote prune", "remote remove", "remote rename", "remote rm", "remote set-head", "remote set-url", "remote update", "submodule init", "submodule sync",
                                      "worktree add", "worktree lock", "worktree prune", "worktree remove", "worktree unlock"]
     /// The only ones of gh that do anything here. The others happen on GitHub.
     private static let local: Set = ["pr checkout", "pr merge", "pr close", "issue develop"]
@@ -261,8 +261,16 @@ extension Workbench {
 
         switch plan.name {
         case "add":
-            try refuse(plan.operands.filter { rule.matches($0) && exists($0) })
-            try refuseLarge(plan.operands.contains)
+            let root = URL(fileURLWithPath: folder, isDirectory: true).standardizedFileURL, prefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
+            func clean(_ operand: String) -> String {
+                guard !operand.isEmpty, !operand.hasPrefix(":("), !operand.hasPrefix("/") else { return operand }
+                let full = URL(fileURLWithPath: operand, relativeTo: root).standardizedFileURL.path
+                return full.hasPrefix(prefix) ? String(full.dropFirst(prefix.count)) : operand
+            }
+            let named = plan.operands.map(clean)
+            var seen: Set<String> = []
+            try refuse(named.filter { rule.matches($0) && exists($0) && seen.insert($0).inserted })
+            try refuseLarge(Set(named).contains)
             guard !plan.operands.isEmpty || plan.has("A", "all", "u", "update") else { break }
             // Where git was told not to mention new files, nobody knows what "everything" is. New ones have to be named then.
             if !plan.operands.allSatisfy({ isOnDisk($0) }) || plan.operands.isEmpty, await hidesNewFiles() {
@@ -274,15 +282,23 @@ extension Workbench {
             }
             plan.add(paths: (secrets.map(\.path) + large.map(\.path) + strays).map { ":(exclude,top,literal)" + $0 })
         case "commit":
-            let heavy = Set(large.map(\.path)), tracked = entries.filter { !$0.isUntracked && $0.kind != .deleted && (rule.matches($0.path) || heavy.contains($0.path)) }.map(\.path)
-            guard !tracked.isEmpty else { break }
-            var chosen = tracked
-            if plan.operands.isEmpty, !plan.has("a", "all", "i", "include", "o", "only") {
-                let base = if let commit = now.status.commit { commit } else { try await emptyTree() }
-                chosen = try await list(["diff-index", "--cached", "--name-only", "--no-renames", "-z", base]).filter(Set(tracked).contains)
+            let base = if let commit = now.status.commit { commit } else { try await emptyTree() }
+            let staged = Self.steps(in: try await list(["diff-index", "--cached", "--diff-filter=d", "--raw", "--no-renames", "--no-abbrev", "-z", base])).compactMap { step in step.new.map { (path: step.path, entry: $0) } }
+            let changedOnDisk = Set(entries.filter { !$0.isUntracked && $0.kind != .deleted && !$0.isForgotten }.map(\.path))
+            var diskPaths: Set<String> = [], stagedOnly: [(path: String, entry: FileEntry)] = []
+            if !plan.operands.isEmpty {
+                let matched = Set(try await list(["ls-files", "-z", "--"] + plan.operands))
+                diskPaths = matched.intersection(changedOnDisk)
+                if plan.has("i", "include") { stagedOnly = staged.filter { !matched.contains($0.path) } }
+            } else if plan.has("a", "all") {
+                diskPaths = changedOnDisk
+                stagedOnly = staged.filter { diskPaths.contains($0.path) && !exists($0.path) }
+            } else {
+                stagedOnly = staged
             }
-            try refuse(chosen.filter(rule.matches))
-            try refuseLarge(chosen.contains)
+            try refuse(diskPaths.sorted().filter(rule.matches) + stagedOnly.map(\.path).filter { rule.matches($0) && !diskPaths.contains($0) })
+            let tooLarge = large.filter { diskPaths.contains($0.path) } + (try await refusedStaged(stagedOnly))
+            if !tooLarge.isEmpty { throw Failure.tooLarge(tooLarge) }
         case "stash save":
             guard let push = PlanCommand(["git", "stash", "push"] + plan.words.dropFirst(2).prefix { $0.hasPrefix("-") && $0 != "--" } + (plan.operands.isEmpty ? [] : ["--message", plan.operands.joined(separator: " ")])) else { throw Failure("Not allowed") }
             return try await prepared(push, now, from: home)
@@ -316,6 +332,17 @@ extension Workbench {
         let blocked = try await overwritten(by: plan, now)
         guard blocked.isEmpty else { throw Failure.inTheWay(blocked) }
         return (plan, settings)
+    }
+
+    /// Staged regular blobs that are too large for GitHub, even if the file on disk was shrunk or deleted afterwards.
+    private func refusedStaged(_ files: [(path: String, entry: FileEntry)]) async throws -> [LargeFile] {
+        let blobs = files.filter(\.entry.isRegular)
+        guard !blobs.isEmpty else { return [] }
+        let objects = Set(blobs.map(\.entry.object)).sorted()
+        let sizes = Dictionary(uniqueKeysWithValues: zip(objects, try await text(["cat-file", "--batch-check=%(objectsize)"], input: Data(objects.map { $0 + "\n" }.joined().utf8), with: ["GIT_NO_LAZY_FETCH": "1"]).split(separator: "\n").map { Int($0) ?? 0 }))
+        let large = blobs.compactMap { file in sizes[file.entry.object].flatMap { $0 > LargeFile.limit ? LargeFile(path: file.path, size: $0) : nil } }
+        guard !large.isEmpty, try await git.home(of: git.remotes(in: folder), in: folder)?.slug != nil else { return [] }
+        return large
     }
 
     /// Files that exist only here, which a command would write over without a word. For git, ignored files aren't worth anything.
@@ -371,17 +398,34 @@ extension Workbench {
 
     /// Branches on a server only lose commits that somebody here has seen. All of them move or none, and git says exactly what it did.
     private func prepare(push plan: inout PlanCommand, _ now: Facts) async throws -> [String] {
-        let remote = plan.operands.first, isForced = plan.has("f", "force"), deletes = plan.has("d", "delete")
-        plan.drop("f", "force", "porcelain", "q", "quiet", "v", "verbose")
+        var leaseAll = false, leased: [String] = []
+        for part in plan.parts {
+            switch part {
+            case .option("force-with-lease", let value): if value.isEmpty { leaseAll = true } else { leased.append(String(value.prefix { $0 != ":" })) }
+            case .option("no-force-with-lease", _): (leaseAll, leased) = (false, [])
+            default: break
+            }
+        }
+        let remote = try await pushed(by: plan), isForced = plan.has("f", "force") || leaseAll, deletes = plan.has("d", "delete")
+        plan.drop("f", "force", "force-with-lease", "no-force-with-lease", "porcelain", "q", "quiet", "v", "verbose")
+        func short(_ ref: String) -> String {
+            for prefix in ["refs/heads/", "refs/tags/"] where ref.hasPrefix(prefix) { return String(ref.dropFirst(prefix.count)) }
+            return ref
+        }
         var leases: [String] = []
         for name in plan.operands.dropFirst() {
-            let isMeant = isForced || deletes || name.hasPrefix("+") || name.hasPrefix(":"), target = name.drop { $0 == "+" }.split(separator: ":", omittingEmptySubsequences: false).last.map(String.init) ?? ""
-            guard isMeant, let remote, !plan.has("force-with-lease") else { continue }
-            leases.append(try await lease(for: target == "HEAD" ? now.things[.head]?.first ?? target : target, on: remote, now))
+            let target = name.drop { $0 == "+" }.split(separator: ":", omittingEmptySubsequences: false).last.map(String.init) ?? ""
+            let resolved = target == "HEAD" ? now.things[.head]?.first ?? target : target
+            let isLeased = leased.contains { $0 == resolved || short($0) == short(resolved) }
+            guard isForced || deletes || name.hasPrefix("+") || name.hasPrefix(":") || isLeased, let remote else { continue }
+            leases.append(try await lease(for: resolved, on: remote, now))
+        }
+        if plan.operands.count <= 1, let remote {
+            for ref in leased { leases.append(try await lease(for: ref, on: remote, now)) }
         }
         plan.change { $0 > 0 && $1.hasPrefix("+") ? String($1.drop { $0 == "+" }) : $1 }
-        if isForced, leases.isEmpty, !plan.has("force-with-lease") { plan.add("force-with-lease") }
-        for lease in leases { plan.add("force-with-lease", lease) }
+        if isForced, leases.isEmpty { plan.add("force-with-lease") }
+        for lease in Set(leases).sorted() { plan.add("force-with-lease", lease) }
         if plan.operands.count > 2 || plan.has("all", "branches", "tags", "follow-tags"), !plan.has("atomic", "no-atomic") { plan.add("atomic") }
         plan.add("porcelain")
         // A branch may follow one with another name. That isn't the one to push to.
@@ -445,7 +489,7 @@ extension Workbench {
         for line in text.split(separator: "\n") {
             let words = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
             guard words.count >= 3, [" ", "+", "-", "*"].contains(words[0]), let colon = words[1].lastIndex(of: ":") else { continue }
-            let source = String(words[1][..<colon]), ref = String(words[1][words[1].index(after: colon)...]), known = before.things[.ref("refs/remotes/\(remote)/" + ref.dropFirst(11))]?.first
+            let source = String(words[1][..<colon]), ref = String(words[1][words[1].index(after: colon)...]), known = ref.hasPrefix("refs/heads/") ? before.things[.ref("refs/remotes/\(remote)/" + ref.dropFirst(11))]?.first : nil
             let hashes = words[2].split(separator: " ").first.map { $0.split(separator: ".").map(String.init) }?.filter(\.isHash) ?? []
             switch words[0] {
             case "-":

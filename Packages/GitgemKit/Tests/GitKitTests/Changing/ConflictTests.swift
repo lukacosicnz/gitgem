@@ -274,6 +274,14 @@ struct ConflictTests {
         #expect(short(try await conflicts(in: lab)) == ["0 a.txt:3 <B | b | bb>"])
     }
 
+    @Test(arguments: ["-5", "0"]) func nonPositiveMarkerSizeFallsBackToDefault(value: String) async throws {
+        let lab = try await clash([".gitattributes": Data("*.txt conflict-marker-size=\(value)\n".utf8), "a.txt": Data("a\nb\nc\n".utf8)], trunk: ["a.txt": Data("a\nB\nc\n".utf8)], branch: ["a.txt": Data("a\nbb\nc\n".utf8)])
+        var resolution = try await conflicts(in: lab)
+        #expect(short(resolution) == ["0 a.txt:2 <B | b | bb>"])
+        resolution.conflicts[0].pick = .branch
+        #expect(try await lab.text("a.txt", at: try await merge(resolution, in: lab)) == "a\nbb\nc\n")
+    }
+
     @Test(arguments: ["zdiff3", "merge", "diff3"]) func theUsersOwnStyle(style: String) async throws {
         let lab = try await clash("1\n2\n3\n", trunk: "1\nx\na\nx\n3\n", branch: "1\nx\nb\nx\n3\n", settings: ["merge.conflictStyle": style])
         #expect(short(try await conflicts(in: lab)) == ["0 a.txt:2 <x,a,x | 2 | x,b,x>"])

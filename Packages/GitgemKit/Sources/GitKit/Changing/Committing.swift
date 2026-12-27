@@ -64,7 +64,8 @@ extension GitClient {
 
     public func commit(_ hunk: Hunk, of path: String, message: String, in checkout: Checkout) async throws -> String {
         try await Failure.translating {
-            guard !message.isEmpty else { throw Failure("No message") }
+            let text = message.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { throw Failure("No message") }
             let bench = Workbench(self, checkout.id.path)
             return try await bench.keepingUp(on: checkout.head.branch) {
                 let status = try await bench.status(of: checkout, forCommit: true), piece = try await bench.piece(hunk, of: path, status)
@@ -81,7 +82,7 @@ extension GitClient {
                             files[path] = FileEntry(mode: staged.mode, object: try await bench.combine(staged.object, new.object, base: old.object))
                         }
                     }
-                    return try await bench.commit(index, files, ["--file=-"], message, from: status)
+                    return try await bench.commit(index, files, ["--file=-"], text, from: status)
                 }
             }
         }

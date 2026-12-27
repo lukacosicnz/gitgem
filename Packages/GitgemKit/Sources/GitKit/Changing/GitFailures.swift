@@ -90,7 +90,9 @@ extension Failure {
     /// "feat/very-long-na… has moved on"
     static func title(_ name: String, _ rest: String) -> String {
         let room = width - rest.count
-        return (name.count <= room ? name : name.prefix(room - 1) + "…") + rest
+        if name.count <= room { return name + rest }
+        if room > 1 { return name.prefix(room - 1) + "…" + rest }
+        return String((name + rest).prefix(width - 1)) + "…"
     }
 
     static func movedOn(_ name: String) -> Failure { Failure(title(name, " has moved on")) }

@@ -105,7 +105,15 @@ extension Workbench {
     /// Which of these files on disk have other contents than they are said to have.
     fileprivate func different(_ paths: some Sequence<String>, _ files: [String: FileEntry?]) async throws -> [String] {
         var different: [String] = []
-        for path in paths.sorted() where try await text(["hash-object", "--", path]) != files[path]??.object { different.append(path) }
+        for path in paths.sorted() {
+            let entry = files[path] ?? nil, isLink = FileFacts(at: folder + "/" + path)?.isLink == true
+            let object = if isLink {
+                try await text(["hash-object", "--stdin"], input: Data(FileManager.default.destinationOfSymbolicLink(atPath: folder + "/" + path).utf8))
+            } else {
+                try await text(["hash-object", "--", path])
+            }
+            if object != entry?.object || isLink != (entry?.mode == "120000") { different.append(path) }
+        }
         return different
     }
 
