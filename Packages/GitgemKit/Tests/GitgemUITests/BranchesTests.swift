@@ -210,6 +210,7 @@ struct NextStepTests {
         await bench.until { commands.primary != nil && found.window != nil }
         // Select all branches (both checked out -> 0 free branches).
         let window = try #require(found.window)
+        #expect(await bench.until { window.firstResponder !== window })
         _ = window.firstResponder?.tryToPerform(#selector(NSResponder.selectAll(_:)), with: nil)
         #expect(await bench.until { commands.primary?.title == "Delete 0" })
         #expect(commands.primary?.isEnabled == false)

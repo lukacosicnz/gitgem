@@ -19,6 +19,8 @@ private struct FreeKeys: NSViewRepresentable {
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             observation = window?.observe(\.firstResponder) { [weak self] _, _ in MainActor.assumeIsolated { self?.look() } }
+            // Whoever had them may be gone already. On a busy Mac a list that asks for them while it appears doesn't always get them.
+            look()
         }
         private func look() {
             guard let window, window.firstResponder === window else { return }
