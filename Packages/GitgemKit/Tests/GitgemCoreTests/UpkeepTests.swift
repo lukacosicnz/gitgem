@@ -37,6 +37,32 @@ import Testing
         #expect(!upkeep.isBusy("a"))
     }
 
+    @MainActor private final class Pace { var pause: TimeInterval = 30 }
+
+    @Test func whileNobodyLooksItTakesItsTime() async {
+        let pace = Pace(), upkeep = Upkeep<String, Things>(every: 1, pace: { pace.pause }, in: surroundings) { [work] key, want in
+            work.done.append(key + want.all.sorted().map(String.init).joined())
+        }
+        upkeep.want(Things(all: [1]), for: "a")
+        await until("the first time it's done at once") { work.done == ["a1"] }
+        upkeep.want(Things(all: [2]), for: "a")
+        await until("it waits") { time.isAwaited(within: 30) }
+        time.skip(29)
+        await aMoment()
+        #expect(work.done == ["a1"])
+        time.skip(1)
+        await until("it's done after half a minute") { work.done == ["a1", "a2"] }
+
+        upkeep.want(Things(all: [3]), for: "a")
+        await until("it waits again") { time.isAwaited(within: 30) }
+        pace.pause = 0
+        upkeep.hurry()
+        await until("somebody looks") { work.done == ["a1", "a2", "a3"] }
+        upkeep.want(Things(all: [4]), for: "a")
+        await time.pass(1)
+        await until("it's as quick as before") { work.done == ["a1", "a2", "a3", "a4"] }
+    }
+
     @Test func urgentOnesSkipThePause() async {
         let upkeep = upkeep(every: 100)
         await upkeep.now(Things(all: [1]), for: "a")

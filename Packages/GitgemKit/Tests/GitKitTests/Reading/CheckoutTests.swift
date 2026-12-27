@@ -111,6 +111,41 @@ import Testing
         #expect(repo.checkouts.map(\.id.path) == [sandbox.path("moved/repo"), sandbox.path("moved/repo-feat")] && repo.checkouts.last?.name == "feat" && repo.checkouts.last?.head == .branch("feat"))
     }
 
+    /// When only files change, git isn't asked again about anything else. That must never make a difference.
+    @Test func whatWasKnownBeforeMakesNoDifference() async throws {
+        let path = try await sandbox.makeRepo(), git = sandbox.git, id = RepoID(path)
+        try await sandbox.commit("One", ["a": "1"], in: path)
+        try await sandbox.addRemote(to: path)
+        try await sandbox.run("push", "-qu", "origin", "main", in: path)
+        try await sandbox.commit("Two", ["a": "2"], in: path)
+        var known = try await sandbox.read(path)
+        func same(_ what: Comment) async throws {
+            let quick = try await git.checkout(at: path, of: id, neverCommit: ["*.key"], known: known), thorough = try await git.checkout(at: path, of: id, neverCommit: ["*.key"])
+            #expect(quick == thorough, what)
+        }
+        #expect(known.main?.unpushed == 1)
+        try await same("nothing has changed")
+        try sandbox.write("3", to: "a", in: path)
+        try sandbox.write("1", to: "b.key", in: path)
+        try await same("files")
+        // From here on more than files has changed, and it hasn't heard of that yet.
+        try await sandbox.commit("Three", in: path)
+        try await same("a commit")
+        try await sandbox.run("switch", "-qc", "feat", in: path)
+        try await sandbox.commit("Four", ["c": "1"], in: path)
+        try await same("a branch without a counterpart")
+        try await sandbox.run("checkout", "-q", "--detach", "HEAD~1", in: path)
+        try await same("no branch")
+        known = try await sandbox.read(path)
+        try sandbox.write("5", to: "c", in: path)
+        try await same("files on no branch")
+        try await sandbox.commit("Lost", in: path)
+        try await same("a commit on no branch")
+        try await sandbox.run("switch", "-q", "main", in: path)
+        try await sandbox.run("reset", "-q", "--hard", "origin/main", in: path)
+        try await same("back to what the server has")
+    }
+
     @Test func commitsThatNoRemoteHas() async throws {
         let path = try await sandbox.makeRepo()
         try await sandbox.commit("One", ["a": "1"], in: path)

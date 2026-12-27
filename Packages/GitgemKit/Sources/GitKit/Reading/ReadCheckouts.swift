@@ -66,6 +66,18 @@ struct KnownCommits: Sendable {
     var branches: [String: BranchRef] = [:]
     /// Where branches on remotes end.
     var published: Set<String> = []
+    /// What was found out about the working tree itself: where it was, and how many of its commits only this Mac has.
+    var last: (commit: String, head: Checkout.Head, unpushed: Int)?
+}
+
+extension KnownCommits {
+    /// From a repo that was read before.
+    init(_ repo: Repo, at path: String) {
+        self.init(home: repo.remote, remotes: repo.remote.map { [$0.name] } ?? [], published: Set(repo.branches.compactMap(\.remoteTip)))
+        guard let checkout = repo.checkouts.first(where: { $0.id.path == path }) else { return }
+        let commit = if case .detached(let commit) = checkout.head { commit } else { checkout.head.branch.flatMap(repo.branch)?.tip }
+        last = commit.map { ($0, checkout.head, checkout.unpushed) }
+    }
 }
 
 /// A working tree, with a number that changes when anything in it does.
@@ -75,12 +87,16 @@ struct CheckoutReading: Sendable {
 }
 
 extension GitClient {
-    public func checkout(at path: String, of repo: RepoID, neverCommit: [String]) async throws -> Checkout {
+    public func checkout(at path: String, of repo: RepoID, neverCommit: [String], known: Repo?) async throws -> Checkout {
         guard let folder = GitFolder(of: path) else { throw Failure("Not a working tree", detail: path) }
-        async let remotes = remotes(in: path)
+        async let commits = commits(known, at: path)
         async let status = status(in: path)
-        let list = try await remotes, known = KnownCommits(home: await home(of: list, in: path), remotes: list.remotes.map(\.name))
-        return await reading(of: WorkingTree(path: path, folder: folder, isMain: path == repo.path), try await status, repo: repo, secrets: SecretRule(neverCommit), known: known).checkout
+        return try await reading(of: WorkingTree(path: path, folder: folder, isMain: path == repo.path), status, repo: repo, secrets: SecretRule(neverCommit), known: commits).checkout
+    }
+    private func commits(_ known: Repo?, at path: String) async throws -> KnownCommits {
+        if let known { return KnownCommits(known, at: path) }
+        let list = try await remotes(in: path)
+        return KnownCommits(home: await home(of: list, in: path), remotes: list.remotes.map(\.name))
     }
 
     func reading(of tree: WorkingTree, _ status: Status, repo: RepoID, secrets: SecretRule, known: KnownCommits) async -> CheckoutReading {
@@ -158,19 +174,24 @@ extension GitClient {
     }
 
     private struct LastCommit { var date: Date, tree: String }
+    private static let lastCommits = CommitMemory<LastCommit>()
     private func lastCommit(_ status: Status, in folder: String, known: KnownCommits) async -> LastCommit? {
         guard let commit = status.commit else { return nil }
         if let branch = known.branches[commit] { return LastCommit(date: branch.date, tree: branch.tree) }
+        if let last = Self.lastCommits[commit] { return last }
         guard let answer = try? await read(["rev-list", "--max-count=1", "--no-commit-header", "--format=%ct %T", commit], in: folder) else { return nil }
         let words = answer.text.split(separator: " ")
         guard words.count == 2, let seconds = Double(words[0]) else { return nil }
-        return LastCommit(date: Date(timeIntervalSince1970: seconds), tree: String(words[1]))
+        let last = LastCommit(date: Date(timeIntervalSince1970: seconds), tree: String(words[1]))
+        Self.lastCommits[commit] = last
+        return last
     }
 
     /// Commits that only this Mac has. Without a branch there is nothing to push, so then only commits count that no branch has either.
     private func unpushed(_ status: Status, _ head: Checkout.Head, in folder: String, known: KnownCommits) async -> Int {
         guard known.home != nil, let commit = status.commit, !known.published.contains(commit) else { return 0 }
         if let upstream = status.upstream, !upstream.isGone, upstream.ahead == 0, known.remotes.contains(where: { upstream.name.hasPrefix($0 + "/") }) { return 0 }
+        if let last = known.last, last.commit == commit, last.head == head { return last.unpushed }
         let elsewhere = if case .detached = head { ["--remotes", "--branches"] } else { ["--remotes"] }
         return (try? await read(["rev-list", "--count", commit, "--not"] + elsewhere, in: folder)).flatMap { Int($0.text) } ?? 0
     }

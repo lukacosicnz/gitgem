@@ -21,13 +21,15 @@ final class Upkeep<Key: Hashable & Sendable, Want: Joinable> {
     private var states: [Key: State] = [:]
     private var isStopped = false
     private let pause: TimeInterval
+    private let pace: @MainActor () -> TimeInterval
     private let surroundings: Surroundings
     private let work: @MainActor (Key, Want) async -> Void
 
     /// At least `pause` seconds are between the starts of two rounds. More when a round takes long, so that this never
-    /// keeps the Mac busy.
-    init(every pause: TimeInterval, in surroundings: Surroundings, _ work: @escaping @MainActor (Key, Want) async -> Void) {
+    /// keeps the Mac busy. `pace`: how long it should be at least right now. When that gets shorter, `hurry` tells.
+    init(every pause: TimeInterval, pace: @escaping @MainActor () -> TimeInterval = { 0 }, in surroundings: Surroundings, _ work: @escaping @MainActor (Key, Want) async -> Void) {
         self.pause = pause
+        self.pace = pace
         self.surroundings = surroundings
         self.work = work
     }
@@ -51,6 +53,9 @@ final class Upkeep<Key: Hashable & Sendable, Want: Joinable> {
             start(key)
         }
     }
+
+    /// Somebody looks again. What only waits for its pause is done right away.
+    func hurry() { for state in states.values { state.nap?.cancel() } }
 
     func isBusy(_ key: Key) -> Bool { states[key]?.work != nil }
 
@@ -76,7 +81,7 @@ final class Upkeep<Key: Hashable & Sendable, Want: Joinable> {
         guard let state = states[key], state.work == nil else { return }
         states[key]?.work = Task {
             while let state = states[key], state.next != nil {
-                let rest = min(state.pause, state.started.timeIntervalSince(surroundings.now()) + state.pause)
+                let apart = max(state.pause, pace()), rest = min(apart, state.started.timeIntervalSince(surroundings.now()) + apart)
                 if !state.isUrgent, rest > 0 {
                     let nap = Task { [surroundings] in _ = try? await surroundings.sleep(rest) }
                     states[key]?.nap = nap

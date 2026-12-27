@@ -9,7 +9,7 @@ class TestBed {
     let time: FakeTime, agents = FakeAgents(), system = FakeSystem(), model = AppModel(), engine: LiveEngine
     private let sight = Sight()
 
-    @MainActor private final class Sight { var isVisible = true }
+    @MainActor private final class Sight { var isVisible = true, isActive = true }
 
     init(_ git: any GitService, _ hub: any HubService, _ time: FakeTime, folders: [String], isReadOnly: Bool = false, cache: Cache? = nil, isFolder: @escaping @Sendable (String) -> Bool = Surroundings().isFolder, prepare: @escaping @Sendable () -> Void = {}, _ change: (inout Settings) -> Void) {
         self.time = time
@@ -19,12 +19,14 @@ class TestBed {
         system.settings.message = .files
         change(&system.settings)
         system.cache = cache
-        let surroundings = Surroundings(now: { time.now }, sleep: { try await time.sleep($0) }, isFolder: isFolder, prepare: prepare, isVisible: { [sight] in sight.isVisible }, isReadOnly: isReadOnly)
+        let surroundings = Surroundings(now: { time.now }, sleep: { try await time.sleep($0) }, isFolder: isFolder, prepare: prepare, isActive: { [sight] in sight.isActive }, isVisible: { [sight] in sight.isVisible }, build: 1, isReadOnly: isReadOnly)
         engine = LiveEngine(model, git: git, agents: agents, hub: hub, system: system, in: surroundings)
     }
 
-    func hide() { sight.isVisible = false }
+    func hide() { (sight.isVisible, sight.isActive) = (false, false) }
+    /// It can be seen again, but the user is in another app.
     func show() { sight.isVisible = true }
+    func activate() { (sight.isVisible, sight.isActive) = (true, true) }
 
     /// Starts and waits until everything was read once.
     func start(_ place: SourceLocation = #_sourceLocation) async {

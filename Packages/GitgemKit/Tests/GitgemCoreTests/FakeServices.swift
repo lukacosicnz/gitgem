@@ -66,7 +66,7 @@ final class FakeGit: GitService, @unchecked Sendable {
         repo.group = group
         return repo
     }
-    func checkout(at path: String, of repo: RepoID, neverCommit: [String]) async throws -> Checkout {
+    func checkout(at path: String, of repo: RepoID, neverCommit: [String], known: Repo?) async throws -> Checkout {
         try await script.call("checkout", name(path))
         guard let checkout = self[repo.path]?.checkouts.first(where: { $0.id.path == path }) else { throw ToolError("fatal: not a working tree") }
         return checkout

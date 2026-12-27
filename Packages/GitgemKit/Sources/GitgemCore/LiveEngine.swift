@@ -30,7 +30,8 @@ public final class LiveEngine: Engine {
     var retries: [RepoID: Retry] = [:]
     /// The commits that `Branch.merge` was worked out for.
     var mergeMarks: [RepoID: MergeMark] = [:]
-    lazy var reads = Upkeep<RepoID, Want>(every: 1, in: surroundings) { [weak self] in await self?.read($0, $1) }
+    /// Agents write all the time, for hours. While the user is in another app it needn't follow every step, and hardly any while nobody can see it.
+    lazy var reads = Upkeep<RepoID, Want>(every: 1, pace: { [surroundings] in surroundings.isActive() ? 1 : surroundings.isVisible() ? 3 : 30 }, in: surroundings) { [weak self] in await self?.read($0, $1) }
     lazy var scans = Upkeep<String, Once>(every: 5, in: surroundings) { [weak self] folder, _ in await self?.scan(folder) }
 
     // MARK: The server
@@ -91,7 +92,7 @@ public final class LiveEngine: Engine {
     private var ticking: Task<Void, Never>?
     private var savingSettings: Task<Void, Never>?
     private var savingCache: Task<Void, Never>?
-    private var activation: (any NSObjectProtocol)?
+    private var sightings: [any NSObjectProtocol] = []
     private(set) var lastUsed: Date
 
     public convenience init(_ model: AppModel, git: any GitService, agents: any AgentService, hub: any HubService, system: any SystemService) {
@@ -124,9 +125,10 @@ public final class LiveEngine: Engine {
         model.editors = system.editors()
         model.terminals = system.terminals()
         library.onChange = { [weak self] in self?.saveCacheSoon() }
-        activation = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.wake() }
-        }
+        sightings = [
+            NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.wake() } },
+            NotificationCenter.default.addObserver(forName: NSApplication.didChangeOcclusionStateNotification, object: nil, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.appear() } },
+        ]
         isOpening = true
         model.isScanning = library.repos.isEmpty && !settings.folders.isEmpty
         opening = Task { await open() }
@@ -137,6 +139,8 @@ public final class LiveEngine: Engine {
         for folder in tree.folders { found[folder] = tree.repos(in: folder) }
         library.tree = tree
         library.start(with: cache.repos.filter { tree.repos.contains($0.id) })
+        // It takes long to try all merges, and as long as no commit is new they end the same way. Another version of this app may see that differently.
+        if cache.build == surroundings.build { for repo in library.repos.values where repo.knowsMerges { mergeMarks[repo.id] = MergeMark(repo) } }
         sessions = cache.sessions.filter { library.repos[$0.repo] != nil }
         publishSessions()
         let clis = CLIKind.allCases.map { kind in cache.clis.first { $0.kind == kind } ?? CLI(kind: kind) }.map { CLI(kind: $0.kind, version: $0.version, state: $0.state, models: $0.models, restsUntil: $0.restsUntil) }
@@ -192,11 +196,19 @@ public final class LiveEngine: Engine {
         if now.timeIntervalSince(lastScan) >= 600 { Task { await scanAll() } }
     }
 
+    /// The app can be seen again, or not any more.
+    func appear() {
+        guard surroundings.isVisible(), !isFinishing else { return }
+        reads.hurry()
+        sessionsMayBeOld()
+    }
+
     /// The user comes back to the app.
     func wake() {
         let now = surroundings.now()
         lastUsed = now
         guard opening != nil, !isOpening, !isFinishing else { return }
+        reads.hurry()
         sessionsMayBeOld()
         fetchDue()
         for (id, repo) in library.repos where repo.problem != nil { reads.want(.repo, for: id) }
@@ -210,6 +222,7 @@ public final class LiveEngine: Engine {
         guard opening != nil, !isFinishing else { return }
         Task {
             await scanAll()
+            mergeMarks = [:]
             for id in library.repos.keys { reads.want(.repo, for: id) }
             await greetHub()
             await findTools()
@@ -269,7 +282,7 @@ public final class LiveEngine: Engine {
         needsCacheSave = false
         savingCache = nil
         // Not what the model has: a row that is about to go away would be back after the next launch.
-        system.save(Cache(workspaces: model.workspaces, repos: library.repos.values.sorted { $0.id < $1.id }, clis: model.clis, sessions: sessions, runs: savedRuns))
+        system.save(Cache(workspaces: model.workspaces, repos: library.repos.values.sorted { $0.id < $1.id }, clis: model.clis, sessions: sessions, runs: savedRuns, build: surroundings.build))
     }
 
     // MARK: Quitting
@@ -284,7 +297,7 @@ public final class LiveEngine: Engine {
             default: break
             }
         }
-        activation.map(NotificationCenter.default.removeObserver)
+        sightings.forEach(NotificationCenter.default.removeObserver)
         watcher = nil
         opening?.cancel()
         ticking?.cancel()

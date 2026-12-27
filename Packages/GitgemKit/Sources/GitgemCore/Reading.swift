@@ -187,7 +187,7 @@ extension LiveEngine {
     private func readFiles(of checkouts: Set<CheckoutID>, in id: RepoID) async -> Bool {
         guard let repo = library.repos[id], repo.problem == nil, checkouts.allSatisfy({ id in repo.checkouts.contains { $0.id == id } }) else { return false }
         let git = git, neverCommit = settings.neverCommit
-        let read = await gather(checkouts) { try? await git.checkout(at: $0.path, of: id, neverCommit: neverCommit) }
+        let read = await gather(checkouts) { try? await git.checkout(at: $0.path, of: id, neverCommit: neverCommit, known: repo) }
         var isWhole = true
         library.change(id) { repo in
             for checkout in read {
@@ -280,6 +280,9 @@ extension Repo {
             if known.head == checkouts[index].head { (checkouts[index].upstream, checkouts[index].unpushed) = (known.upstream, known.unpushed) }
         }
     }
+
+    /// For everything that isn't merged it is known how that would go.
+    var knowsMerges: Bool { problem == nil && unmerged.allSatisfy { $0.merge != .unknown } && apart.allSatisfy { $0.conflicts != nil } }
 
     /// GitHub is still at it, so the answer will be another one soon.
     var awaitsChecks: Bool { stages.contains { $0.check == .running } || branches.contains { $0.pull?.state == .open && $0.pull?.check == .running } }

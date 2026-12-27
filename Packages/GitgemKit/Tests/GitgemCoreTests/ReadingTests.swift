@@ -39,6 +39,31 @@ import Testing
         #expect(world.git.script.all.prefix(2) == ["checkout a", "repo a"])
     }
 
+    @Test func whatHappenedWhileHiddenIsThereWhenItAppears() async {
+        let world = World(.make("/w/a"))
+        await world.start()
+        world.hide()
+        world.git.change(main) { $0.count = 7 }
+        world.system.change("/w/a/file.swift")
+        await until("it waits") { world.time.isAwaited(within: 30) }
+        world.time.skip(5)
+        await aMoment()
+        #expect(world.git.script.count("checkout") == 0)
+        // Also when it isn't the active app.
+        world.show()
+        world.engine.appear()
+        await until("it is up to date") { world.repo("a")?.main?.count == 7 }
+        #expect(world.git.script.count("checkout") == 1)
+        world.system.change("/w/a/file.swift")
+        await world.time.pass(3)
+        await until("it follows more slowly than the active app") { world.git.script.count("checkout") == 2 }
+        world.system.change("/w/a/file.swift")
+        await until("it waits") { world.time.isAwaited(within: 3) }
+        world.activate()
+        world.engine.wake()
+        await until("the user is back") { world.git.script.count("checkout") == 3 }
+    }
+
     // MARK: Not too often
     @Test func whatComesTogetherIsReadTogether() async {
         let world = World(.make("/w/a"))

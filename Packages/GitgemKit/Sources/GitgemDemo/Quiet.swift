@@ -9,6 +9,8 @@ enum Quiet {
     private(set) static var menu: NSMenu?
     /// Where the pointer is said to be, in the coordinates of its window.
     static var pointer = CGPoint(x: -10_000, y: -10_000)
+    /// What the app thinks: whether somebody can see it, and works with it. Really it is behind everything, all the time.
+    nonisolated(unsafe) static var (isSeen, isUsed) = (true, true)
     /// Stands in for the event that is being handled, for code that asks which button or modifier it was.
     nonisolated(unsafe) static var event: NSEvent?
     /// Above the icons of the desktop, below every window of other apps.
@@ -99,7 +101,6 @@ enum Quiet {
     private static func original<Function>(_ type: AnyClass, _ name: String, as: Function.Type) -> Function { unsafeBitCast(class_getMethodImplementation(type, NSSelectorFromString(name))!, to: Function.self) }
 
     private static func quietApp() {
-        let yes: @convention(block) (AnyObject) -> Bool = { _ in true }
         let nothing: @convention(block) (AnyObject) -> Void = { _ in }
         let ignore: @convention(block) (AnyObject, Bool) -> Void = { _, _ in }
         let setPolicy = original(NSApplication.self, "setActivationPolicy:", as: (@convention(c) (NSApplication, Selector, Int) -> Bool).self)
@@ -108,7 +109,10 @@ enum Quiet {
         replace(NSApplication.self, "setActivationPolicy:", accessory)
         replace(NSApplication.self, "activate", nothing)
         replace(NSApplication.self, "activateIgnoringOtherApps:", ignore)
-        replace(NSApplication.self, "isActive", yes)
+        let isUsed: @convention(block) (AnyObject) -> Bool = { _ in Self.isUsed }
+        replace(NSApplication.self, "isActive", isUsed)
+        let occlusion: @convention(block) (AnyObject) -> UInt = { _ in Self.isSeen ? NSApplication.OcclusionState.visible.rawValue : 0 }
+        replace(NSApplication.self, "occlusionState", occlusion)
         let keyWindow: @convention(block) (NSApplication) -> NSWindow? = { _ in Thread.isMainThread ? MainActor.assumeIsolated { front } : nil }
         replace(NSApplication.self, "keyWindow", keyWindow)
     }

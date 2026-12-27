@@ -35,6 +35,28 @@ import Testing
         await until("it was read again") { world.repo("a")?.branch("feat/y") != nil }
     }
 
+    @Test func mergesThatWereTriedAreNotTriedAgain() async {
+        let known = Repo.make("/w/a", branches: [.make("feat/x", merge: .conflicts(["a.txt"]))]), now = Repo.make("/w/a", branches: [.make("feat/x")])
+        func launch(_ repo: Repo, build: Double?) async -> World {
+            let world = World(repo, cache: Cache(workspaces: [], repos: [known], clis: [], sessions: [], build: build))
+            world.git.setMerge("feat/x", .clean)
+            world.engine.start()
+            await until("everything was read") { world.agents.script.count("sessions") == 1 && world.isRead }
+            return world
+        }
+        var world = await launch(now, build: 1)
+        #expect(world.git.script.count("merges") == 0 && world.repo("a")?.branch("feat/x")?.merge == .conflicts(["a.txt"]))
+        // Whoever doesn't believe it can have it done again.
+        world.engine.refresh()
+        await world.time.pass(1)
+        await until("it was tried again") { world.repo("a")?.branch("feat/x")?.merge == .clean }
+
+        world = await launch(now, build: 2)
+        await until("another version tries for itself") { world.repo("a")?.branch("feat/x")?.merge == .clean }
+        world = await launch(.make("/w/a", branches: [.make("feat/x", "new")]), build: 1)
+        await until("a new commit is tried") { world.repo("a")?.branch("feat/x")?.merge == .clean }
+    }
+
     @Test func thereIsSomethingToSeeWhileTheRestIsRead() async {
         let world = World(.make("/w/a"), .make("/w/b"))
         world.git.script.close("repo b")

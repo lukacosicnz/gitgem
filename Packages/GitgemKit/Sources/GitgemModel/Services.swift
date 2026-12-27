@@ -21,8 +21,8 @@ public protocol GitService: Sendable {
     /// `Branch.merge` is `.merged`, `.unknown`, or `.clean` for the trunk, the stages and branches that were only just made.
     /// `Branch.pull` and `Stage.check` are left empty.
     func repo(at path: String, group: String, settings: Settings) async throws -> Repo
-    /// Only one working tree. Quick, for when files change.
-    func checkout(at path: String, of repo: RepoID, neverCommit: [String]) async throws -> Checkout
+    /// Only one working tree. `known`: the repo as it was read last, when only files can have changed since. Then git is asked about nothing else.
+    func checkout(at path: String, of repo: RepoID, neverCommit: [String], known: Repo?) async throws -> Checkout
     /// For every unmerged branch whether it could be merged into the trunk. Remembers what it found for a pair of commits.
     func merges(in repo: Repo) async -> [String: Branch.Merge]
     func changes(in source: DiffSource, of repo: Repo, neverCommit: [String]) async throws -> ChangeSet
@@ -102,6 +102,10 @@ public protocol GitService: Sendable {
     /// A folder with the files of a commit, inside the repo's git folder. It isn't listed as a checkout.
     func temporaryWorktree(of repo: RepoID, at ref: String) async throws -> String
     func removeTemporaryWorktree(_ path: String, of repo: RepoID) async
+}
+
+extension GitService {
+    public func checkout(at path: String, of repo: RepoID, neverCommit: [String]) async throws -> Checkout { try await checkout(at: path, of: repo, neverCommit: neverCommit, known: nil) }
 }
 
 public extension GitService {
@@ -251,12 +255,15 @@ public struct Cache: Codable, Sendable {
     public var sessions: [AgentSession]
     /// Older versions had none.
     public var runs: [SavedRun]?
-    public init(workspaces: [Workspace], repos: [Repo], clis: [CLI], sessions: [AgentSession], runs: [SavedRun]? = nil) {
+    /// The version of the app that has worked all this out.
+    public var build: Double?
+    public init(workspaces: [Workspace], repos: [Repo], clis: [CLI], sessions: [AgentSession], runs: [SavedRun]? = nil, build: Double? = nil) {
         self.workspaces = workspaces
         self.repos = repos
         self.clis = clis
         self.sessions = sessions
         self.runs = runs
+        self.build = build
     }
 }
 

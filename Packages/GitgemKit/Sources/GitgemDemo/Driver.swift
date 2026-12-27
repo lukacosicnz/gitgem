@@ -15,9 +15,11 @@ import GitgemModel
 ///
 ///     press Commit & Push         click main                  doubleclick main        cmdclick main    shiftclick main
 ///     click at 400,20             hover backend               drag 232,400 60,0       rightclick backend
+///     scroll 400,300 0,-600
 ///     items                       menu Model > Opus           menu Repo > Fetch       items Repo
 ///     key cmd+r                   type some text              set Message=Fix the login               select backend
 ///     wait 0.5                    await Some Text             pick /Users/me/Folder   size 1200x700    close Settings
+///     hide                        leave                      show
 ///     shot name                   tree                        state                   focus            clipboard        quit
 ///
 /// Opening a menu lists what is in it, with its marks, counts and shortcuts. `menu` then picks from it, or from the menu
@@ -102,6 +104,22 @@ enum Driver {
             }
             mouse(.leftMouseUp, in: window, at: CGPoint(x: start.x + numbers[2], y: start.y - numbers[3]))
             await settle()
+        case "scroll":
+            // scroll 400,300 0,-600: with the pointer there, by that much, as fast as a screen can follow
+            let numbers = argument.split(whereSeparator: { ", ".contains($0) }).compactMap { Double($0) }
+            guard numbers.count == 4, let window = Quiet.front, let view = window.contentView?.superview?.hitTest(CGPoint(x: numbers[0], y: window.frame.height - numbers[1])) else { return say("✗ scroll: from where, and how far?") }
+            let steps = max(1, Int(max(abs(numbers[2]), abs(numbers[3])) / 12)), start = ContinuousClock.now
+            var slowest = Duration.zero
+            for _ in 0..<steps {
+                guard let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: Int32(numbers[3] / Double(steps)), wheel2: Int32(numbers[2] / Double(steps)), wheel3: 0).flatMap(NSEvent.init(cgEvent:)) else { break }
+                let begin = ContinuousClock.now
+                view.scrollWheel(with: event)
+                window.displayIfNeeded()
+                CATransaction.flush()
+                slowest = max(slowest, .now - begin)
+                try? await Task.sleep(for: .milliseconds(8))
+            }
+            say("scroll in \(type(of: view)): \(steps) steps, \(ContinuousClock.now - start), the slowest \(slowest)")
         case "menu":
             say("menu \(argument)")
             later { if let error = Quiet.pick(argument) { say("✗ menu: \(error)") } }
@@ -146,6 +164,12 @@ enum Driver {
         case "close", "raise":
             guard let window = NSApp.windows.first(where: { $0.isVisible && $0.title == argument }) else { return say("✗ \(command): no window “\(argument)”") }
             later { command == "close" ? window.performClose(nil) : window.makeKeyAndOrderFront(nil) }
+            await settle()
+        case "hide", "leave", "show":
+            // As if other windows covered it, or stood next to it.
+            (Quiet.isSeen, Quiet.isUsed) = (command != "hide", command == "show")
+            NotificationCenter.default.post(name: NSApplication.didChangeOcclusionStateNotification, object: NSApp)
+            say(command)
             await settle()
         case "key":
             key(argument)

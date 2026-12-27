@@ -11,8 +11,11 @@ struct Surroundings: Sendable {
     }
     /// Finds out where the command line tools are.
     var prepare: @Sendable () async -> Void = Tools.prepare
+    var isActive: @MainActor @Sendable () -> Bool = { NSApp?.isActive ?? false }
     /// Somebody can see the app. That's never the case while the Mac or its screen sleeps.
     var isVisible: @MainActor @Sendable () -> Bool = { NSApp.map { $0.isActive || $0.occlusionState.contains(.visible) } ?? false }
+    /// Changes with every new version of the app.
+    var build = Bundle.main.executablePath.flatMap { try? FileManager.default.attributesOfItem(atPath: $0)[.modificationDate] as? Date }?.timeIntervalSince1970
     /// For looking at real repos without any risk: nothing is fetched, changed or saved.
     var isReadOnly = ProcessInfo.processInfo.environment["GITGEM_READ_ONLY"] != nil
 }
