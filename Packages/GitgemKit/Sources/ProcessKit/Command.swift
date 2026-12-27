@@ -70,8 +70,8 @@ public enum CommandError: Error, Sendable, Equatable, LocalizedError {
 extension Command {
     /// Runs the tool and gives back what it wrote, whatever its exit status. Cancelling the task stops the tool.
     /// `onLine` gets each line of standard output as it arrives. `gate`: what it has to wait for. Tools that take long because
-    /// somebody else does need one of their own, or none, so that git never waits for them.
-    public func run(gate: Gate? = .processes, onLine: (@Sendable (String) -> Void)? = nil) async throws -> Output {
+    /// somebody else does need one of their own, or none, so that git never waits for them. `inlet`: takes the place of `input`, and stays open.
+    public func run(gate: Gate? = .processes, inlet: Inlet? = nil, onLine: (@Sendable (String) -> Void)? = nil) async throws -> Output {
         let path = try Tools.find(tool)
         if let gate { try await gate.enterCancellable() }
         defer { if let gate { Task { await gate.leave() } } }
@@ -80,7 +80,7 @@ extension Command {
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 // Waiting for the tool blocks, so this happens on a thread of its own instead of one of the few that tasks share.
-                Thread.detachNewThread { continuation.resume(with: Result { try child.run(self, at: path, onLine: onLine) }) }
+                Thread.detachNewThread { continuation.resume(with: Result { try child.run(self, at: path, inlet: inlet, onLine: onLine) }) }
             }
         } onCancel: { child.stop(.cancelled) }
     }
@@ -119,7 +119,9 @@ private final class Child: @unchecked Sendable {
         }
     }
 
-    func run(_ command: Command, at path: String, onLine: (@Sendable (String) -> Void)?) throws -> Output {
+    func run(_ command: Command, at path: String, inlet: Inlet?, onLine: (@Sendable (String) -> Void)?) throws -> Output {
+        defer { inlet?.close() }
+        let isAsked = command.input != nil || inlet != nil
         // Each is one end for the tool and one for this app.
         var pipes: [(theirs: Int32, ours: Int32)] = []
         func connect(isInput: Bool) throws {
@@ -133,12 +135,12 @@ private final class Child: @unchecked Sendable {
         }
         try connect(isInput: false)
         try connect(isInput: false)
-        if command.input != nil { try connect(isInput: true) }
+        if isAsked { try connect(isInput: true) }
 
         var actions: posix_spawn_file_actions_t?
         posix_spawn_file_actions_init(&actions)
         defer { posix_spawn_file_actions_destroy(&actions) }
-        if command.input != nil { posix_spawn_file_actions_adddup2(&actions, pipes[2].theirs, 0) } else { posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0) }
+        if isAsked { posix_spawn_file_actions_adddup2(&actions, pipes[2].theirs, 0) } else { posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0) }
         posix_spawn_file_actions_adddup2(&actions, pipes[0].theirs, 1)
         posix_spawn_file_actions_adddup2(&actions, pipes[1].theirs, 2)
         if let directory = command.directory { posix_spawn_file_actions_addchdir(&actions, directory) }
@@ -186,7 +188,8 @@ private final class Child: @unchecked Sendable {
         }
         defer { timer?.cancel() }
 
-        var talk = Talk(output: pipes[0].ours, errors: pipes[1].ours, inlet: pipes.count > 2 ? pipes[2].ours : nil, input: command.input ?? Data(), limit: command.limit ?? .max)
+        if let inlet { inlet.open(pipes[2].ours) }
+        var talk = Talk(output: pipes[0].ours, errors: pipes[1].ours, inlet: pipes.count > 2 && inlet == nil ? pipes[2].ours : nil, input: command.input ?? Data(), limit: command.limit ?? .max)
         talk.run(onLine: onLine) { stop(.hasSaidEnough) }
 
         var status: Int32 = 0

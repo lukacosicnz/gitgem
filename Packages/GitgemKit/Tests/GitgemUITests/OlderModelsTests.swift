@@ -5,7 +5,7 @@ import Testing
 
 /// Models that a tool itself only shows among older ones have a menu of their own.
 @Suite struct OlderModelsTests {
-    private let models = [AIModel(id: "opus", name: "Opus", efforts: ["low", "max"], isDefault: true), AIModel(id: "haiku", name: "Haiku"),
+    private let models = [AIModel(id: "opus", name: "Opus", efforts: ["low", "high"], isDefault: true), AIModel(id: "haiku", name: "Haiku"),
                           AIModel(id: "claude-opus-4-8", name: "Opus 4.8", efforts: ["low"], isOlder: true), AIModel(id: "claude-sonnet-4-6", name: "Sonnet 4.6", isOlder: true)]
 
     @Test func theyComeLast() {
@@ -26,7 +26,7 @@ import Testing
     @Test func oneIsChosenInTheSettings() async {
         let bench = Bench([]) { _ in SettingsView() }
         bench.model.clis = [CLI(kind: .claude, state: .ready, models: models)]
-        bench.model.settings.choices[.claude] = AIChoice(cli: .claude, model: "opus", effort: "max")
+        bench.model.settings.choices[.claude] = AIChoice(cli: .claude, model: "opus", effort: "high")
         await bench.settle()
         await bench.press("Model")
         #expect(bench.choices == ["Default (Opus)", "Opus", "Haiku", "Older > Opus 4.8", "Older > Sonnet 4.6"])
@@ -43,10 +43,10 @@ import Testing
         let id = CheckoutID("/p/older"), checkout = Checkout(id: id, repo: RepoID("/p/older"), name: "older", head: .branch("main"))
         let bench = Bench(Repo(id: RepoID("/p/older"), name: "older", checkouts: [checkout])) { _ in AskPanel(checkout: checkout) }
         bench.model.clis = [CLI(kind: .claude, state: .ready, models: models)]
-        bench.model.asks[id] = Ask(prompt: "Push it", choice: AIChoice(cli: .claude, effort: "max"))
+        bench.model.asks[id] = Ask(prompt: "Push it", choice: AIChoice(cli: .claude, effort: "high"))
         #expect(await bench.until { bench.item("AI") != nil })
         await bench.press("AI")
-        #expect(bench.choices == ["Claude Code", "Model > Opus", "Model > Haiku", "Model > Older > Opus 4.8", "Model > Older > Sonnet 4.6", "Effort > Low", "Effort > Max"])
+        #expect(bench.choices == ["Claude Code", "Model > Opus", "Model > Haiku", "Model > Older > Opus 4.8", "Model > Older > Sonnet 4.6", "Effort > Low", "Effort > High"])
         #expect(await bench.choose("Model > Older > Opus 4.8"))
         #expect(bench.model.asks[id]?.choice == AIChoice(cli: .claude, model: "claude-opus-4-8"))
         await bench.press("AI")

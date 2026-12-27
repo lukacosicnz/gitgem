@@ -43,7 +43,7 @@ extension Need {
         case .mergeBack(let repo, let stage, _) where solving(in: model) != nil:
             switch solving(in: model) {
             case .open: model.solve(BranchKey(repo, stage))
-            case .resolving: break
+            case .resolving, .yours: break
             case .solved, nil: model.request(action)
             }
         case .commit(let id, let commission) where prompt != nil: model.prompt = .commitToBranch(id, commission)

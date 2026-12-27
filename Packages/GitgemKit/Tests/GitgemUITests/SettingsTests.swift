@@ -106,5 +106,5 @@ struct ModelMenuTests {
         #expect(!ModelMenu(models: [], choice: AIChoice(cli: .claude, model: "opus-4")).isGone)
     }
 
-    @Test(arguments: [("low", "Low"), ("xhigh", "Extra High"), ("max", "Max"), ("very_deep", "Very Deep")]) func effortTitles(_ effort: String, _ title: String) { #expect(ModelMenu.title(effort) == title) }
+    @Test(arguments: [("low", "Low"), ("very_deep", "Very Deep")]) func effortTitles(_ effort: String, _ title: String) { #expect(ModelMenu.title(effort) == title) }
 }

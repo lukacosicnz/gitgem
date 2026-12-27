@@ -183,11 +183,9 @@ struct AskPanel: View {
         var models = cli.models.filter { !$0.isOlder || $0.id == chosen?.id }.map(entry)
         let older = cli.models.filter(\.isOlder)
         if !older.isEmpty { models += [.divider, MenuEntry("Older", children: older.map(entry))] }
-        let efforts = (chosen?.efforts ?? []).map { effort in MenuEntry(Self.title(effort), isOn: effort == choice.effort ?? chosen?.defaultEffort) { pick(AIChoice(cli: agent, model: choice.model, effort: effort)) } }
+        let efforts = (chosen?.efforts ?? []).map { effort in MenuEntry(ModelMenu.title(effort), isOn: effort == chosen?.effort(choice.effort)) { pick(AIChoice(cli: agent, model: choice.model, effort: effort)) } }
         return kinds + [.divider, MenuEntry("Model", isOn: false, children: models), MenuEntry("Effort", isOn: false, children: efforts)]
     }
-    /// "xhigh" is how the tools write it.
-    private static func title(_ effort: String) -> String { effort == "xhigh" ? "Extra High" : effort.capitalized }
 }
 
 /// Closes the Ask panel. Set by what shows it.

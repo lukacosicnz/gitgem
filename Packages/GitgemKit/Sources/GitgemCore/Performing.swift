@@ -82,13 +82,18 @@ extension LiveEngine {
         // On the way to production
         case .promote(let promotion): return try await change(promotion.repo, for: run) { short(try await git.promote(promotion, in: run.seen[$0.id] ?? $0)) }
         case .mergeBack(let id, let stage, let cherryPicks):
-            let key = BranchKey(id, stage)
+            let key = BranchKey(id, stage), solved = cherryPicks ? nil : model.mergeRuns[key]
             let result = try await change(id, for: run) { repo in
                 let target = run.seen[repo.id] ?? repo
                 let resolution = cherryPicks ? nil : run.resolutions[key].flatMap { $0.isComplete && target.trunkMark == repo.trunkMark && run.resolutionMarks[key] == Self.resolutionMark(key, in: target) ? $0 : nil }
                 return short(try await git.mergeBack(stage, in: target, cherryPicks: cherryPicks, resolution: resolution))
             }
             forgetConflicts(of: key)
+            // Whoever watched it being solved also wants to see that it's done.
+            if let solved {
+                solved.outcome = .merged(surroundings.now(), commit: result)
+                model.mergeRuns[key] = solved
+            }
             return result
         case .dropExtra(let id, let stage):
             try await change(id, for: run) { repo in

@@ -51,6 +51,8 @@ final class LineEngine: Engine {
     func loadConflicts(of branch: BranchKey) {}
     func resolve(_ branch: BranchKey, with choice: AIChoice) { asked.append("resolve \(branch.branch) \(choice.cli.rawValue)") }
     func stopResolving(_ branch: BranchKey) { asked.append("stop \(branch.branch)") }
+    func tell(_ text: String, about path: String?, of branch: BranchKey) { asked.append("tell \(branch.branch) \(path ?? "all"): \(text)") }
+    func forgetRun(of branch: BranchKey) { asked.append("forget \(branch.branch)") }
     func open(_ path: String?, line: Int?, in checkout: CheckoutID, with app: InstalledApp?) {}
     func openTerminal(in checkout: CheckoutID, running command: String?) {}
     func reveal(_ path: String?, in checkout: CheckoutID) {}

@@ -74,7 +74,7 @@ struct Codex: AgentTool {
         // Their config.toml isn't read, so what it says about the model has to be repeated.
         let usual = choice.model == nil ? self.usual : (model: nil, effort: nil)
         if let model = choice.model ?? usual.model { arguments += ["--model", model] }
-        if let effort = choice.effort ?? usual.effort { arguments += ["--effort", effort] }
+        if let effort = choice.effort ?? usual.effort.map(AIModel.atMostHigh) { arguments += ["--effort", effort] }
         var schema: String?
         if let text = question.schema {
             let path = NSTemporaryDirectory() + "gitgem-\(UUID().uuidString).json"
@@ -101,12 +101,29 @@ struct Codex: AgentTool {
         }
     }
 
+    /// Its server can be told something while it works, `exec` can't.
+    func answer(to question: Question, with choice: AIChoice, in folder: String, over line: Wire.Line) async throws -> String {
+        let usual = choice.model == nil ? self.usual : (model: nil, effort: nil), said = Said(self, to: question), inlet = Inlet()
+        let talk = CodexTalk(question, model: choice.model ?? usual.model, effort: choice.effort ?? usual.effort.map(AIModel.atMostHigh), in: folder, said: said, line: line, inlet: inlet)
+        // Unlike `exec`, it can't leave out what users set up for their own sessions. So all of that is turned off here, except for their servers, see there.
+        let settings = [#"approval_policy="never""#, #"web_search="disabled""#, "project_doc_max_bytes=0", "skills.include_instructions=false", "agents.enabled=false", "memories.use_memories=false", "notify=[]", "allow_login_shell=false"]
+        let arguments = ["app-server"] + settings.flatMap { ["-c", $0] } + ["hooks", "plugins", "apps"].flatMap { ["--disable", $0] } + sandbox(for: question, in: folder, isServer: true)
+        talk.begin()
+        let listening = Task { for await note in line.news { talk.tell(note) } }
+        defer { listening.cancel() }
+        return try await said.explaining { try await command(arguments, in: folder, timeout: question.timeout).first(inlet: inlet, talk.hear) }
+    }
+
     /// Commands can only read, and nothing that is secret. It takes a profile to say that, and `--sandbox` would override it.
-    func sandbox(for question: Question, in folder: String) -> [String] {
+    ///
+    /// The server also follows the user's own rules for commands. One they have allowed for good runs outside of the plain sandbox, and could write
+    /// anywhere. A profile that keeps something from being read doesn't let that happen, so there always has to be one: `auth.json` is a good reason.
+    func sandbox(for question: Question, in folder: String, isServer: Bool = false) -> [String] {
         // Everything of the user's is in their home, or in the repo. The folder may be a worktree inside that one.
         let repo = folder.range(of: "/.git/").map { String(folder[..<$0.lowerBound]) } ?? folder, places = [surroundings.home, repo].map { Secrets.plain(realPath($0)) }
-        let rules = Set(places.flatMap { place in question.secrets.globs.map { #""\#(place)/**/\#($0)"="deny""# } }).sorted()
-        guard question.readsFiles, !rules.isEmpty else { return ["--sandbox", "read-only"] }
+        let own = isServer ? [#""\#(Secrets.plain(realPath(home)))/auth.json"="deny""#] : []
+        let rules = Set(places.flatMap { place in question.secrets.globs.map { #""\#(place)/**/\#($0)"="deny""# } } + own).sorted()
+        guard isServer || question.readsFiles, !rules.isEmpty else { return ["--sandbox", "read-only"] }
         return ["-c", #"default_permissions="gitgem""#, "-c", #"permissions.gitgem={extends=":read-only",filesystem={\#(rules.joined(separator: ","))}}"#]
     }
 

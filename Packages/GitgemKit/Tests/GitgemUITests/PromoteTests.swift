@@ -133,7 +133,7 @@ import Testing
         (conflict.answer, conflict.pick) = (["x = 3"], .answer)
         bench.model.resolutions[key] = Resolution(conflicts: [conflict], by: "Claude")
         #expect(await bench.until { bench.buttons.contains("Merge Back") })
-        #expect(bench.item("Claude")?.value == "x = 3")
+        #expect(bench.item("Claude")?.value == "combines both\nx = 3")
         #expect(await bench.press("More for Merge Back"))
         #expect(bench.choices == ["Merge with AI > Claude Code", "Merge with AI > Codex", "Merge into main", "Cherry-Pick into main", "Promote 2 Anyway", "Drop 2 Commits…"])
         await bench.press("Changes")

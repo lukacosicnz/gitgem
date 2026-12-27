@@ -74,8 +74,12 @@ extension LiveEngine {
             tried[id] = nil
             notes[id] = nil
         }
-        let keys = Set(model.resolutions.keys).union(loadingConflicts.keys).union(resolving.keys).union(resolutionMarks.keys).filter { gone.contains($0.repo) }
-        for key in keys { forgetConflicts(of: key) }
+        let keys = Set(model.resolutions.keys).union(loadingConflicts.keys).union(model.mergeRuns.keys).union(resolutionMarks.keys).filter { gone.contains($0.repo) }
+        for key in keys {
+            forgetConflicts(of: key)
+            solvers[key] = nil
+            model.mergeRuns[key] = nil
+        }
         for id in checkouts {
             if model.asks[id]?.phase == .thinking { plans.removeValue(forKey: id)?.cancel() }
             if model.asks[id]?.phase != .running {

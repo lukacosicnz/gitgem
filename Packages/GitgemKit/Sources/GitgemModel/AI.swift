@@ -76,21 +76,24 @@ public struct AIModel: Identifiable, Hashable, Codable, Sendable {
     public var name: String
     /// "Opus 5.5 · For complex work and everyday tasks"
     public var detail: String
-    /// Levels of reasoning effort it supports, from low to high. Empty: it has none to choose from.
-    public var efforts: [String]
-    /// The one it uses unless told otherwise.
-    public var defaultEffort: String?
+    /// Levels of reasoning effort it supports, from low to high and no further. Empty: it has none to choose from.
+    public private(set) var efforts: [String]
+    /// The one it uses unless told otherwise. nil: it doesn't say.
+    public private(set) var defaultEffort: String?
     /// The one the tool uses unless told otherwise.
     public var isDefault: Bool
     /// The tool itself only shows it among older ones.
     public var isOlder: Bool
 
+    /// `efforts`: as the tool lists them, from the lowest to the highest.
     public init(id: String, name: String, detail: String = "", efforts: [String] = [], defaultEffort: String? = nil, isDefault: Bool = false, isOlder: Bool = false) {
         self.id = id
         self.name = name
         self.detail = detail
-        self.efforts = efforts
-        self.defaultEffort = defaultEffort
+        self.efforts = Self.upToHigh(efforts)
+        // One that goes further may do so by itself, whether it says so or not.
+        let isKnown = defaultEffort.map(self.efforts.contains) ?? (self.efforts.count == efforts.count)
+        self.defaultEffort = isKnown ? defaultEffort : self.efforts.last
         self.isDefault = isDefault
         self.isOlder = isOlder
     }
@@ -103,7 +106,30 @@ public struct AIModel: Identifiable, Hashable, Codable, Sendable {
     }
 }
 
-/// Which tool to use, and how. nil means the tool decides, so nothing is passed to it.
+extension AIModel {
+    /// Efforts above High take far too long for what they are needed for here. What they are called differs, but they come after it.
+    private static let aboveHigh: Set = ["xhigh", "max", "ultra", "persistent"]
+    private static func upToHigh(_ efforts: [String]) -> [String] {
+        Array(efforts.prefix(efforts.firstIndex(of: "high").map { $0 + 1 } ?? efforts.firstIndex(where: aboveHigh.contains) ?? efforts.count))
+    }
+    /// For an effort of a model that isn't known.
+    public static func atMostHigh(_ effort: String) -> String { aboveHigh.contains(effort) ? "high" : effort }
+
+    /// The wanted effort, or its default if it doesn't offer that.
+    public func effort(_ wanted: String?) -> String? { wanted.flatMap { efforts.contains($0) ? $0 : nil } ?? defaultEffort }
+}
+
+extension CLI {
+    /// What it is really asked for. Left to itself it might take more effort than it is offered with.
+    public func settled(_ choice: AIChoice) -> AIChoice {
+        let usual = models.first(where: \.isDefault)
+        let model = choice.model.map { id in models.first { $0.id == id } } ?? usual
+        // Cursor's own model may be one that isn't offered, because there the effort is part of the model.
+        return AIChoice(cli: choice.cli, model: choice.model ?? (kind == .cursor ? usual?.id : nil), effort: model.map { $0.effort(choice.effort) } ?? choice.effort.map(AIModel.atMostHigh))
+    }
+}
+
+/// Which tool to use, and how. nil means that the default is used.
 public struct AIChoice: Hashable, Codable, Sendable {
     public var cli: CLIKind
     public var model: String?
@@ -196,6 +222,13 @@ public struct Resolution: Hashable, Sendable {
         case resolving
         case failed(String)
     }
+    public var counts: [String: Int] { Dictionary(conflicts.map { ($0.path, 1) }, uniquingKeysWith: +) }
+    /// How many the AI has solved, and how many it could.
+    public var solved: Int { conflicts.count { $0.answer != nil } }
+    /// Those that nobody has decided yet.
+    public var open: Int { conflicts.count { $0.pick == nil } }
+    /// Where only one of the sides can be right, and the user hasn't chosen one.
+    public var doubtful: Int { conflicts.count { $0.isDoubtful } }
     /// Every conflict has a pick: it can be merged.
     public var isComplete: Bool { !conflicts.isEmpty && conflicts.allSatisfy { $0.pick != nil } }
 }

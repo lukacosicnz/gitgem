@@ -149,7 +149,8 @@ struct ConflictCards: View {
             Text(name).fontWeight(.semibold)
             if conflict.kind == .lines { Text(verbatim: ":\(conflict.line)").foregroundStyle(Palette.secondary) }
             if isAmbiguous { Text((conflict.path as NSString).deletingLastPathComponent).foregroundStyle(Palette.secondary).truncationMode(.head).padding(.leading, 7) }
-            Spacer(minLength: 0)
+            Spacer(minLength: 8)
+            if conflict.remark?.contradicts == true { Text("contradict each other").foregroundStyle(conflict.isDoubtful ? Palette.attention : Palette.secondary) }
         }
         .font(.small)
         .lineLimit(1)
@@ -163,12 +164,14 @@ struct ConflictCards: View {
         }
         .accessibilityElement()
         .accessibilityLabel(conflict.kind == .lines ? "\(name), line \(conflict.line)" : name)
+        .accessibilityValue(conflict.isDoubtful ? "contradict each other" : "")
         .accessibilityAddTraits(.isHeader)
     }
 
     private func take(_ pick: Conflict.Pick, _ conflict: Conflict) {
         guard let index = model.resolutions[key]?.conflicts.firstIndex(where: { $0.id == conflict.id }) else { return }
         model.resolutions[key]?.conflicts[index].pick = pick
+        model.resolutions[key]?.conflicts[index].remark?.isSettled = true
     }
 }
 
@@ -191,7 +194,10 @@ private struct SideView: View {
                         Text(side.title).font(.system(size: 12, weight: .medium)).foregroundStyle(isOn ? Palette.text : Palette.secondary).lineLimit(1)
                     }
                     .frame(width: Self.column, height: Metrics.codeRow, alignment: .leading)
-                    Group { if side.lines.isEmpty { Text(side.none).font(.small).foregroundStyle(Palette.dim).frame(height: Metrics.codeRow) } else { CodeLines(lines: shown, path: conflict.path) } }
+                    VStack(alignment: .leading, spacing: 0) {
+                        if !side.remark.isEmpty { Text(side.remark).font(.small).foregroundStyle(side.pick == .answer ? Palette.accentText : Palette.secondary).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true).padding(.vertical, 1.5) }
+                        if side.lines.isEmpty { Text(side.none).font(.small).foregroundStyle(Palette.dim).frame(height: Metrics.codeRow) } else { CodeLines(lines: shown, path: conflict.path) }
+                    }
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .padding(.horizontal, 12)
@@ -200,7 +206,7 @@ private struct SideView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(side.title)
-            .accessibilityValue(side.lines.isEmpty ? side.none : shown.joined(separator: "\n"))
+            .accessibilityValue((side.remark.isEmpty ? "" : side.remark + "\n") + (side.lines.isEmpty ? side.none : shown.joined(separator: "\n")))
             .accessibilityAddTraits(isOn ? .isSelected : [])
             if rest > 0 {
                 Button { limit += 400 } label: { Text("\(rest.grouped) more").font(.small).foregroundStyle(Palette.secondary).padding(.leading, 12 + Self.column).frame(maxWidth: .infinity, alignment: .leading).frame(height: Metrics.codeRow).contentShape(.rect) }

@@ -57,6 +57,10 @@ public protocol Engine: AnyObject {
     /// Lets the AI suggest an answer to each conflict. Picks them where nothing is picked yet.
     func resolve(_ branch: BranchKey, with choice: AIChoice)
     func stopResolving(_ branch: BranchKey)
+    /// Says something to the AI that solves the conflicts, or has solved them. `path`: only about this file.
+    func tell(_ text: String, about path: String?, of branch: BranchKey)
+    /// The user has seen how it went.
+    func forgetRun(of branch: BranchKey)
 
     // MARK: Other apps
     /// Opens a file, or the working tree when `path` is nil. `app` nil: the default editor.

@@ -14,7 +14,7 @@ import Testing
         // It goes on running, as if there was more to come.
         try play.tool(.claude, "note \"$@\"\necho 'Some warning'\necho '{\"type\":\"system\"}'\ncat <<'END'\n\(Self.claudeSays)\nEND\nsleep 5\necho > \"$PLAY/done\"")
         #expect(try await play.client.models(of: .claude) == [
-            AIModel(id: "default", name: "Default", detail: "Opus 5.5 · For complex work and everyday tasks", efforts: ["low", "medium", "high", "xhigh", "max"], isDefault: true),
+            AIModel(id: "default", name: "Default", detail: "Opus 5.5 · For complex work and everyday tasks", efforts: ["low", "medium", "high"], defaultEffort: "high", isDefault: true),
             AIModel(id: "haiku", name: "Haiku 5.5", detail: "Fastest for quick answers", efforts: ["low", "medium", "high"]),
             AIModel(id: "claude-haiku-4-5-20251001", name: "Haiku 4.5", detail: "Fastest for quick answers", isOlder: true),
         ])
@@ -28,7 +28,7 @@ import Testing
         try play.tool(.claude, "cat > /dev/null\ncat <<'END'\n\(Self.claudeSays)\nEND")
         try play.write("home/.claude/settings.json", #"{"model":"haiku","modelSettings":{"claude-haiku-5-5":{"effortLevel":"low"},"claude-opus-5-5":{"autoCompactWindow":"auto"}},"hooks":{}}"#)
         let models = try await play.client.models(of: .claude)
-        #expect(models.map(\.isDefault) == [false, true, false] && models.map(\.defaultEffort) == [nil, "low", nil])
+        #expect(models.map(\.isDefault) == [false, true, false] && models.map(\.defaultEffort) == ["high", "low", nil])
         try play.write("home/.claude/settings.json", #"{"model":"claude-haiku-5-5"}"#)
         #expect(try await play.client.models(of: .claude).map(\.isDefault) == [false, true, false])
         // One that isn't in the list.
@@ -77,7 +77,7 @@ import Testing
         let play = try Playground()
         try codex(play)
         #expect(try await play.client.models(of: .codex) == [
-            AIModel(id: "gpt-6.3-astra", name: "GPT-6.3-Astra", detail: "Our most capable model.", efforts: ["low", "xhigh"], defaultEffort: "low", isDefault: true),
+            AIModel(id: "gpt-6.3-astra", name: "GPT-6.3-Astra", detail: "Our most capable model.", efforts: ["low"], defaultEffort: "low", isDefault: true),
             AIModel(id: "gpt-6-luna", name: "GPT-6-Luna", detail: "Fast and affordable.", efforts: ["low", "high"], defaultEffort: "low"),
         ])
         #expect(play.read("input").split(separator: "\n").count == 3)
@@ -104,6 +104,9 @@ import Testing
         let models = try await play.client.models(of: .codex)
         #expect(models.map(\.isDefault) == [false, true])
         #expect(models.map(\.defaultEffort) == ["low", "high"])
+        // More than High isn't offered, so it isn't the default either.
+        try play.write("home/.codex/config.toml", "model = \"gpt-6-luna\"\nmodel_reasoning_effort = \"ultra\"\n")
+        #expect(try await play.client.models(of: .codex).last == AIModel(id: "gpt-6-luna", name: "GPT-6-Luna", detail: "Fast and affordable.", efforts: ["low", "high"], defaultEffort: "high", isDefault: true))
         // A model it doesn't list anymore isn't the default of anything.
         try play.write("home/.codex/config.toml", "model = \"gpt-4\"\nmodel_reasoning_effort = \"high\"\n")
         #expect(try await play.client.models(of: .codex).map(\.isDefault) == [true, false])
@@ -140,6 +143,9 @@ import Testing
         #expect(Cursor.models(in: "a - A  (current, default)\nb - B").map(\.isDefault) == [true, false])
         #expect(Cursor.models(in: "a - A\nb - B  (default)").map(\.isDefault) == [false, true])
         #expect(Cursor.models(in: "No models available for this account.").isEmpty)
+        // There the effort is part of the name. "max" is only one where the same model comes with High.
+        let efforts = Cursor.models(in: "codex-high - Codex High\ncodex-xhigh - Codex Extra High  (current)\ncodex-high-fast - Codex High Fast\ncodex-xhigh-fast - Codex Extra High Fast\nold-codex-max - Old Codex Max")
+        #expect(efforts.map(\.id) == ["codex-high", "codex-high-fast", "old-codex-max"] && efforts.map(\.isDefault) == [true, false, false])
     }
 
     @Test func cursorWithoutAnAccount() async throws {
@@ -186,9 +192,9 @@ import Testing
     @Test func antigravityListsEachEffortOnItsOwn() async throws {
         let play = try Playground()
         try play.write("home/.gemini/antigravity-cli/settings.json", #"{"model": "Claude Opus 5.5 (Medium)"}"#)
-        try play.tool(.antigravity, #"echo "Fetching available models..." >&2; printf 'gemini-4-neon-high\tGemini Neon (High)\ngemini-4-neon-xhigh\tGemini Neon (XHigh)\ngemini-4-neon-low\tGemini Neon (Low)\norchestrator-neon\tOrchestrator (Neon)\nclaude-opus-5-5-low\tClaude Opus 5.5 (Low)\nclaude-opus-5-5-medium\tClaude Opus 5.5 (Medium)\n'"#)
+        try play.tool(.antigravity, #"echo "Fetching available models..." >&2; printf 'gemini-4-neon-high\tGemini Neon (High)\ngemini-4-neon-xhigh\tGemini Neon (XHigh)\ngemini-4-neon-low\tGemini Neon (Low)\norchestrator-neon\tOrchestrator (Neon)\nclaude-opus-5-5-low\tClaude Opus 5.5 (Low)\nclaude-opus-5-5-medium\tClaude Opus 5.5 (Medium)\ngemini-deep-max\tGemini Deep (Max)\n'"#)
         #expect(try await play.client.models(of: .antigravity) == [
-            AIModel(id: "gemini-4-neon", name: "Gemini Neon", efforts: ["low", "high", "xhigh"]), AIModel(id: "orchestrator-neon", name: "Orchestrator (Neon)"),
+            AIModel(id: "gemini-4-neon", name: "Gemini Neon", efforts: ["low", "high"], defaultEffort: "high"), AIModel(id: "orchestrator-neon", name: "Orchestrator (Neon)"),
             AIModel(id: "claude-opus-5-5", name: "Claude Opus 5.5", efforts: ["low", "medium"], defaultEffort: "medium", isDefault: true),
         ])
         try play.tool(.antigravity, #"echo "Fetching available models..."; echo "Error: Please sign in to view available models. Launch the CLI without arguments to sign in." >&2; exit 1"#)

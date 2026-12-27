@@ -36,8 +36,11 @@ struct MessageField<Trailing: View>: View {
 }
 
 /// A text view that is as high as its text, up to five lines.
-private struct MessageEditor: NSViewRepresentable {
+struct MessageEditor: NSViewRepresentable {
     let text: String
+    var label = "Message"
+    /// The first line is the title of a commit, and stands out from the others.
+    var isTitled = true
     let returnCommits: Bool
     let change: (String) -> Void
     let commit: () -> Void
@@ -70,7 +73,7 @@ private struct MessageEditor: NSViewRepresentable {
         view.isHorizontallyResizable = false
         view.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
         view.autoresizingMask = [.width]
-        view.setAccessibilityLabel("Message")
+        view.setAccessibilityLabel(label)
         scroll.documentView = view
         scroll.drawsBackground = false
         // It would make room for the title bar of the window when it is below it for a moment, and stay scrolled by that much.
@@ -86,6 +89,7 @@ private struct MessageEditor: NSViewRepresentable {
         context.coordinator.editor = self
         guard let view = scroll.documentView as? MessageTextView else { return }
         view.focus = focus
+        if view.accessibilityLabel() != label { view.setAccessibilityLabel(label) }
         context.coordinator.show(text, in: view)
     }
 
@@ -127,7 +131,7 @@ private struct MessageEditor: NSViewRepresentable {
             let text = view.string as NSString, title = text.range(of: "\n").location
             storage.beginEditing()
             storage.setAttributes([.font: MessageEditor.font, .foregroundColor: Palette.text.ns], range: NSRange(location: 0, length: storage.length))
-            if title != NSNotFound { storage.addAttribute(.foregroundColor, value: Palette.secondary.ns, range: NSRange(location: title, length: text.length - title)) }
+            if title != NSNotFound, editor.isTitled { storage.addAttribute(.foregroundColor, value: Palette.secondary.ns, range: NSRange(location: title, length: text.length - title)) }
             storage.endEditing()
         }
 

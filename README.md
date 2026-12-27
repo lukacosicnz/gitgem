@@ -4,7 +4,7 @@ A native macOS git client for working in many repos at once, with agents doing m
 
 - **Needs You**: everything that waits for a person, across all repos, each with the button that settles it.
 - **Activity**: what agents did, when, and whether they used a branch or worked on main.
-- **Promote**: main → dev → production, for one repo or several together. What was committed right in a stage goes back with Merge Back, or with Merge with AI where git finds conflicts: your CLI suggests what belongs there, and nothing is merged before you have seen it.
+- **Promote**: main → dev → production, for one repo or several together. What was committed right in a stage goes back with Merge Back, or with Merge with AI where git finds conflicts: your CLI suggests what belongs there. You see what it says and runs while it works, can write to it, and nothing is merged before you have seen it.
 - Every repo has Changes, History, Branches and, if it has stages, Promote.
 - **Ask**: an installed AI tool turns a sentence into git commands. They only run after you have seen them.
 

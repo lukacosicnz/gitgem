@@ -67,8 +67,8 @@ public final class LiveEngine: Engine {
     var loadingModels: [CLIKind: Task<Void, Never>] = [:]
     var loadingConflicts: [BranchKey: Task<Void, Never>] = [:]
     var loadingConflictMarks: [BranchKey: [String]] = [:]
-    var resolving: [BranchKey: Task<Void, Never>] = [:]
-    var resolvingTokens: [BranchKey: UUID] = [:]
+    /// The last one for each branch. It may be done.
+    var solvers: [BranchKey: Solver] = [:]
     /// The commits that `AppModel.resolutions` are about.
     var resolutionMarks: [BranchKey: [String]] = [:]
 
@@ -139,6 +139,16 @@ public final class LiveEngine: Engine {
         publishSessions()
         let clis = CLIKind.allCases.map { kind in cache.clis.first { $0.kind == kind } ?? CLI(kind: kind) }.map { CLI(kind: $0.kind, version: $0.version, state: $0.state, models: $0.models, restsUntil: $0.restsUntil) }
         if clis != model.clis { model.clis = clis }
+        for saved in cache.runs ?? [] where library.repos[saved.branch.repo] != nil {
+            model.mergeRuns[saved.branch] = saved.run
+            model.resolutions[saved.branch] = saved.resolution
+            resolutionMarks[saved.branch] = saved.mark
+        }
+    }
+    /// What is merged was only left there to be seen.
+    private var savedRuns: [SavedRun]? {
+        let runs = model.mergeRuns.values.filter { !$0.isMerged && !$0.talks.isEmpty }.sorted { $0.start < $1.start }
+        return runs.isEmpty ? nil : runs.map { SavedRun($0, model.resolutions[$0.branch], mark: resolutionMarks[$0.branch]) }
     }
 
     private func open() async {
@@ -257,7 +267,7 @@ public final class LiveEngine: Engine {
         needsCacheSave = false
         savingCache = nil
         // Not what the model has: a row that is about to go away would be back after the next launch.
-        system.save(Cache(workspaces: model.workspaces, repos: library.repos.values.sorted { $0.id < $1.id }, clis: model.clis, sessions: sessions))
+        system.save(Cache(workspaces: model.workspaces, repos: library.repos.values.sorted { $0.id < $1.id }, clis: model.clis, sessions: sessions, runs: savedRuns))
     }
 
     // MARK: Quitting
@@ -281,10 +291,10 @@ public final class LiveEngine: Engine {
         retries.values.forEach { $0.task?.cancel() }
         loadingModels.values.forEach { $0.cancel() }
         loadingConflicts.values.forEach { $0.cancel() }
-        resolving.values.forEach { $0.cancel() }
+        solvers.values.forEach { $0.stop() }
         for (id, plan) in plans where model.asks[id]?.phase == .thinking { plan.cancel() }
         for run in runs.values { await run.task?.value }
-        for task in Array(plans.values) + Array(resolving.values) { await task.value }
+        for task in Array(plans.values) + solvers.values.compactMap(\.task) { await task.value }
         reads.stop()
         scans.stop()
         hubs.stop()

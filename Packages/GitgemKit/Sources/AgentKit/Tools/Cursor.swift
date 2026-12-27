@@ -25,8 +25,13 @@ struct Cursor: AgentTool {
     static func models(in text: String) -> [AIModel] {
         let lines = text.withoutTerminalCodes.split(whereSeparator: \.isNewline).compactMap { line in line.trimmingCharacters(in: .whitespaces).wholeMatch(of: /([\w.\/:\[\]=,-]+)\s+-\s+(.+?)(\s+\(((current|default)(,\s*)?)+\))?/)?.output }
         // "current" is what the user chose in Cursor. It is what gets used, whatever Cursor's own default is.
-        let usual = lines.firstIndex { $0.3?.contains("current") == true } ?? lines.firstIndex { $0.3?.contains("default") == true }
-        return lines.enumerated().map { AIModel(id: String($1.1), name: String($1.2), isDefault: $0 == usual) }
+        let usual = (lines.first { $0.3?.contains("current") == true } ?? lines.first { $0.3?.contains("default") == true }).map { String($0.1) }, ids = Set(lines.map { String($0.1) })
+        /// The same model with High, if this one makes more effort: "gpt-5.3-codex-high-fast" for "gpt-5.3-codex-xhigh-fast".
+        func offered(_ id: String) -> String {
+            let lower = id.split(separator: "-", omittingEmptySubsequences: false).map { AIModel.atMostHigh(String($0)) }.joined(separator: "-")
+            return ids.contains(lower) ? lower : id
+        }
+        return lines.filter { offered(String($0.1)) == $0.1 }.map { AIModel(id: String($0.1), name: String($0.2), isDefault: $0.1 == usual.map(offered) ?? "") }
     }
 
     // MARK: Asking

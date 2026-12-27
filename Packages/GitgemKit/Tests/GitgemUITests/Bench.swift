@@ -9,7 +9,7 @@ import SwiftUI
 final class Bench {
     let model = AppModel()
     let engine: FakeEngine
-    private let window: NSWindow
+    let window: NSWindow
 
     convenience init(_ repo: Repo, size: CGSize = CGSize(width: 1200, height: 800), engine: FakeEngine = FakeEngine(), @ViewBuilder content: (AppModel) -> some View) { self.init([repo], size: size, engine: engine, content: content) }
 
@@ -175,6 +175,8 @@ final class FakeEngine: Engine {
     func loadConflicts(of branch: BranchKey) { asked.append("conflicts \(branch.branch)") }
     func resolve(_ branch: BranchKey, with choice: AIChoice) { asked.append("resolve \(branch.branch)") }
     func stopResolving(_ branch: BranchKey) { asked.append("stop resolving") }
+    func tell(_ text: String, about path: String?, of branch: BranchKey) { asked.append("tell \(path ?? "all"): \(text)") }
+    func forgetRun(of branch: BranchKey) { asked.append("forget run") }
     func open(_ path: String?, line: Int?, in checkout: CheckoutID, with app: InstalledApp?) {}
     func openTerminal(in checkout: CheckoutID, running command: String?) { asked.append("terminal \(command ?? "-")") }
     func reveal(_ path: String?, in checkout: CheckoutID) { asked.append("reveal \(path ?? "-")") }

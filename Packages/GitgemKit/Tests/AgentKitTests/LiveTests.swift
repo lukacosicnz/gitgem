@@ -210,6 +210,60 @@ extension LiveTests {
         #expect(answers[2] == conflicts[2].trunk && answers[3] == conflicts[3].trunk)
     }
 
+    /// What the user says about an answer counts more than any rule. All at once, because each is a question of its own.
+    @Test(arguments: choices) func changesItsMind(_ choice: AIChoice) async throws {
+        try play.write("repo/src/session.ts", "import { request } from \"./http\"\n\nexport const settings = {\n  url: \"https://production.example.com\",\n  retries: 1,\n}\n")
+        var conflict = Conflict(id: 0, path: "src/session.ts", line: 4, trunk: ["  url: \"https://api.example.com\",", "  retries: 5,"], branch: ["  url: \"https://production.example.com\",", "  retries: 1,"], base: ["  url: \"https://api.example.com\",", "  retries: 3,"])
+        conflict.answer = conflict.trunk
+        let about = "Commits on production:\n- 2026-12-21 No quotes for locked carts\n  The server also got too many retries.\n\nCommits on main meanwhile:\n- 2026-12-22 Quotes in every currency"
+        let wishes: [(text: String, comesBack: Bool, lines: [String])] = [
+            ("Use 2 retries.", true, [conflict.trunk[0], "  retries: 2,"]), ("Use 2 retries.", false, [conflict.trunk[0], "  retries: 2,"]),
+            ("Take the url of production, but leave the retries.", true, [conflict.branch[0], conflict.trunk[1]]), ("We don't retry anymore, remove that line", true, [conflict.trunk[0]]),
+            ("take production", true, conflict.branch), ("That's right, only the url needs /v2 at the end", true, ["  url: \"https://api.example.com/v2\",", "  retries: 5,"]),
+        ]
+        let client = client, folder = play.folder + "/repo", asked = conflict
+        try await withThrowingTaskGroup(of: (Int, [String]).self) { group in
+            for (index, wish) in wishes.enumerated() {
+                group.addTask {
+                    let wire = Wire(notes: [TalkNote(wish.text, about: asked.path)])
+                    return (index, try await client.resolve([asked], branch: "production", trunk: "main", about: about, comesBack: wish.comesBack, secrets: Settings.usualSecrets, with: choice, in: folder, over: wire)[0]?.lines ?? ["-"])
+                }
+            }
+            for try await (index, lines) in group {
+                report("\(choice.cli.rawValue) \(lines == wishes[index].lines ? "✔" : "✘") \(wishes[index].text): " + lines.joined(separator: " ⏎ "))
+                #expect(lines == wishes[index].lines, "\(wishes[index].text)")
+            }
+        }
+        try await waitForTools()
+    }
+
+    /// One wish for several places in a file, where one of them has to change and the others must not.
+    @Test(arguments: choices) func changesTheRightPlace(_ choice: AIChoice) async throws {
+        try play.write("repo/src/quote.ts", "import { Cart, Options } from \"./cart\"\nimport { round } from \"./money\"\nimport { log } from \"./log\"\nexport function quote(cart: Cart, options: Options) {\n  if (cart.items.length === 0 || cart.isLocked) return 0\n  const subtotal = cart.items.reduce((sum, item) => sum + item.price * item.count, 0)\n\n  const discount = Math.min(subtotal > 500 ? 50 : 0, 40)\n\n  const net = subtotal - discount\n\n  const total = round(net * 1.15)\n  log(\"quote\", total)\n  return total\n}\n")
+        var conflicts = [
+            Conflict(id: 0, path: "src/quote.ts", line: 3, trunk: ["import { taxRate } from \"./tax\""], branch: ["import { log } from \"./log\""], base: []),
+            Conflict(id: 1, path: "src/quote.ts", line: 5, trunk: ["  if (cart.items.length === 0) return { total: 0, currency: options.currency }"], branch: ["  if (cart.items.length === 0 || cart.isLocked) return 0"], base: ["  if (cart.items.length === 0) return 0"]),
+            Conflict(id: 2, path: "src/quote.ts", line: 8, trunk: ["  const discount = subtotal > options.freeFrom ? subtotal * 0.1 : 0"], branch: ["  const discount = Math.min(subtotal > 500 ? 50 : 0, 40)"], base: ["  const discount = subtotal > 500 ? 50 : 0"]),
+            Conflict(id: 3, path: "src/quote.ts", line: 12, trunk: ["  return { total: round(net * (1 + taxRate(options.country))), currency: options.currency }"], branch: ["  const total = round(net * 1.15)", "  log(\"quote\", total)", "  return total"], base: ["  return round(net * 1.15)"]),
+        ]
+        conflicts[0].answer = conflicts[0].trunk + conflicts[0].branch
+        conflicts[1].answer = ["  if (cart.items.length === 0 || cart.isLocked) return { total: 0, currency: options.currency }"]
+        (conflicts[2].answer, conflicts[3].answer) = (conflicts[2].trunk, conflicts[3].trunk)
+        let wishes = ["The discount must never be more than 80. Write it as a constant called mostDiscount at the top of the function.", "The discount must never be more than 80, as a constant mostDiscount", "max discount 80, call it mostDiscount"]
+        let client = client, folder = play.folder + "/repo", asked = conflicts
+        try await withThrowingTaskGroup(of: (String, [Int: [String]]).self) { group in
+            for wish in wishes {
+                group.addTask { (wish, try await client.resolve(asked, branch: "production", trunk: "main", about: "Commits on production:\n- 2026-12-21 No quotes for locked carts\n\nCommits on main meanwhile:\n- 2026-12-22 Quotes in every currency", comesBack: true, secrets: Settings.usualSecrets, with: choice, in: folder, over: Wire(notes: [TalkNote(wish, about: "src/quote.ts")])).mapValues(\.lines)) }
+            }
+            for try await (wish, answers) in group {
+                let all = (0...3).flatMap { answers[$0] ?? ["-"] }.joined(separator: " ⏎ "), isDone = all.components(separatedBy: "mostDiscount").count > 2 && all.contains("80") && all.contains("options.freeFrom")
+                report("\(choice.cli.rawValue) \(isDone ? "✔" : "✘") \(wish)\n    " + all)
+                #expect(isDone && all.contains("cart.isLocked") && all.contains("taxRate(options.country)"), "\(wish)")
+            }
+        }
+        try await waitForTools()
+    }
+
     /// Good enough for what models write: words, and texts in double quotes.
     private func arguments(of command: String) -> [String] {
         #expect(command.hasPrefix("git "))

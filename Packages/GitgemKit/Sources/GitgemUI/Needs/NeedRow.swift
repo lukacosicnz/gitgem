@@ -154,8 +154,15 @@ private struct NeedButton: View {
             // An `ActionButton` makes the whole menu to see whether there is one. For all rows, whenever something changes in any repo, that is a lot.
             let solving = row.need.solving(in: model)
             if case .resolving(let done, let all) = solving, case .stage(let repo, let stage) = row.need.subject { SolvingStatus(key: BranchKey(repo, stage), done: done, all: all) } else {
-                SplitButton(solving == .solved ? "Merge Back" : row.need.title, kind: isSelected ? .primary : .plain, height: 21, isEnabled: solving != .open || model.hasAI, action: start) { Menus(model).need(row.need, isShown: isSelected) }
+                SplitButton(title(solving), kind: isSelected ? .primary : .plain, height: 21, isEnabled: solving != .yours && (solving != .open || model.hasAI), action: start) { Menus(model).need(row.need, isShown: isSelected) }
             }
+        }
+    }
+    private func title(_ solving: Solving?) -> String {
+        switch solving {
+        case .solved, .yours: "Merge Back"
+        case .open: if case .stage(let repo, let stage) = row.need.subject { model.solvingTitle(BranchKey(repo, stage)) } else { row.need.title }
+        case .resolving, nil: row.need.title
         }
     }
     private func start() { row.need.run(in: model, isShown: isSelected) }

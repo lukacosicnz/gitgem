@@ -57,6 +57,8 @@ final class RecordingEngine: Engine {
     private(set) var resolved: [BranchKey] = []
     func resolve(_ branch: BranchKey, with choice: AIChoice) { resolved.append(branch) }
     func stopResolving(_ branch: BranchKey) {}
+    func tell(_ text: String, about path: String?, of branch: BranchKey) {}
+    func forgetRun(of branch: BranchKey) {}
     func open(_ path: String?, line: Int?, in checkout: CheckoutID, with app: InstalledApp?) {}
     func openTerminal(in checkout: CheckoutID, running command: String?) {}
     func reveal(_ path: String?, in checkout: CheckoutID) {}

@@ -45,9 +45,9 @@ import Testing
         #expect(bench.choices == ["Default (Opus)", "Opus", "Haiku"])
         #expect(await bench.choose("Opus"))
         await bench.press("Effort")
-        #expect(bench.choices == ["Default (High)", "Low", "High", "Extra High"])
-        #expect(await bench.choose("Extra High"))
-        #expect(model.choice == AIChoice(cli: .claude, model: "opus", effort: "xhigh"))
+        #expect(bench.choices == ["Default (High)", "Low", "High"])
+        #expect(await bench.choose("Low"))
+        #expect(model.choice == AIChoice(cli: .claude, model: "opus", effort: "low"))
 
         await bench.press("AI")
         #expect(await bench.choose("Codex"))
@@ -58,7 +58,7 @@ import Testing
         await bench.press("AI")
         #expect(await bench.choose("Claude Code"))
         #expect(bench.item("Model")?.value == "Opus")
-        #expect(bench.item("Effort")?.value == "Extra High")
+        #expect(bench.item("Effort")?.value == "Low")
         #expect(model.settings.choices[.codex]?.effort == "medium")
     }
 
@@ -103,6 +103,16 @@ import Testing
         model.clis[0] = codex
         await bench.settle()
         #expect(bench.item("AI")?.value == "Codex")
+    }
+
+    @Test func moreThanHighIsNeverOffered() async {
+        let astra = AIModel(id: "astra", name: "Astra", efforts: ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"], defaultEffort: "ultra", isDefault: true)
+        // Chosen when it still was.
+        let bench = await bench(CLI(kind: .codex, state: .ready, models: [astra])) { $0.settings.choices[.codex] = AIChoice(cli: .codex, effort: "max") }
+        #expect(bench.item("Effort")?.value == "Default")
+        await bench.press("Effort")
+        #expect(bench.choices == ["Default (High)", "Low", "Medium", "High"])
+        #expect(bench.menu?.items.filter { $0.state == .on }.map(\.title) == ["Default (High)"])
     }
 
     @Test func aModelThatIsGoneIsMarked() async {

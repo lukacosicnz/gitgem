@@ -343,7 +343,9 @@ private extension Bench {
         bench.model.settings.ai = .claude
         await bench.tap("AI")
         #expect(bench.menu?.items.first { $0.title == "Cursor" }?.subtitle == "Not signed in")
-        #expect(bench.choices == ["Claude Code", "Codex", "Check Again", "Model > Opus", "Model > Haiku", "Effort > High", "Effort > Max"])
+        #expect(bench.choices == ["Claude Code", "Codex", "Check Again", "Model > Opus", "Model > Haiku", "Effort > High"])
+        // What was chosen isn't offered anymore, so it takes the default.
+        #expect(bench.model.cli(.claude).settled(AIChoice(cli: .claude, model: "opus", effort: "max")).effort == "high")
         // Haiku can't think that hard.
         await bench.choose("Model > Haiku")
         #expect(bench.model.asks[SampleRepo.main]?.choice == AIChoice(cli: .claude, model: "haiku", effort: nil))

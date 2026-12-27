@@ -54,7 +54,7 @@ import Testing
         try play.tool(.codex, Self.says(.codex, "Add x"))
         try play.write("home/.codex/config.toml", "model = \"gpt-6-luna\"\nmodel_reasoning_effort = \"xhigh\"\n[mcp_servers.x]\nmodel = \"other\"\n")
         _ = try await play.client.message(for: "x", recent: [], with: AIChoice(cli: .codex), in: play.folder)
-        #expect(play.arguments.contains("--ignore-user-config") && play.argument("--model") == "gpt-6-luna" && play.argument("--effort") == "xhigh")
+        #expect(play.arguments.contains("--ignore-user-config") && play.argument("--model") == "gpt-6-luna" && play.argument("--effort") == "high")
         _ = try await play.client.message(for: "x", recent: [], with: AIChoice(cli: .codex, effort: "low"), in: play.folder)
         #expect(play.argument("--model") == "gpt-6-luna" && play.argument("--effort") == "low")
         _ = try await play.client.message(for: "x", recent: [], with: AIChoice(cli: .codex, model: "gpt-7"), in: play.folder)

@@ -17,7 +17,21 @@ struct PromoteDetail: View {
     var body: some View {
         let isKnown = desk.lines[repo.id] != nil || desk.problems[repo.id] != nil
         // While the commits of another repo are read for the first time, the ones before stay for a moment, so that nothing flashes.
-        let shown = isKnown || isSlow ? repo : last.flatMap { model.repos[$0] } ?? repo
+        let shown = isKnown || isSlow ? repo : last.flatMap { model.repos[$0] } ?? repo, run = model.openRun(in: repo.id, stage: stage)
+        // Not a group: that would start over whenever one takes the place of the other.
+        ZStack { if let run { StageRun(repo: repo, run: run, desk: desk).id(run.id) } else { commits(of: shown) } }
+        .allowsHitTesting(run != nil || shown.id == repo.id)
+        .pageCommands { PageCommands(primary: run.map(primary) ?? primary) }
+        .onChange(of: isKnown ? repo.id : nil, initial: true) { _, known in if let known { last = known } }
+        .onChange(of: repo.id) { old, _ in model.forgetMergedRuns(in: old) }
+        .onDisappear { model.forgetMergedRuns(in: repo.id) }
+        .task(id: Load(repo: repo.id, revision: repo.revision)) { await load() }
+    }
+    private struct Load: Hashable { let repo: RepoID, revision: Int }
+    /// The one whose own commits are picked.
+    private var stage: String? { if case .extras(let stage) = desk.pick(in: repo.id) { stage } else { nil } }
+
+    private func commits(of shown: Repo) -> some View {
         TwoColumns("promote.line", "Width of Commits", usual: 436, range: 260...760, rest: 380) { _ in
             Group {
                 if let line = desk.lines[shown.id] {
@@ -31,12 +45,7 @@ struct PromoteDetail: View {
         } second: {
             changes(in: shown.id)
         }
-        .allowsHitTesting(shown.id == repo.id)
-        .pageCommands { PageCommands(primary: primary) }
-        .onChange(of: isKnown ? repo.id : nil, initial: true) { _, known in if let known { last = known } }
-        .task(id: Load(repo: repo.id, revision: repo.revision)) { await load() }
     }
-    private struct Load: Hashable { let repo: RepoID, revision: Int }
 
     private func load() async {
         let patience = Task {
@@ -48,6 +57,13 @@ struct PromoteDetail: View {
         isSlow = false
         // A stage that moved is seen moving. Anything else just appears.
         if let line { withAnimation(reduceMotion || desk.lines[repo.id] == nil ? nil : .smooth(duration: 0.4)) { desk.show(line, of: repo.id) } }
+    }
+
+    /// ⌘↩ does what the button of the run does.
+    private func primary(_ run: MergeRun) -> Command? {
+        guard let move = repo.apart(run.branch.branch).flatMap({ StageMove($0) }) else { return nil }
+        let step = StageStep(repo: repo, stage: run.branch.branch, move: move, desk: desk, model: model)
+        return Command(title: step.title, isEnabled: step.isReady && model.fullDiff == nil, run: step.run)
     }
 
     /// ⌘↩ does what the button of the picked commits does.

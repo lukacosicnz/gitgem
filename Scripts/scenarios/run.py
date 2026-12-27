@@ -5,7 +5,7 @@ import app, ask, branches, needs, others, promote, repo
 SCENARIOS = {
     'commit': needs.commit, 'all': needs.everything, 'menus': needs.menus,
     'branches': branches.branches, 'local': branches.local, 'squash': branches.squash,
-    'promote': promote.promote, 'ask': ask.ask, 'tools': ask.tools,
+    'promote': promote.promote, 'run': promote.run, 'ask': ask.ask, 'tools': ask.tools,
     'repo': repo.repo, 'stash': repo.stash, 'unfinished': repo.unfinished,
     'settings': app.settings, 'undo': app.undo, 'app': app.app, 'folders': app.folders,
     'others': others.others, 'stress': others.stress

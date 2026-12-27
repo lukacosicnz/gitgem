@@ -43,10 +43,10 @@ import Testing
     @Test func describesEachConflict() async throws {
         let play = try Playground()
         try play.write("repo/a.swift", "import A\nlet x = 2\nlet y = 3\n")
-        try play.tool(.codex, #"note "$@"; echo '{"type":"item.completed","item":{"type":"agent_message","text":"{\"answers\":[{\"id\":7,\"take\":\"branch\",\"lines\":[]},{\"id\":8,\"take\":\"trunk\",\"lines\":[]}]}"}}'; echo '{"type":"turn.completed"}'"#)
+        try play.tool(.cursor, #"note "$@"; echo '{"result":"{\"answers\":[{\"id\":7,\"take\":\"branch\",\"lines\":[]},{\"id\":8,\"take\":\"trunk\",\"lines\":[]}]}"}'"#)
         let generated = (0..<5000).map { "line \($0)" }
         let conflicts = [Conflict(id: 7, path: "a.swift", line: 2, trunk: ["let x = 1"], branch: ["let x = 2"], base: ["let x = 0"]), Conflict(id: 8, path: "b.lock", line: 1, kind: .deletedOnBranch, trunk: generated, branch: [])]
-        let answers = try await play.client.resolve(conflicts, branch: "feat/x", trunk: "main", about: "Raise x", comesBack: false, secrets: [], with: AIChoice(cli: .codex), in: play.folder + "/repo")
+        let answers = try await play.client.resolve(conflicts, branch: "feat/x", trunk: "main", about: "Raise x", comesBack: false, secrets: [], with: AIChoice(cli: .cursor), in: play.folder + "/repo")
         #expect(answers == [7: ["let x = 2"], 8: generated])
         let input = play.read("input")
         for text in ["feat/x", "Raise x", "import A", "let x = 0", "let x = 1", "let y = 3", "line 149", "4800 more lines", "line 4999", "feat/x deleted this file"] { #expect(input.contains(text), "\(text)") }
@@ -66,12 +66,12 @@ import Testing
     /// Asked again about an import, it has to know that another answer uses it.
     @Test func knowsWhatIsSettledInTheSameFile() async throws {
         let play = try Playground()
-        try play.tool(.codex, #"""
+        try play.tool(.cursor, #"""
             cat > "$PLAY/last"; grep -c '<conflict id' "$PLAY/last" >> "$PLAY/counts"
-            printf '{"type":"item.completed","item":{"type":"agent_message","text":"{\"answers\":[{\"id\":1,\"contradict\":false,\"take\":\"trunk\",\"lines\":[]},{\"id\":2,\"contradict\":true,\"take\":\"branch\",\"lines\":[]},{\"id\":3,\"contradict\":true,\"take\":\"branch\",\"lines\":[]}]}"}}\n{"type":"turn.completed"}\n'
+            printf '{"result":"{\"answers\":[{\"id\":1,\"contradict\":false,\"take\":\"trunk\",\"lines\":[]},{\"id\":2,\"contradict\":true,\"take\":\"branch\",\"lines\":[]},{\"id\":3,\"contradict\":true,\"take\":\"branch\",\"lines\":[]}]}"}\n'
             """#)
         let conflicts = [Self.conflict(1, trunk: ["import A"], branch: ["import B"]), Self.conflict(2, trunk: ["a()"], branch: ["b.use()"], base: ["x()"]), Self.conflict(3, "other.swift", trunk: ["c()"], branch: ["d()"], base: ["x()"])]
-        _ = try await play.client.resolve(conflicts, branch: "b", trunk: "t", about: "", comesBack: false, secrets: [], with: AIChoice(cli: .codex), in: play.folder)
+        _ = try await play.client.resolve(conflicts, branch: "b", trunk: "t", about: "", comesBack: false, secrets: [], with: AIChoice(cli: .cursor), in: play.folder)
         let again = play.read("last")
         #expect(play.read("counts").split(separator: "\n") == ["3", "1"])
         #expect(again.contains("<settled file=\"a.swift\">\nWhat will be in other places of this file:\nb.use()\n</settled>") && !again.contains("d()"), "\(again)")
@@ -169,13 +169,13 @@ import Testing
 
     @Test func asksAgainWhenSomethingGetsLost() async throws {
         let play = try Playground()
-        try play.tool(.codex, #"""
+        try play.tool(.cursor, #"""
             cat > "$PLAY/input"
             take=branch; grep -q 'Last time you took only one side' "$PLAY/input" && take=trunk_branch
             [ -e "$PLAY/stubborn" ] && take=branch
-            printf '{"type":"item.completed","item":{"type":"agent_message","text":"{\"answers\":[{\"id\":1,\"contradict\":false,\"take\":\"%s\",\"lines\":[]}]}"}}\n{"type":"turn.completed"}\n' "$take"
+            printf '{"result":"{\"answers\":[{\"id\":1,\"contradict\":false,\"take\":\"%s\",\"lines\":[]}]}"}\n' "$take"
             """#)
-        func resolve() async throws -> [Int: [String]] { try await play.client.resolve([Self.conflict(1)], branch: "b", trunk: "t", about: "", comesBack: false, secrets: [], with: AIChoice(cli: .codex), in: play.folder) }
+        func resolve() async throws -> [Int: [String]] { try await play.client.resolve([Self.conflict(1)], branch: "b", trunk: "t", about: "", comesBack: false, secrets: [], with: AIChoice(cli: .cursor), in: play.folder) }
         #expect(try await resolve() == [1: ["old", "new"]])
         #expect(play.callCount == 2)
         // When it says so twice, it may be right.
@@ -201,15 +201,15 @@ import Testing
         [ "$without" ] && touch "$PLAY/again"
         sleep 0.2
         rm "$PLAY/running-$$"
-        printf '{"type":"item.completed","item":{"type":"agent_message","text":"{\\"answers\\":[%s]}"}}\n{"type":"turn.completed"}\n' "${answers%,}"
+        printf '{"result":"{\\"answers\\":[%s]}"}\n' "${answers%,}"
         """#
     }
 
     @Test func asksAboutManyAtOnce() async throws {
         let play = try Playground()
-        try play.tool(.codex, answerer())
+        try play.tool(.cursor, answerer())
         let conflicts = (0..<130).map { Self.conflict($0, branch: ["new \($0)"]) }
-        let answers = try await play.client.resolve(conflicts, branch: "b", trunk: "t", about: "", comesBack: false, secrets: [], with: AIChoice(cli: .codex), in: play.folder)
+        let answers = try await play.client.resolve(conflicts, branch: "b", trunk: "t", about: "", comesBack: false, secrets: [], with: AIChoice(cli: .cursor), in: play.folder)
         #expect(answers == Dictionary(uniqueKeysWithValues: conflicts.map { ($0.id, $0.branch) }))
         #expect(play.callCount == 6)
         let counts = play.read("counts").split(separator: "\n").compactMap { Int($0) }
@@ -218,33 +218,33 @@ import Testing
 
     @Test func asksAgainForWhatIsMissing() async throws {
         let play = try Playground()
-        try play.tool(.codex, answerer(without: "1 3"))
+        try play.tool(.cursor, answerer(without: "1 3"))
         let conflicts = (0..<4).map { Self.conflict($0) } + [Conflict(id: 9, path: "logo.png", line: 1, kind: .binary, trunk: [], branch: [])]
-        let answers = try await play.client.resolve(conflicts, branch: "b", trunk: "t", about: "", comesBack: false, secrets: [], with: AIChoice(cli: .codex), in: play.folder)
+        let answers = try await play.client.resolve(conflicts, branch: "b", trunk: "t", about: "", comesBack: false, secrets: [], with: AIChoice(cli: .cursor), in: play.folder)
         #expect(Set(answers.keys) == [0, 1, 2, 3])
         #expect(play.callCount == 2)
         // Nobody has to be asked about pictures.
-        #expect(try await play.client.resolve([conflicts[4]], branch: "b", trunk: "t", about: "", comesBack: false, secrets: [], with: AIChoice(cli: .codex), in: play.folder) == [:])
+        #expect(try await play.client.resolve([conflicts[4]], branch: "b", trunk: "t", about: "", comesBack: false, secrets: [], with: AIChoice(cli: .cursor), in: play.folder) == [:])
         #expect(play.callCount == 2)
     }
 
     @Test func keepsTheAnswersThatCame() async throws {
         let play = try Playground()
         // The question with the last ones fails.
-        try play.tool(.codex, #"cat > "$PLAY/input-$$"; if grep -q 'conflict id="49"' "$PLAY/input-$$"; then echo '{"type":"turn.failed","error":{"message":"Usage limit reached"}}'; exit 1; fi; cat "$PLAY/input-$$" | "# + answerer().replacing("cat > \"$PLAY/input-$$\"\n", with: "cat > \"$PLAY/input-$$-again\"\n"))
+        try play.tool(.cursor, #"cat > "$PLAY/input-$$"; if grep -q 'conflict id="49"' "$PLAY/input-$$"; then echo '{"is_error":true,"result":"Usage limit reached"}'; exit 1; fi; cat "$PLAY/input-$$" | "# + answerer().replacing("cat > \"$PLAY/input-$$\"\n", with: "cat > \"$PLAY/input-$$-again\"\n"))
         let conflicts = (0..<50).map { Self.conflict($0) }
-        #expect(Set(try await play.client.resolve(conflicts, branch: "b", trunk: "t", about: "", comesBack: false, secrets: [], with: AIChoice(cli: .codex), in: play.folder).keys) == Set(0..<25))
+        #expect(Set(try await play.client.resolve(conflicts, branch: "b", trunk: "t", about: "", comesBack: false, secrets: [], with: AIChoice(cli: .cursor), in: play.folder).keys) == Set(0..<25))
         #expect(play.callCount == 2)
-        #expect(await error { try await play.client.resolve([conflicts[49]], branch: "b", trunk: "t", about: "", comesBack: false, secrets: [], with: AIChoice(cli: .codex), in: play.folder) } == .failed(.codex, "Usage limit reached"))
-        try play.tool(.codex, #"cat > /dev/null; echo '{"type":"item.completed","item":{"type":"agent_message","text":"{\"answers\":[]}"}}'; echo '{"type":"turn.completed"}'"#)
-        #expect(await error { try await play.client.resolve(conflicts, branch: "b", trunk: "t", about: "", comesBack: false, secrets: [], with: AIChoice(cli: .codex), in: play.folder) } == .unusable(.codex))
+        #expect(await error { try await play.client.resolve([conflicts[49]], branch: "b", trunk: "t", about: "", comesBack: false, secrets: [], with: AIChoice(cli: .cursor), in: play.folder) } == .failed(.cursor, "Usage limit reached"))
+        try play.tool(.cursor, #"cat > /dev/null; echo '{"result":"{\"answers\":[]}"}'"#)
+        #expect(await error { try await play.client.resolve(conflicts, branch: "b", trunk: "t", about: "", comesBack: false, secrets: [], with: AIChoice(cli: .cursor), in: play.folder) } == .unusable(.cursor))
     }
 
     @Test func stopsAllQuestionsWhenCancelled() async throws {
         let play = try Playground()
-        try play.tool(.codex, "cat > /dev/null; sleep 60")
+        try play.tool(.cursor, "cat > /dev/null; sleep 60")
         let client = play.client, conflicts = (0..<100).map { Self.conflict($0) }
-        let asking = Task { try await client.resolve(conflicts, branch: "b", trunk: "t", about: "", comesBack: false, secrets: [], with: AIChoice(cli: .codex), in: play.folder) }
+        let asking = Task { try await client.resolve(conflicts, branch: "b", trunk: "t", about: "", comesBack: false, secrets: [], with: AIChoice(cli: .cursor), in: play.folder) }
         while play.callCount < 3 { try await Task.sleep(for: .milliseconds(5)) }
         let start = ContinuousClock.now
         asking.cancel()

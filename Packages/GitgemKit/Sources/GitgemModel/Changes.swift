@@ -211,9 +211,11 @@ public struct Conflict: Identifiable, Hashable, Codable, Sendable {
     public var base: [String]
     /// What the AI suggests.
     public var answer: [String]?
+    /// What it said about it.
+    public var remark: Remark?
     public var pick: Pick?
 
-    public init(id: Int, path: String, line: Int, kind: Kind = .lines, trunk: [String], branch: [String], base: [String] = [], answer: [String]? = nil, pick: Pick? = nil) {
+    public init(id: Int, path: String, line: Int, kind: Kind = .lines, trunk: [String], branch: [String], base: [String] = [], answer: [String]? = nil, pick: Pick? = nil, remark: Remark? = nil) {
         self.id = id
         self.path = path
         self.line = line
@@ -223,6 +225,24 @@ public struct Conflict: Identifiable, Hashable, Codable, Sendable {
         self.base = base
         self.answer = answer
         self.pick = pick
+        self.remark = remark
+    }
+    public struct Remark: Hashable, Codable, Sendable {
+        /// "Claude"
+        public var by: String
+        public var trunkDid: String
+        public var branchDid: String
+        /// Only one of the two can be right, so the user should look at it.
+        public var contradicts: Bool
+        /// The user has, or told it what to do.
+        public var isSettled: Bool
+        public init(by: String, trunkDid: String = "", branchDid: String = "", contradicts: Bool = false, isSettled: Bool = false) {
+            self.by = by
+            self.trunkDid = trunkDid
+            self.branchDid = branchDid
+            self.contradicts = contradicts
+            self.isSettled = isSettled
+        }
     }
     public enum Pick: String, Hashable, Codable, Sendable { case trunk, branch, answer }
     public enum Kind: String, Hashable, Codable, Sendable {
@@ -231,6 +251,16 @@ public struct Conflict: Identifiable, Hashable, Codable, Sendable {
         case deletedInTrunk, deletedOnBranch
         /// Not text, so one side has to be taken whole.
         case binary
+    }
+    /// The AI had to choose between two values, and the user hasn't said anything about it.
+    public var isDoubtful: Bool { remark?.contradicts == true && remark?.isSettled == false && pick == .answer }
+    /// What the answer makes of the two sides: "keeps both", "takes main". nil: there is none.
+    public func verdict(trunk name: String, branch other: String) -> String? {
+        guard let answer else { return nil }
+        if answer.isEmpty { return kind == .deletedOnBranch || kind == .deletedInTrunk ? "deletes it" : "removes it" }
+        if answer == trunk { return kind == .deletedOnBranch ? "keeps it" : "takes \(name)" }
+        if answer == branch { return kind == .deletedInTrunk ? "keeps it" : "takes \(other)" }
+        return answer == trunk + branch || answer == branch + trunk ? "keeps both" : "combines both"
     }
     public var picked: [String]? {
         switch pick {

@@ -119,10 +119,12 @@ struct ModelMenu {
 
     // MARK: Effort
     var efforts: [String] { chosen?.efforts ?? [] }
-    var effortTitle: String { choice.effort.map(Self.title) ?? "Default" }
+    /// nil: the default. So is one that isn't offered anymore.
+    private var effort: String? { choice.effort.flatMap { efforts.contains($0) ? $0 : nil } }
+    var effortTitle: String { effort.map(Self.title) ?? "Default" }
     func effortEntries(_ choose: @escaping (AIChoice) -> Void) -> [MenuEntry] {
         func pick(_ effort: String?) { choose(AIChoice(cli: choice.cli, model: choice.model, effort: effort)) }
-        return [MenuEntry(chosen?.defaultEffort.map { "Default (\(Self.title($0)))" } ?? "Default", isOn: choice.effort == nil) { pick(nil) }, .divider] + efforts.map { effort in MenuEntry(Self.title(effort), isOn: effort == choice.effort) { pick(effort) } }
+        return [MenuEntry(chosen?.defaultEffort.map { "Default (\(Self.title($0)))" } ?? "Default", isOn: effort == nil) { pick(nil) }, .divider] + efforts.map { level in MenuEntry(Self.title(level), isOn: level == effort) { pick(level) } }
     }
-    static func title(_ effort: String) -> String { effort == "xhigh" ? "Extra High" : effort.split { "-_ ".contains($0) }.map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ") }
+    static func title(_ effort: String) -> String { effort.split { "-_ ".contains($0) }.map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ") }
 }

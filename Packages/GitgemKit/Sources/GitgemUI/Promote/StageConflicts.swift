@@ -7,17 +7,40 @@ enum Solving: Equatable {
     /// Nobody has said yet what belongs there.
     case open
     case resolving(done: Int, all: Int)
+    /// The rest is something only the user can decide, like which picture to take.
+    case yours
     /// Every conflict has an answer. Now it can be merged.
     case solved
 
     /// nil: git can merge it by itself, or there is nothing to merge.
     init?(_ stage: Stage?, of repo: RepoID, _ model: AppModel) {
         guard let stage, stage.hasConflicts else { return nil }
-        let resolution = model.resolutions[BranchKey(repo, stage.name)]
-        self = if let resolution, resolution.phase == .resolving { .resolving(done: resolution.conflicts.count { $0.answer != nil }, all: resolution.conflicts.count) } else { resolution?.isComplete == true ? .solved : .open }
+        self.init(BranchKey(repo, stage.name), model)
+    }
+    init(_ key: BranchKey, _ model: AppModel) {
+        let resolution = model.resolutions[key], run = model.mergeRuns[key]
+        if run?.outcome == nil && run != nil || resolution?.phase == .resolving {
+            // What is asked about once more isn't done, although there is an answer from before.
+            let conflicts = resolution?.conflicts ?? []
+            self = .resolving(done: conflicts.count { $0.answer != nil && run?.talk(about: $0.path)?.isBusy != true }, all: conflicts.count)
+        } else if resolution?.isComplete == true {
+            self = .solved
+        } else if let resolution, let run, !run.talks.isEmpty, resolution.conflicts.allSatisfy({ $0.pick != nil || $0.answer != nil || run.talk(about: $0.path) == nil }), !run.hasMoved {
+            self = .yours
+        } else { self = .open }
     }
 
     static let title = "Merge with AI"
+}
+
+extension MergeRun {
+    /// There are conflicts that nobody was asked about, because they are new.
+    var hasMoved: Bool { if case .moved = outcome { true } else { false } }
+}
+
+extension AppModel {
+    /// What the button says as long as there are conflicts without an answer. The ones that are solved are not asked about again.
+    func solvingTitle(_ key: BranchKey) -> String { mergeRuns[key].map { !$0.isMerged && !$0.talks.isEmpty && $0.outcome != nil } == true ? "Continue" : Solving.title }
 }
 
 /// While the AI is at it.
@@ -41,6 +64,7 @@ extension AppModel {
     /// Has the AI solve what git can't. Its answers show up next to the conflicts, and nothing is merged before the user says so.
     func solve(_ key: BranchKey, with choice: AIChoice? = nil) {
         let desk = PromoteDesk.of[self]
+        mergeRuns[key].map(RunDesk.of[self].open)
         desk.showsChanges = false
         desk.selected = key.repo
         desk.pick(.extras(key.branch), in: key.repo)
@@ -85,6 +109,7 @@ struct ConflictSwitch: View {
     let stage: Stage
     var body: some View {
         let desk = PromoteDesk.of[model], count = model.resolutions[BranchKey(repo.id, stage.name)]?.conflicts.count ?? 0
+        if let run = model.mergeRuns[BranchKey(repo.id, stage.name)] { PushButton("Output", kind: .quiet, height: 20) { RunDesk.of[model].open(run) } }
         Segments([false, true], selection: Binding { desk.showsChanges } set: { desk.showsChanges = $0 }, height: 20, padding: 9) { isChanges, isOn in
             HStack(spacing: 4) {
                 Text(isChanges ? "Changes" : "Conflicts")

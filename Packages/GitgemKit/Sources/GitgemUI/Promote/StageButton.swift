@@ -18,11 +18,11 @@ struct StageButton: View {
             JobStatus(job: job) { model.request(job.action) }
         } else if let move, repo.stages.dropFirst().contains(where: { $0.name == stage }) {
             let step = StageStep(repo: repo, stage: stage, move: move, desk: desk, model: model)
-            if case .resolving(let done, let all) = step.solving { SolvingStatus(key: step.key, done: done, all: all).padding(.horizontal, isShort ? 7 : 0) } else { button(step, move) }
+            if case .resolving(let done, let all) = step.solving { SolvingStatus(key: step.key, done: done, all: all) } else { button(step, move) }
         }
     }
     private func button(_ step: StageStep, _ move: StageMove) -> some View {
-        SplitButton(isShort && move.kind == .promote ? "\(move.count.grouped) →" : step.title, label: step.title, kind: move.isSelected ? .primary : .plain, isEnabled: step.solving != .open || model.hasAI, action: step.run) { step.menu }
+        SplitButton(isShort && move.kind == .promote ? "\(move.count.grouped) →" : step.title, label: step.title, kind: move.isSelected ? .primary : .plain, isEnabled: step.solving != .yours && (step.solving != .open || model.hasAI), action: step.run) { step.menu }
     }
 
     /// What stands in for the button. A failure doesn't once something else is about to be tried.
@@ -44,13 +44,13 @@ struct StageStep {
     var title: String {
         switch move.kind {
         case .promote: "Promote \(move.count.grouped)"
-        case .mergeBack: solving == .open ? Solving.title : "Merge Back"
+        case .mergeBack: solving == .open ? model.solvingTitle(key) : "Merge Back"
         case .rollBack: "Roll Back \(move.count.grouped)"
         }
     }
     var isReady: Bool {
         if case .resolving = solving { return false }
-        if solving == .open, !model.hasAI { return false }
+        if solving == .open && !model.hasAI || solving == .yours { return false }
         return model.jobs[.stage(repo.id, stage)]?.isBusy != true
     }
     var key: BranchKey { BranchKey(repo.id, stage) }

@@ -28,7 +28,7 @@ struct NeedDetail: View {
             if let repo = model.repos[id], let index = repo.stages.firstIndex(where: { $0.name == name }), index > 0 {
                 let stage = repo.stages[index]
                 // What is only in a stage is mixed with everything else that differs, so its commits are shown one by one.
-                if stage.hasConflicts, !PromoteDesk.of[model].showsChanges { StageConflicts(repo: repo, stage: stage) { DetailTitle(need: need, changes: nil) }.onAppear { shows(nil) } } else { CommitsPane(need: need, repo: repo, shows: shows) { try await $0.line(of: id).commits(waitingFor: name) } whole: { _ in stage.extra > 0 ? nil : .range(id, from: stage.tip, to: repo.stages[index - 1].tip) } }
+                if let run = model.mergeRuns[BranchKey(id, name)], RunDesk.of[model].isOpen(run) { StageRun(repo: repo, run: run, desk: PromoteDesk.of[model], isStacked: true, leave: leave).id(run.id).onAppear { shows(nil) } } else if stage.hasConflicts, !PromoteDesk.of[model].showsChanges { StageConflicts(repo: repo, stage: stage) { DetailTitle(need: need, changes: nil) }.onAppear { shows(nil) } } else { CommitsPane(need: need, repo: repo, shows: shows) { try await $0.line(of: id).commits(waitingFor: name) } whole: { _ in stage.extra > 0 ? nil : .range(id, from: stage.tip, to: repo.stages[index - 1].tip) } }
             }
         case .merged(let ids): MergedPane(ids: ids, shows: shows)
         case .worktrees(let id, let ids): WorktreesPane(repo: id, ids: ids, shows: shows)

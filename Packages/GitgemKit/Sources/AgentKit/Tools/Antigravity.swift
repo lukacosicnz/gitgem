@@ -32,7 +32,7 @@ struct Antigravity: AgentTool {
     /// Lines like "gemini-4-neon-high	Gemini Neon (High)". Each effort is a model of its own there. `usual`: "Claude Opus 5.5 (Medium)" or its id.
     static func models(in text: String, usual: String? = nil) -> [AIModel] {
         let levels = ["minimal", "low", "medium", "high", "xhigh", "max"]
-        var models: [AIModel] = []
+        var models: [(id: String, name: String, efforts: [String], usual: String?, isUsual: Bool)] = []
         for line in text.withoutTerminalCodes.split(whereSeparator: \.isNewline) {
             let parts = line.split(separator: "\t").map { $0.trimmingCharacters(in: .whitespaces) }
             guard parts.count == 2, !parts[0].contains(" ") else { continue }
@@ -42,12 +42,15 @@ struct Antigravity: AgentTool {
             }
             let isUsual = usual == parts[0] || usual == parts[1]
             let index = models.firstIndex { $0.id == id } ?? models.count
-            if index == models.count { models.append(AIModel(id: id, name: name)) }
+            if index == models.count { models.append((id, name, [], nil, false)) }
             if let effort { models[index].efforts.append(effort) }
-            if isUsual { (models[index].isDefault, models[index].defaultEffort) = (true, effort) }
+            if isUsual { (models[index].isUsual, models[index].usual) = (true, effort) }
         }
-        for index in models.indices { models[index].efforts.sort { levels.firstIndex(of: $0) ?? 0 < levels.firstIndex(of: $1) ?? 0 } }
-        return models
+        // They are in no order. One that only comes with more effort than is offered can't be used.
+        return models.compactMap { model in
+            let known = AIModel(id: model.id, name: model.name, efforts: levels.filter(model.efforts.contains), defaultEffort: model.usual, isDefault: model.isUsual)
+            return known.efforts.isEmpty && !model.efforts.isEmpty ? nil : known
+        }
     }
 
     // MARK: Asking

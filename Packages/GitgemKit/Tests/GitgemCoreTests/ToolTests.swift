@@ -182,6 +182,23 @@ import Testing
         #expect(world.model.resolutions[key]?.by == "Claude" && world.agents.asked.count == 3)
     }
 
+    /// Whatever the user has set in Codex for their own sessions.
+    @Test func nothingIsAskedWithMoreThanHigh() async {
+        let world = await three()
+        world.agents.setModels(.codex, [AIModel(id: "astra", name: "Astra", efforts: ["low", "medium", "high", "xhigh", "ultra"], defaultEffort: "ultra", isDefault: true)])
+        world.engine.loadModels(of: .codex)
+        await until("its models are there") { world.model.cli(.codex).models.map(\.id) == ["astra"] }
+        world.agents.setPlan(Plan(commands: ["git push"]))
+        for effort in [nil, "ultra", "low"] {
+            world.model.asks[a] = Ask(prompt: "push", choice: AIChoice(cli: .codex, effort: effort))
+            world.engine.think(in: a)
+            await until("there is a plan") { world.model.asks[self.a]?.phase == .ready }
+        }
+        #expect(world.agents.asked.map(\.effort) == ["high", "high", "low"])
+        // It has no quick model for messages, so this is the same one.
+        #expect(await message(world, a) != "" && world.agents.messages.last?.choice == AIChoice(cli: .codex, effort: "high"))
+    }
+
     @Test func whenNoneIsLeftItSaysWhyAtOnce() async {
         let world = await world(), key = BranchKey(RepoID("/w/a"), "feat/x")
         world.agents.script.fail("message", unpaid)

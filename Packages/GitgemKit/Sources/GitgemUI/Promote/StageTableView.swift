@@ -175,7 +175,7 @@ private struct TrackRow: View {
     private var isQuiet: Bool { !repo.wantsPromotion }
     /// What there is to do for a stage, in words. nil: nothing.
     private func open(_ stage: Stage) -> String? {
-        let parts = [stage.waiting > 0 ? "\(stage.waiting) waiting" : nil, stage.extra > 0 ? "\(stage.extra) only here" : nil, stage.check == .failed ? "checks failed" : nil].compactMap(\.self)
+        let parts = [stage.waiting > 0 ? "\(stage.waiting) waiting" : nil, stage.extra > 0 ? "\(stage.extra) only here" : nil, stage.check == .failed ? "checks failed" : nil, model.mergeRuns[BranchKey(repo.id, stage.name)].flatMap { RunState($0, model).note?.text }].compactMap(\.self)
         return parts.isEmpty ? nil : "\(stage.name): " + parts.joined(separator: ", ")
     }
 
@@ -218,14 +218,14 @@ private struct TrackRow: View {
 
     @ViewBuilder private func button(_ stage: Int, _ range: LineRange?) -> some View {
         let name = repo.stages[stage].name, move = desk.lines[repo.id].flatMap { line in isSelected ? line.index(of: name).flatMap { line.move($0, range) } : nil } ?? StageMove(repo.stages[stage])
-        let job = StageButton.job(of: name, in: repo.id, before: move, model)
+        let isBusy = StageButton.job(of: name, in: repo.id, before: move, model) != nil || model.mergeRuns[BranchKey(repo.id, name)].map { $0.outcome == nil } == true
         // The line ends at whatever is on it, also where that lets something shine through.
         StageButton(repo: repo, stage: name, move: move, desk: desk, isShort: true)
-            .padding(.horizontal, job == nil ? 0 : 7)
+            .padding(.horizontal, isBusy ? 7 : 0)
             .frame(height: 22)
             .background {
                 let shape = RoundedRectangle(cornerRadius: Metrics.radius, style: .continuous)
-                if job != nil { shape.fill(Palette.button).strokeBorder(Palette.buttonLine) } else if move?.isSelected == true { shape.fill(Palette.accent) }
+                if isBusy { shape.fill(Palette.button).strokeBorder(Palette.buttonLine) } else if move?.isSelected == true { shape.fill(Palette.accent) }
             }
     }
 }
@@ -250,6 +250,7 @@ private struct StageDot: View {
 
 /// What a stage's dot means, in words: above the line how many commits are only there, below it what the checks say. As much as there is room for.
 private struct StageNotes: View {
+    @Environment(AppModel.self) private var model
     let repo: Repo
     let stage: Stage
     /// The end of the line that the dot is at.
@@ -259,19 +260,27 @@ private struct StageNotes: View {
         VStack(alignment: side, spacing: 0) {
             Group { if stage.extra > 0 { ExtraNote(count: stage.extra, trunk: repo.trunk).allowsHitTesting(false) } else { Color.clear.frame(width: 0, height: 0) } }.frame(height: TrackRow.height / 2 - 1, alignment: .bottom)
             Color.clear.frame(width: 0, height: 2)
-            Group {
-                switch stage.check {
-                case .failed: ViewThatFits(in: .horizontal) { FailedChecks(repo: repo.id, stage: stage); Color.clear.frame(width: 0, height: 0) }
-                case .running: ViewThatFits(in: .horizontal) { Text("checks running").foregroundStyle(Palette.secondary).fixedSize(); Color.clear.frame(width: 0, height: 0) }.allowsHitTesting(false)
-                case .none, .passed: Color.clear.frame(width: 0, height: 0)
-                }
-            }
+            below
             .frame(height: TrackRow.height / 2 - 1, alignment: .top)
         }
         .font(.system(size: 10.5, weight: .medium))
         .padding(.horizontal, 5)
         // The button and the row say so already.
-        .accessibilityElement(children: stage.check == .failed ? .contain : .ignore)
+        .accessibilityElement(children: stage.check == .failed && note == nil ? .contain : .ignore)
+    }
+
+    /// How far the AI is with what is only there. That matters more than the checks, whose dot says it as well.
+    private var note: (text: String, mood: RunState.Mood)? { side == .trailing ? model.mergeRuns[BranchKey(repo.id, stage.name)].flatMap { RunState($0, model).note } : nil }
+
+    @ViewBuilder private var below: some View {
+        let nothing = Color.clear.frame(width: 0, height: 0)
+        if let note { ViewThatFits(in: .horizontal) { Text(note.text).foregroundStyle(note.mood.tone).fixedSize(); nothing }.allowsHitTesting(false) } else {
+            switch stage.check {
+            case .failed: ViewThatFits(in: .horizontal) { FailedChecks(repo: repo.id, stage: stage); nothing }
+            case .running: ViewThatFits(in: .horizontal) { Text("checks running").foregroundStyle(Palette.secondary).fixedSize(); nothing }.allowsHitTesting(false)
+            case .none, .passed: nothing
+            }
+        }
     }
 }
 

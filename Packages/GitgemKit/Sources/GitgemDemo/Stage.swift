@@ -47,6 +47,15 @@ enum Stage {
         ("history", { model, _ in model.open(checkout("aeonmake/backend"), .history) }),
         ("promote", { model, _ in model.go(to: .promote) }),
         ("promote-repo", { model, _ in model.open(checkout("aeonmake/backend"), .promote) }),
+        ("run-live", { model, engine in DemoRuns.live(model, engine) }),
+        ("run-failed", { model, engine in DemoRuns.failed(model, engine) }),
+        ("run-solved", { model, engine in DemoRuns.solved(model, engine) }),
+        ("run-merged", { model, engine in DemoRuns.merged(model, engine) }),
+        ("run-needs", { model, engine in
+            DemoRuns.failed(model, engine)
+            model.go(to: .needs)
+            if let need = model.needs.first(where: { $0.subject == .stage(DemoRuns.key.repo, DemoRuns.key.branch) }) { Desk.of(model).needs.selection = need.id }
+        }),
         ("settings", { _, _ in }),
         ("settings-repos", { _, _ in }),
         ("settings-icons", { _, _ in }),

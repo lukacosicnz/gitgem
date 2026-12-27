@@ -49,6 +49,8 @@ final class DiffEngine: Engine {
     func loadConflicts(of branch: BranchKey) {}
     func resolve(_ branch: BranchKey, with choice: AIChoice) {}
     func stopResolving(_ branch: BranchKey) {}
+    func tell(_ text: String, about path: String?, of branch: BranchKey) {}
+    func forgetRun(of branch: BranchKey) {}
     func openTerminal(in checkout: CheckoutID, running command: String?) {}
     func reveal(_ path: String?, in checkout: CheckoutID) {}
     func openOnGitHub(_ repo: RepoID, _ page: HubPage) {}

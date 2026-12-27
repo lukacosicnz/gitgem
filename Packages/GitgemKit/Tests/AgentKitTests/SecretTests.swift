@@ -88,7 +88,12 @@ import Testing
         let play = try Playground()
         try await ask(kind, ["*.pem", "my notes.txt"], play)
         #expect(play.read("input").contains("never at those that hold secrets: *.pem, my notes.txt."))
-        try play.tool(kind, QuestionTests.says(kind, #"{"answers":[{"id":1,"take":"branch","lines":[]}]}"#))
+        let answer = #"{"answers":[{"id":1,"take":"branch","lines":[]}]}"#
+        switch kind {
+        case .codex: try play.codexServer(turn: Playground.codexAnswer(answer))
+        case .claude: try play.talker(kind, QuestionTests.says(kind, answer).replacing("note \"$@\"\n", with: ""))
+        default: try play.tool(kind, QuestionTests.says(kind, answer))
+        }
         let conflict = Conflict(id: 1, path: "a.swift", line: 1, trunk: ["old"], branch: ["new"])
         #expect(try await play.client.resolve([conflict], branch: "b", trunk: "t", about: "", comesBack: false, secrets: ["*.p12"], with: AIChoice(cli: kind), in: play.folder) == [1: ["new"]])
         #expect(play.read("input").contains("never at those that hold secrets: *.p12."))
@@ -97,7 +102,7 @@ import Testing
     // MARK: Conflicts
     @Test func conflictsInThemAreForTheUser() async throws {
         let play = try Playground()
-        try play.tool(.codex, QuestionTests.says(.codex, #"{"answers":[{"id":1,"take":"branch","lines":[]},{"id":2,"take":"branch","lines":[]}]}"#))
+        try play.codexServer(turn: Playground.codexAnswer(#"{"answers":[{"id":1,"take":"branch","lines":[]},{"id":2,"take":"branch","lines":[]}]}"#))
         let conflicts = [Conflict(id: 1, path: "src/a.swift", line: 1, trunk: ["old"], branch: ["new"]), Conflict(id: 2, path: "config/prod.json", line: 1, trunk: ["made up"], branch: ["also made up"])]
         func resolve(_ conflicts: [Conflict]) async throws -> [Int: [String]] { try await play.client.resolve(conflicts, branch: "b", trunk: "t", about: "", comesBack: false, secrets: ["config/*.json"], with: AIChoice(cli: .codex), in: play.folder) }
         #expect(try await resolve(conflicts) == [1: ["new"]])

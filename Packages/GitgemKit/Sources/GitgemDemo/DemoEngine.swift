@@ -12,6 +12,7 @@ final class DemoEngine: Engine {
     var pace = 1.0
     private var tasks: [JobID: Task<Void, Never>] = [:]
     private var plans: [CheckoutID: Task<Void, Never>] = [:]
+    private var solving: [BranchKey: Task<Void, Never>] = [:]
 
     init(_ model: AppModel) {
         self.model = model
@@ -37,9 +38,9 @@ final class DemoEngine: Engine {
         model.sessions = sessions()
         let day = Calendar.current.startOfDay(for: .now)
         model.settings.seen = model.sessions.dropFirst(3).first?.end.addingTimeInterval(60) ?? day
-        let claude = ["low", "medium", "high", "xhigh", "max"], codex = claude + ["ultra"]
-        model.clis = [CLI(kind: .claude, version: "2.1.346", state: .ready, models: [AIModel(id: "default", name: "Default", detail: "Opus 5.5 · For complex work and everyday tasks", efforts: claude, isDefault: true), AIModel(id: "opus", name: "Opus", detail: "Opus 5.5 · For complex work and everyday tasks", efforts: claude), AIModel(id: "fable", name: "Fable", detail: "Fable 5.2 · For your toughest challenges", efforts: claude), AIModel(id: "sonnet", name: "Sonnet", detail: "Sonnet 5.5 · Most efficient for simpler tasks", efforts: claude), AIModel(id: "haiku", name: "Haiku", detail: "Haiku 5.5 · Fastest for quick answers", efforts: claude)]),
-                      CLI(kind: .codex, version: "0.180.0", state: .ready, models: ["GPT-6.3-Astra", "GPT-6.2-Astra", "GPT-6.2-Sol", "GPT-6-Luna"].enumerated().map { AIModel(id: $1.lowercased(), name: $1, efforts: codex, defaultEffort: "medium", isDefault: $0 == 0) }),
+        let efforts = ["low", "medium", "high"]
+        model.clis = [CLI(kind: .claude, version: "2.1.346", state: .ready, models: [AIModel(id: "default", name: "Default", detail: "Opus 5.5 · For complex work and everyday tasks", efforts: efforts, isDefault: true), AIModel(id: "opus", name: "Opus", detail: "Opus 5.5 · For complex work and everyday tasks", efforts: efforts), AIModel(id: "fable", name: "Fable", detail: "Fable 5.2 · For your toughest challenges", efforts: efforts), AIModel(id: "sonnet", name: "Sonnet", detail: "Sonnet 5.5 · Most efficient for simpler tasks", efforts: efforts), AIModel(id: "haiku", name: "Haiku", detail: "Haiku 5.5 · Fastest for quick answers", efforts: efforts)]),
+                      CLI(kind: .codex, version: "0.180.0", state: .ready, models: ["GPT-6.3-Astra", "GPT-6.2-Astra", "GPT-6.2-Sol", "GPT-6-Luna"].enumerated().map { AIModel(id: $1.lowercased(), name: $1, efforts: efforts, defaultEffort: "medium", isDefault: $0 == 0) }),
                       CLI(kind: .cursor, version: "2026.02.27", state: .signedOut),
                       CLI(kind: .opencode, version: "2.4.4", state: .ready, models: ["opencode/big-pickle", "openrouter/~anthropic/claude-opus-latest", "openrouter/~google/gemini-pro-latest"].map { AIModel(id: $0, name: $0) })]
         model.settings.choices = [.claude: AIChoice(cli: .claude, model: "opus", effort: "high")]
@@ -274,6 +275,9 @@ final class DemoEngine: Engine {
         case .rollBack(let repo, let stage, let commit, _): move(stage, in: repo, from: nil, to: commit)
         case .mergeBack(let repo, let stage, _), .dropExtra(let repo, let stage):
             guard let index = model.repos[repo]?.stages.firstIndex(where: { $0.name == stage }) else { return }
+            let key = BranchKey(repo, stage)
+            if case .mergeBack(_, _, false) = action { model.mergeRuns[key]?.outcome = .merged(.now, commit: result(action)) } else { model.mergeRuns[key] = nil }
+            model.resolutions[key] = nil
             model.repos[repo]!.stages[index].extra = 0
             model.repos[repo]!.stages[index].isBehindOnly = true
             model.repos[repo]!.revision += 1
@@ -330,6 +334,7 @@ final class DemoEngine: Engine {
         DemoData.Card(name: "src/config.ts", line: 8, trunk: ["export const api = \"https://api.parables.app\"", "export const timeout = 20_000"], branch: ["export const api = \"https://dev-api.parables.app\"", "export const timeout = 10_000"],
                       answer: ["export const api = \"https://api.parables.app\"", "export const timeout = 20_000"]),
     ]]
+    static func answer(to path: String, of key: BranchKey) -> [String]? { stageCards.first { key.repo.path.hasSuffix("/" + $0.key.dropLast(key.branch.count + 1)) }?.value.first { $0.name == path }?.answer }
     private func cards(_ key: BranchKey) -> [DemoData.Card] { info(key.repo).flatMap { Self.stageCards[$0.path + " " + key.branch] } ?? info(key.repo)?.branches?.first { $0.name == key.branch }?.cards ?? [] }
     func loadConflicts(of key: BranchKey) {
         guard model.resolutions[key] == nil, !cards(key).isEmpty else { return }
@@ -341,19 +346,83 @@ final class DemoEngine: Engine {
     }
     func resolve(_ key: BranchKey, with choice: AIChoice) {
         loadConflicts(of: key)
+        guard let repo = model.repos[key.repo], let conflicts = model.resolutions[key]?.conflicts else { return }
+        let paths = conflicts.reduce(into: [String]()) { if !$0.contains($1.path) { $0.append($1.path) } }
+        let run = MergeRun(key, trunk: repo.trunk, start: .now, found: .now, counts: model.resolutions[key]?.counts ?? [:], talks: paths.enumerated().map { Talk(id: $0, paths: [$1]) })
+        model.mergeRuns[key] = run
+        solve(run, run.talks.map(\.id), with: choice)
+    }
+
+    /// A few files at once, like the real one.
+    private func solve(_ run: MergeRun, _ talks: [Talk.ID], with choice: AIChoice) {
+        let key = run.branch
+        run.outcome = nil
         model.resolutions[key]?.phase = .resolving
         model.resolutions[key]?.by = choice.cli.agent
-        Task {
-            for (index, card) in cards(key).enumerated() {
-                try? await Task.sleep(for: .seconds(0.5 * pace))
-                guard model.resolutions[key]?.phase == .resolving else { return }
-                model.resolutions[key]?.conflicts[index].answer = card.answer
-                model.resolutions[key]?.conflicts[index].pick = .answer
-            }
+        solving[key] = Task {
+            await withTaskGroup(of: Void.self) { group in for id in talks { group.addTask { await self.answer(run, id, choice) } } }
+            guard !Task.isCancelled else { return }
+            run.outcome = .ended
             model.resolutions[key]?.phase = .open
         }
     }
-    func stopResolving(_ key: BranchKey) { model.resolutions[key]?.phase = .open }
+
+    private func answer(_ run: MergeRun, _ id: Talk.ID, _ choice: AIChoice) async {
+        let key = run.branch, path = run.talks[id].paths[0], name = (path as NSString).lastPathComponent, mine = (model.resolutions[key]?.conflicts ?? []).filter { $0.path == path }
+        guard let first = mine.first else { return }
+        run.talks[id].state = .working
+        run.talks[id].voices.append(Voice(choice, start: .now, asked: Set(mine.map(\.id))))
+        let voice = run.talks[id].voices.count - 1, isAgain = !run.talks[id].notes.isEmpty
+        if let note = run.talks[id].notes.last { run.talks[id].voices[voice].hear(TalkItem(note.id.uuidString, .asked, note.text)) }
+        let file = (first.trunk.map { "  " + $0.trimmingCharacters(in: .whitespaces) } + ["}", ""] + (1...42).map { "// \($0)" }).joined(separator: "\n")
+        let items = isAgain ? [TalkItem("a", .says, "I change \(name) the way you want it.")] : [
+            TalkItem("a", .says, "I check what \(name) looks like on \(key.branch) and who else uses it."),
+            TalkItem("b", .runs, "sed -n '1,\(first.line + 40)p' \(path)", output: file, brief: "reading \(name)"),
+            TalkItem("c", .runs, "rg -n \"\(first.branch[0].split(separator: " ").dropFirst(2).first ?? "session")\" src", output: "\(path):\(first.line):\(first.branch[0])\nsrc/routes/index.ts:12:import { checkout } from \"../lib/checkout\"", brief: "running rg"),
+            TalkItem("d", .says, "Both changes are needed, so I put them together."),
+        ]
+        for item in items {
+            var begun = item
+            (begun.isDone, begun.output) = (false, "")
+            run.talks[id].voices[voice].hear(begun)
+            try? await Task.sleep(for: .seconds(1.1 * pace))
+            guard !Task.isCancelled else { return }
+            run.talks[id].voices[voice].hear(item)
+            run.talks[id].unread = []
+        }
+        var lines: [String] = []
+        for index in model.resolutions[key]?.conflicts.indices ?? 0..<0 where model.resolutions[key]?.conflicts[index].path == path {
+            let card = cards(key)[index]
+            model.resolutions[key]!.conflicts[index].answer = card.answer
+            model.resolutions[key]!.conflicts[index].pick = .answer
+            model.resolutions[key]!.conflicts[index].remark = Conflict.Remark(by: choice.cli.agent, trunkDid: "Passes more on", branchDid: "Checks what comes back", contradicts: card.answer == card.trunk, isSettled: isAgain)
+            let conflict = model.resolutions[key]!.conflicts[index]
+            lines.append("\(name):\(conflict.line) " + (conflict.verdict(trunk: run.trunk, branch: key.branch) ?? "") + (conflict.isDoubtful ? ", to check" : ""))
+        }
+        run.talks[id].voices[voice].hear(TalkItem("answers", .answers, lines.joined(separator: "\n")))
+        run.talks[id].voices[voice].solved = Set(mine.map(\.id))
+        run.talks[id].voices[voice].end = .now
+        run.talks[id].state = .done
+    }
+
+    func tell(_ text: String, about path: String?, of key: BranchKey) {
+        guard let run = model.mergeRuns[key] else { return }
+        let note = TalkNote(text, about: path), talks = path.map { path in run.talks.filter { $0.paths.contains(path) } } ?? run.talks
+        for talk in talks {
+            run.talks[talk.id].notes.append(note)
+            run.talks[talk.id].unread.insert(note.id)
+            if talk.state == .working { run.talks[talk.id].voices[talk.voices.count - 1].hear(TalkItem(note.id.uuidString, .asked, text)) }
+        }
+        if run.outcome != nil { solve(run, talks.map(\.id), with: talks.first?.voices.last?.choice ?? model.choice) }
+    }
+    func stopResolving(_ key: BranchKey) {
+        guard let run = model.mergeRuns[key], run.outcome == nil else { return }
+        solving[key]?.cancel()
+        run.talks = run.talks.map(\.ended)
+        run.outcome = .stopped
+        model.resolutions[key]?.phase = .open
+    }
+    func forgetRun(of key: BranchKey) { if model.mergeRuns[key]?.outcome != nil { model.mergeRuns[key] = nil } }
 
     // MARK: Other apps
     func open(_ path: String?, line: Int?, in checkout: CheckoutID, with app: InstalledApp?) {}

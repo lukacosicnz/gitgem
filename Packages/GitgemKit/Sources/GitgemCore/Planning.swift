@@ -75,7 +75,10 @@ extension LiveEngine {
     }
 
     /// nil: that tool doesn't work. One that doesn't have the model takes its own.
-    private func usable(_ choice: AIChoice) -> AIChoice? { !model.cli(choice.cli).works ? nil : goneModels.contains(choice) ? AIChoice(cli: choice.cli) : choice }
+    private func usable(_ choice: AIChoice) -> AIChoice? {
+        let cli = model.cli(choice.cli), choice = cli.settled(choice)
+        return !cli.works ? nil : goneModels.contains(choice) ? cli.settled(AIChoice(cli: choice.cli)) : choice
+    }
 
     /// Whatever a tool was asked, its answer tells whether it's worth asking again. When it isn't, the user gets to see why.
     private func heard(from choice: AIChoice, _ error: (any Error)?) {
@@ -86,7 +89,7 @@ extension LiveEngine {
         }
         guard !(error is CancellationError) else { return }
         let trouble = Self.trouble(error)
-        if trouble == .model, choice.model != nil {
+        if trouble == .model, choice.model != nil, choice != model.cli(kind).settled(AIChoice(cli: kind)) {
             goneModels.insert(choice)
             return
         }
@@ -134,7 +137,7 @@ extension LiveEngine {
             await each(isReadOnly ? [] : resting, atOnce: resting.count) { kind in
                 // It has gone wrong before, so once more is enough.
                 self.failures[kind] = max(1, self.failures[kind] ?? 0)
-                let choice = AIChoice.quick(self.model.cli(kind))
+                let cli = self.model.cli(kind), choice = cli.settled(AIChoice.quick(cli))
                 do {
                     _ = try await self.agents.message(for: "M hello.txt\n-Hello\n+Hello!", recent: [], with: choice, in: NSTemporaryDirectory())
                     self.heard(from: choice, nil)

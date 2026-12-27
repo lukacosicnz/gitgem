@@ -74,52 +74,79 @@ public struct AgentClient: AgentService {
     }
 
     /// Files that are secret or aren't text have no answer. Neither has a conflict that the tool left out twice, or that was in a question that failed while others worked.
-    public func resolve(_ conflicts: [Conflict], branch: String, trunk: String, about: String, comesBack: Bool, secrets: [String], with choice: AIChoice, in folder: String) async throws -> [Int: [String]] {
+    public func resolve(_ conflicts: [Conflict], branch: String, trunk: String, about: String, comesBack: Bool, secrets: [String], with choice: AIChoice, in folder: String, over wire: Wire) async throws -> [Int: Solution] {
         let secrets = Secrets(patterns: secrets), asked = conflicts.filter { $0.kind != .binary && !secrets.contains($0.path) }
         guard !asked.isEmpty else { return [:] }
         return try await ask(choice.cli) { tool in
-            var question = ConflictQuestion(branch: branch, trunk: trunk, about: about, comesBack: comesBack, folder: folder, secrets: secrets), answers: [Int: [String]] = [:], problem: (any Error)?
-            // Once more for what is missing or doubtful.
-            for _ in 0..<2 where problem == nil {
-                let open = asked.filter { answers[$0.id] == nil || question.doubts[$0.id] != nil }
-                if open.isEmpty { break }
-                let again = Set(open.map(\.id))
-                question.settled = asked.reduce(into: [:]) { if !again.contains($1.id), let lines = answers[$1.id], !lines.isEmpty { $0[$1.path, default: []] += lines } }
-                let more = await resolve(ConflictQuestion.batches(of: open), question, with: choice, by: tool)
-                answers.merge(more.answers) { $1 }
-                question.doubts = more.doubts
-                problem = more.problem
+            var question = ConflictQuestion(branch: branch, trunk: trunk, about: about, comesBack: comesBack, folder: folder, secrets: secrets), all = Answers(), round = 0, again: Set<Int> = []
+            while all.problem == nil {
+                // Once more for what is missing or doubtful, and as often as the user has something to say that wasn't considered.
+                let count = wire.count, open = asked.filter { conflict in
+                    round < 2 && (all.answers[conflict.id] == nil || all.doubts[conflict.id] != nil) || all.considered[conflict.id].map { $0 < count } == true || question.isUnheard && again.contains(conflict.id)
+                }
+                guard !open.isEmpty else { if wire.close(after: count) { break } else { continue } }
+                again = Set(open.map(\.id))
+                let before = open.map { all.answers[$0.id]?.lines ?? $0.answer }
+                question.settled = asked.reduce(into: [:]) { if !again.contains($1.id), let lines = all.answers[$1.id]?.lines, !lines.isEmpty { $0[$1.path, default: []] += lines } }
+                question.doubts = all.doubts
+                let more = await resolve(ConflictQuestion.batches(of: open.map { conflict in
+                    var conflict = conflict
+                    conflict.answer = all.answers[conflict.id]?.lines ?? conflict.answer
+                    return conflict
+                }), question, with: choice, by: tool, over: wire)
+                all.add(more)
+                all.doubts = more.doubts
+                // Whoever says something about a file wants something in it to change. Small models miss that now and then, so they get another chance.
+                question.isUnheard = !question.isUnheard && wire.last?.path != nil && zip(open, before).allSatisfy { conflict, lines in lines != nil && lines == more.answers[conflict.id]?.lines }
+                round += 1
             }
             try Task.checkCancellation()
-            guard !answers.isEmpty else { throw problem ?? AgentError.unusable(choice.cli) }
-            return answers
+            // Answers from before the user said something more would look as if it had listened.
+            let isIgnored = all.considered.values.contains { $0 < wire.count }
+            guard !all.answers.isEmpty, all.problem == nil || !isIgnored else { throw all.problem ?? AgentError.unusable(choice.cli) }
+            // What is missing shows by itself, but not why.
+            if let problem = all.problem { wire.say(TalkItem(UUID().uuidString, .fails, AgentError(choice.cli, problem).errorDescription ?? "")) }
+            return all.answers
         }
     }
 
     private struct Answers {
-        var answers: [Int: [String]] = [:]
+        var answers: [Int: Solution] = [:]
         var doubts: [Int: ConflictQuestion.Doubt] = [:]
+        /// How many of the user's notes were known when they were answered.
+        var considered: [Int: Int] = [:]
         var problem: (any Error)?
+
+        mutating func add(_ more: Answers) {
+            answers.merge(more.answers) { $1 }
+            doubts.merge(more.doubts) { $1 }
+            considered.merge(more.considered) { $1 }
+            problem = problem ?? more.problem
+        }
     }
 
     /// Three questions at a time. When one fails, the answers to the others are still good.
-    private func resolve(_ batches: [[Conflict]], _ question: ConflictQuestion, with choice: AIChoice, by tool: any AgentTool) async -> Answers {
+    private func resolve(_ batches: [[Conflict]], _ question: ConflictQuestion, with choice: AIChoice, by tool: any AgentTool, over wire: Wire) async -> Answers {
         await withTaskGroup(of: Answers.self) { group in
             var waiting = batches[...], all = Answers()
             func next() {
                 guard all.problem == nil, let batch = waiting.popFirst() else { return }
                 group.addTask {
+                    let line = wire.line()
+                    defer { line.end() }
+                    var question = question
+                    question.notes = line.known.map(\.told)
                     do {
-                        let answer = try await tool.ask(question.question(batch), for: ConflictQuestion.Answer.self, with: choice, in: question.folder)
-                        return Answers(answers: answer.lines(for: batch, in: question.folder), doubts: answer.doubts(about: batch, in: question.folder))
+                        let answer = try await tool.ask(question.question(batch), for: ConflictQuestion.Answer.self, with: choice, in: question.folder, over: line), considered = line.considered
+                        // What somebody wanted may well look as if something was lost.
+                        return Answers(answers: answer.solutions(for: batch, in: question.folder), doubts: considered > 0 ? [:] : answer.doubts(about: batch, in: question.folder),
+                                       considered: Dictionary(uniqueKeysWithValues: batch.map { ($0.id, considered) }))
                     } catch { return Answers(problem: error) }
                 }
             }
             for _ in 0..<3 { next() }
             while let more = await group.next() {
-                all.answers.merge(more.answers) { $1 }
-                all.doubts.merge(more.doubts) { $1 }
-                all.problem = all.problem ?? more.problem
+                all.add(more)
                 next()
             }
             return all

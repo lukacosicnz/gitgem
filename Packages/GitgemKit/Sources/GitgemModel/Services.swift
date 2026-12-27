@@ -170,9 +170,9 @@ public protocol AgentService: Sendable {
     /// One line that says what changed, in the style of `recent` titles.
     func message(for digest: String, recent: [String], with choice: AIChoice, in folder: String) async throws -> String
     func plan(for prompt: String, situation: String, secrets: [String], with choice: AIChoice, in folder: String) async throws -> Plan
-    /// The lines that should replace each conflict, by its id. `folder` has the branch's files to look at. Conflicts in secret files have no answer.
+    /// What should replace each conflict, by its id. `folder` has the branch's files to look at. Conflicts in secret files have no answer.
     /// `comesBack`: the branch is a stage, and what was committed right there returns to the trunk.
-    func resolve(_ conflicts: [Conflict], branch: String, trunk: String, about: String, comesBack: Bool, secrets: [String], with choice: AIChoice, in folder: String) async throws -> [Int: [String]]
+    func resolve(_ conflicts: [Conflict], branch: String, trunk: String, about: String, comesBack: Bool, secrets: [String], with choice: AIChoice, in folder: String, over wire: Wire) async throws -> [Int: Solution]
     /// What the tools' own logs say about sessions in these folders. Only reads what it needs, never sends it anywhere.
     func sessions(since: Date, below folders: [String]) async -> [SessionLog]
 }
@@ -247,11 +247,14 @@ public struct Cache: Codable, Sendable {
     public var repos: [Repo]
     public var clis: [CLI]
     public var sessions: [AgentSession]
-    public init(workspaces: [Workspace], repos: [Repo], clis: [CLI], sessions: [AgentSession]) {
+    /// Older versions had none.
+    public var runs: [SavedRun]?
+    public init(workspaces: [Workspace], repos: [Repo], clis: [CLI], sessions: [AgentSession], runs: [SavedRun]? = nil) {
         self.workspaces = workspaces
         self.repos = repos
         self.clis = clis
         self.sessions = sessions
+        self.runs = runs
     }
 }
 

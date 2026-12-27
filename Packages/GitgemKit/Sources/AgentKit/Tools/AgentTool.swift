@@ -15,6 +15,8 @@ protocol AgentTool: Sendable {
     func models() async throws -> [AIModel]
     /// What it says to a question, and nothing else that it writes. However it is asked, it must not be able to change anything.
     func answer(to question: Question, with choice: AIChoice, in folder: String) async throws -> String
+    /// The same, for somebody who listens and may have something to add. What it hasn't read when it's done has to be asked again.
+    func answer(to question: Question, with choice: AIChoice, in folder: String, over line: Wire.Line) async throws -> String
     /// What its logs say about sessions that did something since then. Blocks.
     func logs(since: Date, reader: LogReader) -> [SessionRecord]
 }
@@ -31,15 +33,22 @@ struct Question: Sendable {
     /// Those it must not look at then.
     var secrets = Secrets()
     var timeout: Duration
+    /// What it has to know about everything that is said to it while it's at it.
+    var onNotes: String?
 
     /// Everything in one text, for tools that take no instructions.
     var whole: String { role + "\n\n" + text }
     /// For tools that can't be held to a schema.
     var withSchema: String { schema.map { text + "\n\nAnswer with one JSON object that fits this JSON Schema, and with nothing before or after it:\n" + $0 } ?? text }
+    /// Something that was said to it, as it gets it.
+    func passing(_ note: TalkNote) -> String { [note.told, onNotes].compactMap(\.self).joined(separator: "\n\n") }
 }
 
 extension AgentTool {
     var environment: [String: String] { [:] }
+
+    /// Many can only be asked, and say nothing before they are done.
+    func answer(to question: Question, with choice: AIChoice, in folder: String, over line: Wire.Line) async throws -> String { try await answer(to: question, with: choice, in: folder) }
 
     /// `folder` nil: somewhere without anything to find. A tool that looks around in the home folder makes macOS ask the user for permission.
     func command(_ arguments: [String], in folder: String? = nil, environment more: [String: String] = [:], input: String? = nil, timeout: Duration) throws -> Command {
@@ -53,8 +62,9 @@ extension AgentTool {
         return text.firstMatch(of: /\d+(\.\d+)+/).map { String($0.output.0) } ?? text
     }
 
-    func ask<Answer: Decodable>(_ question: Question, for type: Answer.Type, with choice: AIChoice, in folder: String) async throws -> Answer {
-        guard let answer = JSON.answer(type, in: try await answer(to: question, with: choice, in: folder)) else { throw AgentError.unusable(kind) }
+    func ask<Answer: Decodable>(_ question: Question, for type: Answer.Type, with choice: AIChoice, in folder: String, over line: Wire.Line? = nil) async throws -> Answer {
+        let text = if let line { try await answer(to: question, with: choice, in: folder, over: line) } else { try await answer(to: question, with: choice, in: folder) }
+        guard let answer = JSON.answer(type, in: text) else { throw AgentError.unusable(kind) }
         return answer
     }
 }

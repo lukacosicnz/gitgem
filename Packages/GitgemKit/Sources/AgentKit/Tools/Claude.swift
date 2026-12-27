@@ -67,25 +67,44 @@ struct Claude: AgentTool {
 
     // MARK: Asking
     func answer(to question: Question, with choice: AIChoice, in folder: String) async throws -> String {
-        var arguments = Self.plain + ["--output-format", "json", "--system-prompt", question.role, "--tools", question.readsFiles ? "Read,Grep,Glob" : "", "--permission-mode", "dontAsk"]
+        let (result, line) = try await command(arguments(for: question, with: choice) + ["--output-format", "json"], in: folder, environment: Self.environment(for: question), input: question.text, timeout: question.timeout).first { line in
+            JSON.decode(Result.self, line).flatMap { $0.type == "result" ? ($0, line) : nil }
+        }
+        return try Self.answer(result, line, to: question)
+    }
+
+    /// It takes more to read while it works, and gets to that after the next file it has looked at.
+    func answer(to question: Question, with choice: AIChoice, in folder: String, over line: Wire.Line) async throws -> String {
+        let said = Said(self, to: question), inlet = Inlet(), talk = ClaudeTalk(question, in: folder, said: said, line: line, inlet: inlet)
+        let arguments = arguments(for: question, with: choice) + ["--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--replay-user-messages"]
+        talk.begin()
+        let listening = Task { for await note in line.news { talk.tell(note) } }
+        defer { listening.cancel() }
+        return try await said.explaining { try await command(arguments, in: folder, environment: Self.environment(for: question), timeout: question.timeout).first(inlet: inlet, talk.hear) }
+    }
+
+    private func arguments(for question: Question, with choice: AIChoice) -> [String] {
+        var arguments = Self.plain + ["--system-prompt", question.role, "--tools", question.readsFiles ? "Read,Grep,Glob" : "", "--permission-mode", "dontAsk"]
         // What is secret stays here. This holds for searching as well.
         let secrets = question.readsFiles ? question.secrets.globs : []
         if !secrets.isEmpty { arguments += ["--disallowedTools"] + secrets.map { "Read(**/\($0))" } }
         if let schema = question.schema { arguments += ["--json-schema", schema] }
         if let model = choice.model { arguments += ["--model", model] }
         if let effort = choice.effort { arguments += ["--effort", effort] }
-        // By itself it tries ten times, which takes minutes when there's no connection.
-        let environment = ["CLAUDE_CODE_MAX_RETRIES": question.readsFiles ? "5" : "3"]
-        let (result, line) = try await command(arguments, in: folder, environment: environment, input: question.text, timeout: question.timeout).first { line in
-            JSON.decode(Result.self, line).flatMap { $0.type == "result" ? ($0, line) : nil }
-        }
-        if result.subtype == "error_max_structured_output_retries" { throw AgentError.unusable(kind) }
+        return arguments
+    }
+    /// By itself it tries ten times, which takes minutes when there's no connection.
+    private static func environment(for question: Question) -> [String: String] { ["CLAUDE_CODE_MAX_RETRIES": question.readsFiles ? "5" : "3"] }
+
+    /// `line`: where the result was in.
+    static func answer(_ result: Result, _ line: String, to question: Question) throws -> String {
+        if result.subtype == "error_max_structured_output_retries" { throw AgentError.unusable(.claude) }
         // What fits the schema has a place of its own. The other may have words around it.
         if result.is_error != true, let text = question.schema.flatMap({ _ in JSON.value("structured_output", of: line) }) ?? result.result { return text }
-        throw AgentError(kind, said: result.result ?? JSON.value("errors", of: line).flatMap { JSON.decode([String].self, $0)?.first } ?? "")
+        throw AgentError(.claude, said: result.result ?? JSON.value("errors", of: line).flatMap { JSON.decode([String].self, $0)?.first } ?? "")
     }
 
-    private struct Result: Decodable, Sendable {
+    struct Result: Decodable, Sendable {
         var type: String
         var subtype: String?
         var is_error: Bool?

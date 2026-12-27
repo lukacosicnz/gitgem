@@ -243,6 +243,13 @@ final class FakeAgents: AgentService, @unchecked Sendable {
     private var refusals: [CLIKind: AgentError] = [:]
     private var gone: [AIChoice: AgentError] = [:]
     private var choices: [AIChoice] = []
+    private var wires: [Wire] = []
+    private var unanswered: Set<Int> = []
+
+    /// What the last ones who were asked about conflicts can say something over.
+    var talking: [Wire] { lock.withLock { wires } }
+    /// Conflicts that it has nothing to say about.
+    func leaveOut(_ ids: Set<Int>) { lock.withLock { unanswered = ids } }
 
     /// What one tool, or only one of its models, says to everything. nil: it answers again.
     func refuse(_ kind: CLIKind, _ error: AgentError?) { lock.withLock { refusals[kind] = error } }
@@ -288,16 +295,25 @@ final class FakeAgents: AgentService, @unchecked Sendable {
         try await script.call("plan", prompt + ", " + situation)
         return lock.withLock { plans }
     }
-    func resolve(_ conflicts: [Conflict], branch: String, trunk: String, about: String, comesBack: Bool, secrets: [String], with choice: AIChoice, in folder: String) async throws -> [Int: [String]] {
+    func resolve(_ conflicts: [Conflict], branch: String, trunk: String, about: String, comesBack: Bool, secrets: [String], with choice: AIChoice, in folder: String, over wire: Wire) async throws -> [Int: Solution] {
         lock.withLock {
+            wires.append(wire)
             returning.append(comesBack)
             questions.append((conflicts.map(\.id), about, folder))
             hidden.append(secrets)
             choices.append(choice)
         }
         try say(choice)
-        try await script.call("resolve", conflicts.map { "\($0.id)" }.joined(separator: ","))
-        return Dictionary(uniqueKeysWithValues: conflicts.map { ($0.id, ["answer \($0.id)"]) })
+        let line = wire.line()
+        defer { line.end() }
+        while true {
+            // Like the real ones: whatever comes while it's at it counts as well.
+            let count = wire.count, told = line.known.isEmpty && count == 0 ? "" : ", told \(count)"
+            try await script.call("resolve", conflicts.map { "\($0.id)" }.joined(separator: ","))
+            guard wire.close(after: count) else { continue }
+            let left = lock.withLock { unanswered }
+            return Dictionary(uniqueKeysWithValues: conflicts.filter { !left.contains($0.id) }.map { ($0.id, Solution(["answer \($0.id)" + told], trunkDid: "kept it", branchDid: "changed it", contradicts: $0.id % 5 == 0)) })
+        }
     }
     func sessions(since: Date, below folders: [String]) async -> [SessionLog] {
         try? await script.call("sessions", folders.joined(separator: ","))
