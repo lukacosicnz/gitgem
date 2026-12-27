@@ -46,7 +46,7 @@ struct ConflictText: Sendable {
 
     /// The character a marker is made of. nil for any other line.
     static func marker(_ line: Data, size: Int) -> UInt8? {
-        guard let first = line.first, "<|=>".utf8.contains(first), line.prefix(size).count(where: { $0 == first }) == size else { return nil }
+        guard size > 0, let first = line.first, "<|=>".utf8.contains(first), line.prefix(size).count(where: { $0 == first }) == size else { return nil }
         let rest = line.dropFirst(size)
         if rest.isEmpty || rest.elementsEqual("\n".utf8) || rest.elementsEqual("\r\n".utf8) { return first }
         // All but the one in the middle are followed by a name.

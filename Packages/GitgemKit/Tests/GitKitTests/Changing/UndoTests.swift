@@ -364,4 +364,20 @@ struct UndoTests {
         try await lab.fails("Repo is incomplete") { try await lab.git.restore(point) }
         try await lab.fails("Repo is incomplete") { _ = try await lab.git.remember(repo, checkout) }
     }
+
+    @Test func undoingTagPushWhenConnectionBreaksDoesNotCorruptRemoteBranch() async throws {
+        let lab = try await ChangingLab()
+        let one = try await lab.commit("Branch 1", ["one.txt": "1\n"])
+        try await lab.run("push", "-q", "origin", "HEAD:refs/heads/1")
+        try await lab.run("fetch", "-q")
+        let before = try await everything(in: lab)
+        let point = try await run(["git tag -a -m 'Release 1' v1", "git push origin v1"], in: lab)
+        #expect(try await lab.find("refs/tags/v1", in: lab.server) != nil)
+        try lab.breakConnection()
+        try await lab.git.restore(point)
+        #expect(try await lab.find("refs/tags/v1", in: lab.server) == nil)
+        // Undoing refs/tags/v1 must not touch refs/remotes/origin/1.
+        #expect(try await lab.find("refs/remotes/origin/1") == one)
+        #expect(try await everything(in: lab) == before)
+    }
 }

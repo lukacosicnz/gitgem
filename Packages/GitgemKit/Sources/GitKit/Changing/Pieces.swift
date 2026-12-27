@@ -20,8 +20,11 @@ struct Piece: Sendable {
         func range(_ start: Int, _ count: Int) -> Range<Int> { (count == 0 ? start : start - 1)..<(count == 0 ? start : start - 1) + count }
         guard hunk.oldStart >= 0, hunk.newStart >= 0, hunk.oldCount >= 0, hunk.newCount >= 0 else { return nil }
         (oldLines, newLines) = (range(hunk.oldStart, hunk.oldCount), range(hunk.newStart, hunk.newCount))
+        func matches(_ shown: [DiffLine], _ actual: ArraySlice<Data>) -> Bool {
+            shown.count == actual.count && zip(shown, actual).allSatisfy { $0.text == Self.text($1) && $0.endsWithoutNewline == ($1.last != 0x0A) }
+        }
         guard oldLines.lowerBound >= 0, newLines.lowerBound >= 0, oldLines.upperBound <= self.before.count, newLines.upperBound <= self.after.count,
-              hunk.lines.filter({ $0.kind != .added }).map(\.text) == self.before[oldLines].map(Self.text), hunk.lines.filter({ $0.kind != .removed }).map(\.text) == self.after[newLines].map(Self.text) else { return nil }
+              matches(hunk.lines.filter { $0.kind != .added }, self.before[oldLines]), matches(hunk.lines.filter { $0.kind != .removed }, self.after[newLines]) else { return nil }
     }
 
     private static func text(_ line: Data) -> String { (line.last == 0x0A ? line.dropLast() : line).withUnsafeBytes { DiffParser.text($0) } }
@@ -62,8 +65,8 @@ extension Workbench {
             return try await staged(index: index)[path]
         }
         func contents(_ entry: FileEntry?) async throws -> Data { if let entry, entry.mode != "160000" { try await self.contents(of: entry.object) } else { Data() } }
-        // A new file is shown as it is on disk.
-        let after = entry.isUntracked ? FileManager.default.contents(atPath: folder + "/" + path) ?? Data() : try await contents(new)
+        // A new file is shown as it is on disk, except symlinks whose destination is shown instead of the target file.
+        let after = entry.isUntracked && new?.mode != "120000" ? FileManager.default.contents(atPath: folder + "/" + path) ?? Data() : try await contents(new)
         guard let piece = Piece(hunk, entry, old: old, try await contents(old), new: new, after), piece.isWhole || (old?.isRegular == true && new?.isRegular == true) else { throw Failure("File has changed", detail: path) }
         return piece
     }

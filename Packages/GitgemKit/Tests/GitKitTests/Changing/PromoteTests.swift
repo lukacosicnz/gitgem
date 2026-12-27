@@ -512,6 +512,19 @@ struct PromoteTests {
         #expect(try await lab.find("refs/gitgem/dropped/staging") == fixed)
         #expect(try await lab.run("merge-base", back, fixed) == back)
     }
+
+    @Test func longTrunkNameErrorTitleDoesNotCrash() async throws {
+        let trunk = "release/2026-production-branch", lab = try await ChangingLab()
+        try await lab.run("branch", "-m", "main", trunk)
+        try await lab.run("push", "-q", "-u", "origin", trunk)
+        try await lab.run("push", "-q", "origin", "\(trunk):production")
+        try await lab.run("fetch", "-q")
+        try await lab.commit("Local only", ["x.txt": "x\n"])
+        let mine = try await lab.hash("HEAD"), repo = try await lab.read(stages: [trunk, "production"])
+        let failure = try await lab.fails { _ = try await lab.git.promote(Promotion(repo.id, from: trunk, to: "production", commit: mine), in: repo) }
+        #expect(failure.title.count <= 32)
+        #expect(failure.title.hasPrefix(String(mine.prefix(7))))
+    }
 }
 
 private extension ChangingLab {

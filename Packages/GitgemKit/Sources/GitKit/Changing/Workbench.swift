@@ -380,7 +380,8 @@ extension Workbench {
     }
     func put(_ staged: Staged) async throws {
         guard !staged.paths.isEmpty else { return }
-        let nothing = String(repeating: "0", count: staged.lines.first?.split(separator: " ").dropFirst().first?.count ?? 40)
+        let length = if let oid = staged.lines.first?.split(separator: " ").dropFirst().first { oid.count } else { try await emptyTree().count }
+        let nothing = String(repeating: "0", count: length)
         try await enter(staged.paths.map { "0 \(nothing)\t\($0)" } + staged.lines, marks: staged.marks, index: nil)
         // As a normal entry an announced file would be an empty one.
         guard !staged.announced.isEmpty else { return }
@@ -414,7 +415,8 @@ extension Workbench {
     /// Sets files in an index, or takes them out. nil: the real index.
     func set(_ files: [String: FileEntry?], index: String? = nil) async throws {
         guard !files.isEmpty else { return }
-        let nothing = String(repeating: "0", count: files.values.lazy.compactMap { $0?.object.count }.first ?? 40)
+        let length = if let oid = files.values.lazy.compactMap({ $0?.object }).first { oid.count } else { try await emptyTree().count }
+        let nothing = String(repeating: "0", count: length)
         // First out, then in, for the same reason.
         let lines = files.sorted { ($0.value == nil ? 0 : 1, $0.key) < ($1.value == nil ? 0 : 1, $1.key) }.map { path, entry in "\(entry?.mode ?? "0") \(entry?.object ?? nothing)\t\(path)" }
         try await enter(lines, index: index)

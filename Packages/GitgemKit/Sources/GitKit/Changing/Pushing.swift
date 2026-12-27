@@ -15,8 +15,14 @@ extension GitClient {
                 let lost = if let last { try await bench.count([commit + ".." + last]) } else { 0 }, seen = route.remote == repo.remote?.name ? repo.branch(branch)?.remoteTip : nil
                 guard lost == 0 || (seen == nil ? lost <= checkout.commitsBehind(place, in: repo) : last == seen) else { throw Failure.movedOn(place) }
                 // What was here before is in the branch's log. What somebody else has made isn't.
-                if lost > 0, let last, let folder = GitFolder(of: checkout.id.path), !Self.had(last, on: branch, in: folder) { try await bench.keep(last, as: "replaced/" + branch) }
-                guard try await bench.send([Shipment(branch, commit, lease: last ?? "")], to: route.remote) else { throw Failure.movedOn(place) }
+                var kept: String?
+                if lost > 0, let last, let folder = GitFolder(of: checkout.id.path), !Self.had(last, on: branch, in: folder) { kept = try await bench.keep(last, as: "replaced/" + branch) }
+                do {
+                    guard try await bench.send([Shipment(branch, commit, lease: last ?? "")], to: route.remote) else { throw Failure.movedOn(place) }
+                } catch {
+                    await Workbench.finishing { [kept] in await bench.forgetNeedless([kept], after: error) }
+                    throw error
+                }
                 return await bench.follow(route, from: branch)
             }
             try await bench.deliver(branch, at: commit, by: route, in: checkout.id, offering: .forcePush(checkout.id)) { new in
@@ -31,10 +37,17 @@ extension GitClient {
             try repo.checkWhole()
             let bench = Workbench(self, repo.id.path)
             guard let commit = await bench.local(branch) else { throw Failure(Failure.title(branch, " is gone")) }
+            if let use = try await bench.used()[branch] {
+                if use.operation == .rebase { throw Failure(Failure.title(branch, " is being rebased"), remedy: .abort(CheckoutID(use.folder))) }
+                if let operation = try Workbench(self, use.folder).operation()?.kind, operation != .bisect { throw Failure("\(operation.title) in progress", remedy: .abort(CheckoutID(use.folder))) }
+            }
             try await bench.deliver(branch, at: commit, by: try await bench.route(of: branch, in: repo), in: nil, offering: nil) { new in
                 // Somebody may have switched to it since the repo was read.
                 guard let use = try await bench.used()[branch] else { return { note in try await bench.update([.init("refs/heads/" + branch, from: commit, to: new)], note: note) } }
-                let place = Workbench(self, use.folder), way = try await place.way(from: commit, to: new, merging: true)
+                if use.operation == .rebase { throw Failure(Failure.title(branch, " is being rebased"), remedy: .abort(CheckoutID(use.folder))) }
+                let place = Workbench(self, use.folder)
+                if let operation = try place.operation()?.kind { throw Failure("\(operation.title) in progress", remedy: .abort(CheckoutID(use.folder))) }
+                let way = try await place.way(from: commit, to: new, merging: true)
                 return { note in try await place.go(way, on: branch, note: note) }
             }
         }
@@ -98,7 +111,7 @@ private extension Checkout {
     /// Commits that a branch on the server has and this one doesn't, as far as the user knows.
     func commitsBehind(_ place: String, in repo: Repo) -> Int {
         if let upstream, upstream.name == place { return upstream.behind }
-        if let name = head.branch, case .present(_, let behind) = repo.branch(name)?.remote { return behind }
+        if let name = head.branch, repo.remote.map({ "\($0.name)/\(name)" }) == place, case .present(_, let behind) = repo.branch(name)?.remote { return behind }
         return 0
     }
 }

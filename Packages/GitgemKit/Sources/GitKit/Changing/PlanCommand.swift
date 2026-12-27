@@ -15,7 +15,7 @@ struct PlanCommand: Sendable {
     /// "push", "stash pop", "pr create"
     let name: String
     /// It only shows something.
-    let isReading: Bool
+    private(set) var isReading: Bool
     /// The working tree below .git/gitgem that it's for. nil: the one it is run in.
     private(set) var place: String?
     /// What comes after the name, one by one.
@@ -68,7 +68,9 @@ struct PlanCommand: Sendable {
         }
         guard let (name, rule, isReading) = tool == "git" ? Self.git(&rest) : Self.hub(&rest) else { return nil }
         (self.name, self.isReading, kinds) = (name, isReading, Self.kinds(rule))
-        guard read(rest), isHarmless else { return nil }
+        guard read(rest) else { return nil }
+        if name == "config" { self.isReading = has("get", "get-all", "get-regexp", "list", "l") || (operands.count == 1 && !has("add", "replace-all", "unset", "unset-all")) }
+        guard isHarmless else { return nil }
     }
 
     // MARK: Words
@@ -281,7 +283,7 @@ struct PlanCommand: Sendable {
             // "edit", "rename-section" and whatever else there may be one day. A setting has a dot in its name.
             guard let key = words.first(where: { !$0.hasPrefix("-") }), key.contains(".") else { return nil }
             // Only a name: it wants to know the value.
-            return ("config", "local add replace-all unset unset-all", words.count { !$0.hasPrefix("-") } == 1 && !words.contains { $0.hasPrefix("--unset") })
+            return ("config", "local add replace-all unset unset-all", true)
         }
     }
 

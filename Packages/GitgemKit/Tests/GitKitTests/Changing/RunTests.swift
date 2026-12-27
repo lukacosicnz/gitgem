@@ -440,4 +440,66 @@ struct RunTests {
         #expect(try await lab.state() == before)
         #expect(try git(lab) == files)
     }
+
+    @Test func forcePushLeaseCannotBeBypassed() async throws {
+        let lab = try await fork()
+        let theirs = try await lab.pushFromElsewhere(["theirs.txt": "theirs\n"], to: "feat")
+        let dummy = String(repeating: "0", count: 40)
+        for command in [
+            "git push origin --delete feat --no-force-with-lease",
+            "git push origin :feat --no-force-with-lease",
+            "git push --force-with-lease=refs/heads/other:\(dummy) origin --delete feat",
+            "git push --force-with-lease=refs/heads/other:\(dummy) origin :feat",
+            "git push --force-with-lease=refs/heads/feat:\(theirs) origin main:feat",
+        ] {
+            try await fails(command, "Remote has moved on", in: lab)
+            #expect(try await lab.onServer("feat") == theirs, "\(command)")
+        }
+    }
+
+    @Test func stagedDeletedSecretsAndLargeFilesAreBlocked() async throws {
+        let lab = try await ChangingLab([".env": "OLD=1\n", "a.txt": "a\n"])
+        try await lab.moveToGitHub()
+        // Untracking a previously committed secret must be allowed.
+        try await lab.run("rm", "-q", "--cached", ".env")
+        try await run("git commit -m 'Untrack secret'", in: lab)
+        #expect(try await !lab.files(at: "HEAD").contains(".env"))
+        #expect(lab.text(".env") == "OLD=1\n")
+
+        // A newly staged secret deleted from disk (AD) must not sneak into git commit.
+        try await lab.run("add", ".env")
+        try lab.delete(".env")
+        try await fails("git commit -m 'Sneak secret'", "1 file may be secret", in: lab)
+        try await lab.run("reset", "-q", "--", ".env")
+
+        // A tracked secret modified unstaged must not block committing a different named file.
+        try lab.write("OLD=1\n", to: ".env")
+        try await lab.run("add", ".env")
+        try await lab.run("commit", "-qm", "Track secret")
+        try lab.write("CHANGED=2\n", to: ".env")
+        try lab.write("aa\n", to: "a.txt")
+        try await run("git commit -m 'Only a' a.txt", in: lab)
+        #expect(try await lab.changes() == ["M a.txt"])
+        #expect(try await lab.text(".env", at: "HEAD") == "OLD=1\n")
+
+        // A >100 MB file passed with ./ prefix to git add, or staged then shrunk/deleted on disk.
+        try lab.write(size: LargeFile.limit + 1, to: "bin/chrome")
+        try await fails("git add ./bin/chrome", "1 file is too large", in: lab)
+        try await lab.run("add", "bin/chrome")
+        try lab.write("tiny\n", to: "bin/chrome")
+        try await fails("git commit -m 'Shrunk on disk'", "1 file is too large", in: lab)
+        try lab.delete("bin/chrome")
+        try await fails("git commit -m 'Deleted on disk'", "1 file is too large", in: lab)
+    }
+
+    @Test func brokenSymlinkDoesNotDisableConcurrentEditProtection() async throws {
+        let lab = try await fork()
+        try FileManager.default.createSymbolicLink(atPath: lab.repo + "/broken", withDestinationPath: "missing-target")
+        try FileManager.default.createSymbolicLink(atPath: lab.repo + "/dirlink", withDestinationPath: ".git")
+        try lab.hook("pre-merge-commit", "echo agent > agent.txt; echo agent >> a.txt; exit 1")
+        await #expect(throws: Failure.self) { try await run("git merge --no-ff --no-edit feat~1", in: lab) }
+        #expect(lab.text("agent.txt") == "agent\n")
+        #expect(lab.text("a.txt") == "one\nours\nthree\nagent\n")
+        #expect(!lab.exists("new.txt"))
+    }
 }

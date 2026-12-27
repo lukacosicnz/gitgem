@@ -139,7 +139,7 @@ extension Workbench {
         for (thing, move) in traces.moves {
             guard case .ref(let ref) = thing, ref.hasPrefix("refs/remotes/") else { continue }
             let remote = remotes.first { ref.hasPrefix("refs/remotes/\($0)/") }
-            if let remote, now[ref] == nil, let old = move.old?.first, !traces.sent.contains(where: { "refs/remotes/\(remote)/" + $0.ref.dropFirst(11) == ref }) { try? await update([RefChange(ref, from: nil, to: old)], note: "undo") }
+            if let remote, now[ref] == nil, let old = move.old?.first, !traces.sent.contains(where: { $0.remote == remote && $0.ref.hasPrefix("refs/heads/") && "refs/remotes/\(remote)/" + $0.ref.dropFirst(11) == ref }) { try? await update([RefChange(ref, from: nil, to: old)], note: "undo") }
             if remote == nil, move.old == nil, let new = now[ref] { try? await update([RefChange(ref, from: new, to: nil)], note: "undo") }
         }
     }

@@ -571,4 +571,47 @@ struct PushTests {
         await lab.git.follow("feat2", in: repo)
         #expect(try await lab.find("refs/heads/feat2") == nil)
     }
+
+    @Test func failedForcePushDoesNotLeakReplacedRef() async throws {
+        let lab = try await ChangingLab()
+        try await lab.pushFromElsewhere(["theirs.txt": "theirs\n"])
+        try await lab.run("fetch", "-q")
+        try await lab.commit("Mine", ["b.txt": "b\n"])
+        try lab.protectServer()
+        try await lab.fails("Rejected by GitHub") { try await push(force: true, in: lab) }
+        #expect(try await lab.lines("for-each-ref", "refs/gitgem/replaced").isEmpty)
+    }
+
+    @Test func forcePushToSecondaryRemoteDoesNotUseOriginsBehindCount() async throws {
+        let lab = try await ChangingLab(), fork = lab.root + "/fork.git"
+        try await lab.run("init", "-q", "--bare", "-b", "main", fork, in: lab.root)
+        try await lab.run("remote", "add", "fork", fork)
+        try await lab.run("push", "-q", "fork", "main")
+        try await lab.run("config", "remote.pushDefault", "fork")
+        // Make origin/main 1 commit ahead so repo.branch("main") shows behind=1.
+        try await lab.pushFromElsewhere(["origin.txt": "o\n"])
+        try await lab.run("fetch", "-q", "origin")
+        let repo = try await lab.read(), checkout = try await lab.checkout()
+        // Meanwhile someone pushes an unseen commit to fork/main and it gets fetched.
+        let other = lab.root + "/other"
+        try await lab.run("remote", "add", "fork", fork, in: other)
+        try await lab.run("push", "-q", "fork", "main", in: other)
+        try await lab.run("fetch", "-q", "fork")
+        try await lab.fails("fork/main has moved on") { try await lab.git.push(checkout, in: repo, force: true) }
+    }
+
+    @Test func pushByNameRefusesBranchBeingRebasedOrMerging() async throws {
+        let lab = try await MergingTests.forked(isPushed: true)
+        try await lab.commit("Clash", ["a.txt": "one\ntwo\n3\n"])
+        try await lab.run("push", "-q")
+        try await lab.run("switch", "-q", "feat")
+        try await lab.run("rebase", "main", mayFail: true)
+        let repo = try await lab.read()
+        let rebaseFailure = try await lab.fails("feat is being rebased") { try await lab.git.push("feat", in: repo) }
+        #expect(rebaseFailure.remedy == .abort(CheckoutID(lab.repo)))
+        try await lab.run("rebase", "--abort")
+        try await lab.run("merge", "main", mayFail: true)
+        let mergeFailure = try await lab.fails("Merge in progress") { try await lab.git.push("feat", in: try await lab.read()) }
+        #expect(mergeFailure.remedy == .abort(CheckoutID(lab.repo)))
+    }
 }

@@ -134,7 +134,7 @@ extension OpenMerge.File {
     /// markers of this length.
     mutating func read(_ contents: [String: Data], _ attributes: [String: [String: String]]) -> Bool {
         func text(_ entry: FileEntry?) -> Data { entry.flatMap { $0.isRegular ? contents[$0.object] : nil } ?? Data() }
-        let base = text(clash.base), result = text(merged), own = attributes[names?.attributes ?? path] ?? [:], size = (own["conflict-marker-size"].flatMap { Int($0) } ?? 7) + (names?.extra ?? 0)
+        let base = text(clash.base), result = text(merged), own = attributes[names?.attributes ?? path] ?? [:], size = (own["conflict-marker-size"].flatMap(Int.init).flatMap { $0 > 0 ? $0 : nil } ?? 7) + (names?.extra ?? 0)
         (trunk, branch) = (text(clash.ours), text(clash.theirs))
         let isMade = [clash.ours, clash.theirs, merged].allSatisfy { $0?.isRegular == true }, isAmbiguous = isMade && [trunk, branch, base].contains { ConflictText.lines($0).contains { ConflictText.marker($0, size: size) != nil } }
         if isMade, !isAmbiguous, let text = ConflictText(result, markerSize: size), !text.open.isEmpty {

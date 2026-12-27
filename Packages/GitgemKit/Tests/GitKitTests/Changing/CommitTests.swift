@@ -802,4 +802,37 @@ struct CommitTests {
         _ = try await commit(in: lab)
         #expect(try await lab.changes() == ["D " + files[0]])
     }
+
+    @Test(arguments: ["-5", "0"]) func nonPositiveConflictMarkerSizeInStatusSettled(value: String) async throws {
+        let lab = try await ChangingLab(["a.txt": "a\n", ".gitattributes": "a.txt conflict-marker-size=\(value)\n"])
+        try await lab.run("switch", "-q", "-c", "feat")
+        try await lab.commit("Feat", ["a.txt": "feat\n"])
+        try await lab.run("switch", "-q", "main")
+        try await lab.commit("Main", ["a.txt": "main\n"])
+        try await lab.run("merge", "feat", mayFail: true)
+        let repo = try await lab.read()
+        let before = try await lab.git.changes(in: .working(repo.checkouts[0].id), of: repo, neverCommit: []).files
+        #expect(before.first { $0.path == "a.txt" }?.kind == .conflicted)
+        try lab.write("both\n", to: "a.txt")
+        let after = try await lab.git.changes(in: .working(repo.checkouts[0].id), of: repo, neverCommit: []).files
+        #expect(after.first { $0.path == "a.txt" }?.kind == .modified)
+    }
+
+    @Test func sha256RepositoryDeletionsAndDiscards() async throws {
+        let lab = try await ChangingLab(hasServer: false), sha256 = lab.root + "/sha256"
+        try FileManager.default.createDirectory(atPath: sha256, withIntermediateDirectories: true)
+        try await lab.run("init", "-q", "--object-format=sha256", "-b", "main", in: sha256)
+        try await lab.run("config", "user.name", "Tester", in: sha256)
+        try await lab.run("config", "user.email", "tester@example.com", in: sha256)
+        try await lab.commit("First", ["a.txt": "a\n", "b.txt": "b\n"], in: sha256)
+        // Deleting a file calls Workbench.set with a nil-only dictionary.
+        try lab.delete("a.txt", in: sha256)
+        _ = try await lab.git.commit(Commission(paths: ["a.txt"], pushes: false), message: "Delete a", in: try await lab.checkout(in: sha256), neverCommit: [])
+        #expect(try await lab.files(at: "HEAD", in: sha256) == ["b.txt"])
+        // Discarding a new untracked file calls Workbench.set with a nil-only dictionary too.
+        try lab.write("new\n", to: "new.txt", in: sha256)
+        try await lab.git.discard(["new.txt"], in: try await lab.checkout(in: sha256))
+        #expect(!lab.exists("new.txt", in: sha256))
+        #expect(try await lab.status(in: sha256).isEmpty)
+    }
 }

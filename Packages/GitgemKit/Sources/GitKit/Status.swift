@@ -126,7 +126,7 @@ extension GitClient {
             let path = answers[start], value = answers[start + 2]
             // Of such a file git only takes one side whole, or a tool of the user's own does with it what it likes. Nothing in it tells whether somebody has
             // looked at it.
-            if answers[start + 1] == "merge" { if !["unspecified", "set", "text"].contains(value) { sizes[path] = nil } } else if let size = Int(value), sizes[path] != nil { sizes[path] = size }
+            if answers[start + 1] == "merge" { if !["unspecified", "set", "text"].contains(value) { sizes[path] = nil } } else if let size = Int(value), size > 0, sizes[path] != nil { sizes[path] = size }
         }
         let settled = entries.filter { entry in
             guard let size = sizes[entry.path], let contents = FileManager.default.contents(atPath: folder + "/" + entry.path), contents.isText else { return false }

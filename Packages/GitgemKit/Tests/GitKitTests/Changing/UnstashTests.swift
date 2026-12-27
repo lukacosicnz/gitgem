@@ -245,4 +245,19 @@ struct UnstashTests {
         #expect(lab.text("a.txt") == "ONE\ntwo\nthree\n")
         #expect(GitFolder(of: lab.repo)?.branch == nil)
     }
+
+    @Test func secretSymlinkInTheWay() async throws {
+        let lab = try await ChangingLab(files)
+        try FileManager.default.createSymbolicLink(atPath: lab.repo + "/.env", withDestinationPath: "missing-one")
+        try await lab.run("stash", "push", "-q", "-u")
+        let stash = try await stash(in: lab)
+        // Different broken symlink target must report "Local changes in the way", not fail inside hash-object.
+        try FileManager.default.createSymbolicLink(atPath: lab.repo + "/.env", withDestinationPath: "missing-two")
+        #expect(try await fails("Local changes in the way", stash, in: lab).detail == ".env")
+        // Same broken symlink target matches the stashed symlink.
+        try FileManager.default.removeItem(atPath: lab.repo + "/.env")
+        try FileManager.default.createSymbolicLink(atPath: lab.repo + "/.env", withDestinationPath: "missing-one")
+        try await unstash(stash, in: lab)
+        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: lab.repo + "/.env") == "missing-one")
+    }
 }

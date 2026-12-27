@@ -306,6 +306,18 @@ struct SwitchTests {
         #expect(try await lab.hash("HEAD") == main)
     }
 
+    @Test func givingUpPatchesBeforeFirstCommit() async throws {
+        let source = try await ChangingLab(["a.txt": "a\n"])
+        try await source.commit("Modify a", ["a.txt": "b\n"])
+        let patch = try await source.run("format-patch", "-1", "--stdout")
+        let empty = try await ChangingLab([:], hasServer: false)
+        try await empty.run("am", input: patch + "\n", mayFail: true)
+        #expect(try await empty.checkout().operation == .rebase)
+        try await empty.git.abort(try await empty.checkout())
+        #expect(try await empty.checkout().operation == nil)
+        #expect(try await empty.checkout().head == .unborn("main"))
+    }
+
     @Test func givingUpASearch() async throws {
         let lab = try await ChangingLab()
         for number in 1...5 { try await lab.commit("\(number)", ["a.txt": "\(number)\n"]) }
