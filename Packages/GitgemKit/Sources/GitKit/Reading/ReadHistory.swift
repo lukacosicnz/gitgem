@@ -26,11 +26,15 @@ extension GitClient {
         // Along the first parents, a stage has everything below the newest commit it has.
         async let depths = later.concurrentMap { stage in try await depth(of: stage.tip, below: trunk.tip, in: path) }
         // There can be more of them than fit into a command.
-        async let extras = later.filter { $0.extra > 0 }.concurrentMap { stage in (stage.name, try await commits(["--no-walk", "--stdin"], in: path, input: Data(try await onlyInStage(stage.tip, trunk: trunk.tip, in: path).joined(separator: "\n").utf8))) }
+        async let extras = later.filter { $0.extra > 0 }.concurrentMap { stage -> (String, [Commit]) in
+            let hashes = try await onlyInStage(stage.tip, trunk: trunk.tip, in: path)
+            guard !hashes.isEmpty else { return (stage.name, []) }
+            return (stage.name, try await commits(["--no-walk", "--stdin"], in: path, input: Data(hashes.joined(separator: "\n").utf8)))
+        }
         let positions = [0] + (try await depths), some = 5
         // A stage that nothing was promoted to for years shouldn't bring all of that time on screen.
         let commits = try await commits(["--first-parent", "--max-count=\(min((positions.max() ?? 0) + 1 + some, 1000))"], from: trunk.tip, in: path)
-        return PromoteLine(stages: repo.stages, commits: commits, positions: positions.map { min($0, commits.count) }, extras: Dictionary(try await extras) { first, _ in first })
+        return PromoteLine(stages: repo.stages, commits: commits, positions: positions.map { min($0, commits.count) }, extras: Dictionary(try await extras.filter { !$0.1.isEmpty }) { first, _ in first })
     }
 
     private static let commitFields = ["%H", "%P", "%an", "%ae", "%ct", "%D", "%s", "%b", "%ci", "%ce"]

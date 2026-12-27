@@ -191,4 +191,38 @@ import Testing
         #expect(["pushed-there", "pushed-here", "fetched-there"].map { repo.branch($0)?.machine } == ["agentbox", nil, nil])
         #expect(repo.branch("pushed-there")?.isLocal == false)
     }
+
+    @Test func staleStageExtraDoesNotReturnHead() async throws {
+        let path = try await sandbox.makeRepo()
+        try await sandbox.addRemote(to: path)
+        let tip = try await sandbox.commit("One", ["a": "1\n"], in: path)
+        try await sandbox.run("push", "-q", "-u", "origin", "main", "main:production", in: path)
+        let repo = Repo(id: RepoID(path), name: "repo", stages: [Stage(name: "main", tip: tip), Stage(name: "production", tip: tip, extra: 1)])
+        let line = try await sandbox.git.line(of: repo)
+        #expect((line.extras["production"] ?? []).isEmpty)
+    }
+
+    @Test func reflogsWithInvalidUTF8Bytes() async throws {
+        let path = try await sandbox.makeRepo()
+        let first = try await sandbox.commit("One", ["a": "1\n"], in: path)
+        try await sandbox.run("switch", "-qc", "feat", in: path)
+        let folder = try #require(GitFolder(of: path))
+        let branchLog = folder.common + "/logs/refs/heads/feat"
+        var data = try #require(FileManager.default.contents(atPath: branchLog))
+        data.append(contentsOf: [0x20, 0xFC, 0x0A])
+        let headLine = "\(String(repeating: "0", count: 40)) \(first) Agent <agent@agentbox.(none)> \(Int(Date.now.timeIntervalSince1970)) +0000\tbranch: Created Gr"
+        var replaced = Data(headLine.utf8)
+        replaced.append(contentsOf: [0xFC, 0xDF, 0x65, 0x0A])
+        try replaced.write(to: URL(filePath: branchLog))
+        try replaced.write(to: URL(filePath: folder.own + "/logs/HEAD"))
+
+        #expect(GitClient.had(first, on: "feat", in: folder))
+        #expect(GitClient.machine(of: "refs/heads/feat", in: folder) == "agentbox")
+        #expect(sandbox.git.isNew("feat", in: folder, home: nil))
+        #expect(WorkingTree(path: path, folder: folder, isMain: true).moved != nil)
+    }
+
+    @Test func trailersNeedAColon() {
+        #expect(Authorship.text(of: "Co-Authored-By\nGenerated-By\nKept") == "Co-Authored-By\nGenerated-By\nKept")
+    }
 }

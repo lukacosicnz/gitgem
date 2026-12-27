@@ -157,4 +157,25 @@ import Testing
         let repo = try await sandbox.read(path)
         #expect(await sandbox.git.situation(of: try #require(repo.main), in: repo) == "Folder: \(path)\nNow: on branch main, which has no commits yet\nTrunk: main\nRemotes: none\nNot committed: nothing")
     }
+
+    @Test func forgottenTypechangeAndQuotedNames() async throws {
+        let path = try await sandbox.makeRepo()
+        try await sandbox.commit("One", ["forgotten": "1\n2\n", "linkme": "old\n", "a \"b\" c": "1\n", "with\ttab": "1\n", "back\\slash": "1\n"], in: path)
+        try await sandbox.run("rm", "-q", "--cached", "forgotten", in: path)
+        try sandbox.write("1\n2\n3\n", to: "forgotten", in: path)
+        try FileManager.default.removeItem(atPath: path + "/linkme")
+        try FileManager.default.createSymbolicLink(atPath: path + "/linkme", withDestinationPath: "target")
+        try sandbox.write("2\n", to: "a \"b\" c", in: path)
+        try sandbox.write("2\n", to: "with\ttab", in: path)
+        try sandbox.write("2\n", to: "back\\slash", in: path)
+
+        let text = try await digest(path).text
+        #expect(!text.contains("ev/null"), "\(text)")
+        #expect(text.contains("\nforgotten\n@@\n 2\n+3"), "\(text)")
+        #expect(text.contains("\nlinkme\n@@\n-old"), "\(text)")
+        #expect(text.contains("+target"), "\(text)")
+        #expect(text.contains("\na \"b\" c\n@@\n-1\n+2"), "\(text)")
+        #expect(text.contains("\nwith\ttab\n@@\n-1\n+2"), "\(text)")
+        #expect(text.contains("\nback\\slash\n@@\n-1\n+2"), "\(text)")
+    }
 }

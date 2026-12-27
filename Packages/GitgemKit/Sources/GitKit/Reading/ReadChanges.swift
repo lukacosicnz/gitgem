@@ -11,7 +11,8 @@ extension GitClient {
             let there = repo.remote?.slug == nil ? [] : files.filter { $0.kind != .deleted }.map(\.path)
             sizes = try await large(there, FileFacts.all(there.map { id.path + "/" + $0 }), in: id.path).reduce(into: [:]) { $0[$1.path] = $1.size }
         } else {
-            files = try await comparisons(of: source, in: repo).concurrentMap { try await listing(of: $0, in: repo.id.path) }.joined().map(\.file)
+            var seen = Set<String>()
+            files = try await comparisons(of: source, in: repo).concurrentMap { try await listing(of: $0, in: repo.id.path) }.joined().map(\.file).filter { seen.insert($0.path).inserted }
         }
         return ChangeSet(Self.sorted(files).map { file in
             var file = file
@@ -99,12 +100,16 @@ extension GitClient {
     }
 
     func workingChanges(in folder: String) async throws -> [FileChange] {
+        try await workingChangesWithForgotten(in: folder).files
+    }
+
+    func workingChangesWithForgotten(in folder: String) async throws -> (files: [FileChange], forgotten: Set<String>) {
         async let status = status(in: folder)
         async let listed = workingDiff(Self.asCounts, in: folder)
         let entries = try await settled(status.entries, in: folder), known = Dictionary(TreeChange.all(in: try await listed.stdout).map { ($0.file.path, $0.file) }) { first, _ in first }
         let lines = NewFile.lineCounts(of: entries.filter(\.isUntracked).map(\.path), in: folder), modules = entries.filter { !$0.isUntracked && FileFacts(at: folder + "/" + $0.path)?.isFolder == true }
         let older = modules.isEmpty ? [] : Set(modules.map(\.path)).subtracting(try await Workbench(self, folder).withoutOlder(modules, on: status.commit).map(\.path))
-        return try await entries.concurrentMap { entry in
+        let files = try await entries.concurrentMap { entry in
             var file = FileChange(path: entry.path, oldPath: entry.oldPath, kind: entry.kind, additions: 0, deletions: 0)
             file.isOlder = older.contains(entry.path)
             if entry.isUntracked {
@@ -115,10 +120,11 @@ extension GitClient {
             } else if let change = known[entry.path] {
                 (file.additions, file.deletions) = (change.additions, change.deletions)
                 // It moved, and then changed so much that git compares it with nothing.
-                if let old = entry.oldPath, change.oldPath == nil, let gone = known[old]?.deletions { file.deletions = (file.deletions ?? 0) + gone }
+                if let old = entry.oldPath, change.oldPath == nil, let deletions = file.deletions, let gone = known[old]?.deletions { file.deletions = deletions + gone }
             }
             return file
         }
+        return (files, Set(entries.filter(\.isForgotten).map(\.path)))
     }
 }
 

@@ -14,7 +14,7 @@ final class Scratch: Sendable {
         let objects = folder.common + "/objects"
         // Several folders would be separated by colons.
         let quoted = objects.contains(":") ? "\"" + objects.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\"" : objects
-        environment = ["GIT_OBJECT_DIRECTORY": path, "GIT_ALTERNATE_OBJECT_DIRECTORIES": quoted]
+        environment = ["GIT_OBJECT_DIRECTORY": self.path, "GIT_ALTERNATE_OBJECT_DIRECTORIES": quoted]
     }
     deinit { try? FileManager.default.removeItem(atPath: path) }
 
@@ -32,8 +32,8 @@ final class Scratch: Sendable {
 extension GitClient {
     /// Runs a command that writes down what it finds out. When the repo has the same already, git would set the date of that to now instead, and
     /// whatever syncs the folder or makes backups of it would take it for a change. So it doesn't get to.
-    func attempt(_ arguments: [String], in folder: String, input: Data? = nil, _ scratch: Scratch) async throws -> Output {
-        let command = look(arguments, in: folder, input: input, environment: scratch.environment)
+    func attempt(_ arguments: [String], in folder: String, input: Data? = nil, environment: [String: String] = [:], _ scratch: Scratch) async throws -> Output {
+        let command = look(arguments, in: folder, input: input, environment: environment.merging(scratch.environment) { $1 })
         do {
             let output = try await scratch.confine(command).run()
             if !output.errorText.hasPrefix("sandbox-exec:") { return output }

@@ -11,7 +11,7 @@ extension GitClient {
 
         let list = try await listing, refs = list.refs, remotes = try await settled, home = await home(of: remotes, in: path, branches: refs)
         let layout = BranchLayout(refs, home: home?.name, current: folder.branch, stages: rule.stages)
-        async let distances = distances(from: layout.bases.map(\.full), in: path)
+        async let distances = distances(from: layout.bases.map(\.tip), in: path)
         async let line = line(of: layout.stages, in: path)
         async let pushes = pushStates(in: layout, home: home, folder: path)
         async let isDirect = isWorkedOnDirectly(layout.bases.last, in: path)

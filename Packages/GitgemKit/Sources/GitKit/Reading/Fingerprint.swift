@@ -15,7 +15,13 @@ struct Fingerprint {
     mutating func add(_ number: Int) { withUnsafeBytes(of: number.littleEndian) { $0.forEach { add(byte: $0) } } }
     mutating func add(_ facts: FileFacts?) {
         add(facts?.size ?? -1)
-        add(facts.map { Int(($0.modified.timeIntervalSince1970 * 1_000_000).rounded()) } ?? -1)
+        guard let facts else { return add(-1) }
+        let micros = (facts.modified.timeIntervalSince1970 * 1_000_000).rounded()
+        if micros.isFinite, micros >= -9e18, micros <= 9e18 {
+            add(Int(micros))
+        } else {
+            add(Int(bitPattern: UInt(facts.modified.timeIntervalSince1970.bitPattern)))
+        }
     }
 
     var number: Int { Int(bitPattern: UInt(state)) }

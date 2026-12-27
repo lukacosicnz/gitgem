@@ -77,6 +77,7 @@ import Testing
         // The rule is older than the repo's branches.
         #expect(trunk(["dev", "main"], rule: ["gone"]) == "main")
         #expect(trunk([], current: "work") == "work" && trunk([]) == "main")
+        #expect(trunk(["dev", "next/v2"], current: "orphan", isPublished: false) == "dev")
     }
 
     @Test func whatBranchesAreComparedWith() async throws {
@@ -137,12 +138,15 @@ import Testing
 
     @Test func addresses() {
         func remotes(_ entries: [String]) -> RemoteList { RemoteList(Data(entries.map { $0 + "\0" }.joined().utf8)) }
-        for url in ["https://github.com/owner/my.repo.git", "https://github.com/owner/my.repo/", "git@github.com:owner/my.repo.git", "ssh://git@github.com/owner/my.repo", "ssh://git@ssh.github.com:443/owner/my.repo.git", "git@github.com-work:owner/my.repo.git", "https://user:secret@github.com/owner/my.repo"] {
+        for url in ["https://github.com/owner/my.repo.git", "https://github.com/owner/my.repo/", "git@github.com:owner/my.repo.git", "ssh://git@github.com/owner/my.repo", "ssh://git@ssh.github.com:443/owner/my.repo.git", "git@github.com-work:owner/my.repo.git", "https://user:secret@github.com/owner/my.repo", "HTTPS://user:secret@github.com/owner/my.repo.git", "ssh://user:pass@github.com/owner/my.repo.git", "ssh://user:pass@github.com:22/owner/my.repo.git"] {
             #expect(RemoteList.slug(url) == "owner/my.repo", "\(url)")
         }
-        for url in ["https://gitlab.com/owner/name.git", "/Users/me/github.com/name.git", "../name.git", "https://github.com/owner", "git@example.com:github.com/owner/name"] { #expect(RemoteList.slug(url) == nil, "\(url)") }
+        #expect(RemoteList.withoutPassword("HTTPS://user:secret@github.com/owner/my.repo.git") == "HTTPS://github.com/owner/my.repo.git")
+        for url in ["https://gitlab.com/owner/name.git", "/Users/me/github.com/name.git", "../name.git", "https://github.com/owner", "git@example.com:github.com/owner/name", "https://github.com/12345/owner/repo", "git@github.com:12345/owner/repo", "https://github.com/owner/.git", "file://github.com/owner/repo.git"] {
+            #expect(RemoteList.slug(url) == nil, "\(url)")
+        }
 
-        let list = remotes(["remote.origin.url\nhttps://x-access-token:ghs_secret@github.com/owner/name.git", "remote.origin.fetch\n+refs/heads/*:refs/remotes/origin/*", "remote.my.fork.url\ngh:me/name", "url.https://github.com/.insteadof\ngh:", "core.bare", "branch.feat/a.b.remote\nmy.fork"])
+        let list = remotes(["remote.origin.url\nhttps://x-access-token:ghs_secret@github.com/owner/name.git", "remote.origin.fetch\n+refs/heads/*:refs/remotes/origin/*", "remote.my.fork.url\ngh:me/name", "url.https://github.com/.insteadof\ngh:", "url.https://bad.example/.insteadof\n", "core.bare", "branch.feat/a.b.remote\nmy.fork"])
         #expect(list.remotes == [Remote(name: "origin", url: "https://github.com/owner/name.git", slug: "owner/name"), Remote(name: "my.fork", url: "https://github.com/me/name", slug: "me/name")])
         #expect(list.home?.name == "origin" && list.isFollowed(list.remotes[1]) && !list.isFollowed(list.remotes[0]))
         #expect(remotes(["remote.a.url\n/a", "remote.b.url\n/b", "branch.main.remote\nb"]).home?.name == "b")
@@ -393,6 +397,18 @@ import Testing
     @Test func noRepoAtAll() async throws {
         await #expect(throws: Failure.self) { try await sandbox.read(sandbox.root) }
         await #expect(throws: Failure.self) { try await sandbox.git.checkout(at: sandbox.root, of: RepoID(sandbox.root), neverCommit: []) }
+    }
+
+    @Test func branchNamesWithParentheses() async throws {
+        let path = try await sandbox.makeRepo(branch: "main(v2)")
+        try await sandbox.addRemote(to: path)
+        try await sandbox.commit("One", ["a": "1\n"], in: path)
+        try await sandbox.run("push", "-q", "origin", "main(v2):prod(eu)", in: path)
+        try await sandbox.commit("Two", ["a": "2\n"], in: path)
+        try await sandbox.run("push", "-q", "-u", "origin", "main(v2)", in: path)
+
+        let repo = try await sandbox.read(path, settings: .rule(RepoRule(stages: ["main(v2)", "prod(eu)"]), for: path))
+        #expect(repo.trunk == "main(v2)" && repo.stages.map(\.name) == ["main(v2)", "prod(eu)"] && repo.stages.last?.waiting == 1)
     }
 
     private func ref(_ name: String, age: Int = 0, target: String? = nil) -> BranchRef {

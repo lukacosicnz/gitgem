@@ -251,12 +251,18 @@ import Testing
         try await sandbox.addRemote(to: path)
         try await sandbox.commit("One", ["a": "1\n2\n3\n"], in: path)
         try await sandbox.run("push", "-q", "-u", "origin", "main", "main:production", in: path)
-        for name in ["feat", "other", "squashed"] {
+        for name in ["feat", "other"] {
             try await sandbox.run("switch", "-qc", name, "main", in: path)
             try await sandbox.commit(name, ["a": "1\n\(name)\n3\n", "same": "1\n"], in: path)
         }
+        try await sandbox.run("switch", "-qc", "squashed", "main", in: path)
+        try await sandbox.commit("squashed 1", ["s": "1\n"], in: path)
+        try await sandbox.commit("squashed 2", ["s": "2\n"], in: path)
         try await sandbox.run("switch", "-q", "main", in: path)
         try await sandbox.run("merge", "-q", "feat", in: path)
+        try await sandbox.run("merge", "-q", "--squash", "squashed", in: path)
+        try await sandbox.commit("Squashed branch", in: path)
+        try await sandbox.commit("Later on s", ["s": "3\n"], in: path)
         try await sandbox.run("switch", "-qc", "taken", "main", in: path)
         try await sandbox.commit("taken", ["c": "1\n"], in: path)
         try await sandbox.run("switch", "-q", "main", in: path)
@@ -274,7 +280,7 @@ import Testing
         let before = try snapshot(), git = sandbox.git, repo = try await sandbox.read(path), source = DiffSource.working(CheckoutID(path)), main = try #require(repo.main)
         _ = try await git.checkout(at: path, of: repo.id, neverCommit: [])
         let merges = await git.merges(in: repo)
-        #expect(merges["other"] == .conflicts(["a"]) && merges["taken"] == .merged)
+        #expect(merges["other"] == .conflicts(["a"]) && merges["taken"] == .merged && merges["squashed"] == .merged)
         _ = try await git.changes(in: source, of: repo, neverCommit: [])
         for file in ["a", "b", "same"] { _ = try await git.diff(of: file, in: source, of: repo, neverCommit: [], force: true) }
         _ = try await git.changes(in: .branch(repo.id, "feat"), of: repo, neverCommit: [])
@@ -284,5 +290,44 @@ import Testing
         _ = try await git.digest(of: main.id, paths: nil, neverCommit: [], limit: 1000)
         _ = await git.situation(of: main, in: repo)
         #expect(try snapshot() == before)
+    }
+
+    @Test func malformedHunkHeaders() {
+        for bad in ["@@ -1,abc +1,2 @@\n-a\n+b\n", "@@ -1,-5 +1,2 @@\n-a\n+b\n", "@@ +1,2 -1,2 @@\n-a\n+b\n", "@@ -1,2 +1,2 extra\n-a\n+b\n", "@@ -1,2,3 +1,2 @@\n-a\n+b\n", "@@ -1, +1,2 @@\n-a\n+b\n", "@@ -9223372036854775807,1 +1,1 @@\n-a\n+b\n"] {
+            #expect(DiffParser(Data(bad.utf8)).hunks.isEmpty, "\(bad)")
+        }
+        // Extra removed lines inside a malformed hunk must not overflow or go negative.
+        let truncated = DiffParser(Data("@@ -1,1 +1,1 @@\n-a\n-b\n+c\n".utf8))
+        #expect(truncated.hunks.count == 1 && truncated.hunks[0].lines.count == 3)
+    }
+
+    @Test func binaryReplacedByDirectory() async throws {
+        let path = try await sandbox.makeRepo()
+        try sandbox.write(Data([0x00, 0x01, 0x02]), to: "blob.bin", in: path)
+        try await sandbox.commit("One", in: path)
+        try FileManager.default.removeItem(atPath: path + "/blob.bin")
+        try FileManager.default.createDirectory(atPath: path + "/blob.bin", withIntermediateDirectories: true)
+        #expect(try await diff("blob.bin", in: path).note == .binary(old: 3, new: nil))
+    }
+
+    @Test func scratchUsesResolvedDirectory() async throws {
+        let path = try await sandbox.makeRepo()
+        let commit = try await sandbox.commit("One", ["a": "1\n"], in: path)
+        let folder = try #require(GitFolder(of: path))
+        let scratch = try #require(Scratch(for: folder))
+        let dir = try #require(scratch.environment["GIT_OBJECT_DIRECTORY"])
+        #expect(dir == Spelling.real(dir))
+
+        // Confining commit-tree prevents git from freshening an identical existing object in .git/objects.
+        let fixed = ["GIT_AUTHOR_NAME": "Gitgem", "GIT_AUTHOR_EMAIL": "gitgem", "GIT_AUTHOR_DATE": "1700000000 +0000",
+                     "GIT_COMMITTER_NAME": "Gitgem", "GIT_COMMITTER_EMAIL": "gitgem", "GIT_COMMITTER_DATE": "1700000000 +0000"]
+        let existing = try await sandbox.git.write(["commit-tree", commit + "^{tree}", "-p", commit, "-m", "Squashed"], in: path, environment: fixed).text
+        let object = "\(path)/.git/objects/\(existing.prefix(2))/\(existing.dropFirst(2))"
+        let past = Date.now - 200
+        try FileManager.default.setAttributes([.modificationDate: past], ofItemAtPath: object)
+        let before = try FileManager.default.attributesOfItem(atPath: object)[.modificationDate] as? Date
+        let output = try await sandbox.git.attempt(["commit-tree", commit + "^{tree}", "-p", commit, "-m", "Squashed"], in: path, environment: fixed, scratch)
+        let after = try FileManager.default.attributesOfItem(atPath: object)[.modificationDate] as? Date
+        #expect(output.succeeded && output.text == existing && after == before)
     }
 }

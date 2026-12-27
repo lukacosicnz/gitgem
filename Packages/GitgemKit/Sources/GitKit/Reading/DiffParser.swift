@@ -30,8 +30,8 @@ struct DiffParser {
                 longestLine = max(longestLine, piece.count)
                 let text = Self.text(UnsafeRawBufferPointer(rebasing: piece.dropFirst()))
                 hunk?.lines.append(DiffLine(kind: kind, old: kind == .added ? nil : old.line, new: kind == .removed ? nil : new.line, text: text))
-                if kind != .added { old = (old.line + 1, old.left - 1) }
-                if kind != .removed { new = (new.line + 1, new.left - 1) }
+                if kind != .added { old = (old.line &+ 1, max(0, old.left - 1)) }
+                if kind != .removed { new = (new.line &+ 1, max(0, new.left - 1)) }
                 if kind != .context { changed += 1 }
             }
             if let hunk { hunks.append(hunk) }
@@ -41,13 +41,19 @@ struct DiffParser {
     /// "@@ -1,25 +1,26 @@ func total()"
     private static func header(_ line: String, id: Int) -> Hunk? {
         let parts = line.split(separator: " ", maxSplits: 4, omittingEmptySubsequences: false)
-        guard parts.count >= 4, let old = range(parts[1]), let new = range(parts[2]) else { return nil }
+        guard parts.count >= 4, parts[0] == "@@", parts[3] == "@@",
+              let old = range(parts[1], prefix: "-"), let new = range(parts[2], prefix: "+") else { return nil }
         return Hunk(id: id, oldStart: old.start, oldCount: old.count, newStart: new.start, newCount: new.count, context: parts.count > 4 ? String(parts[4]) : "", lines: [])
     }
     /// "-1,25", or "-1" for a single line.
-    private static func range(_ text: Substring) -> (start: Int, count: Int)? {
-        let numbers = text.dropFirst().split(separator: ",").compactMap { Int($0) }
-        return numbers.first.map { ($0, numbers.count > 1 ? numbers[1] : 1) }
+    private static func range(_ text: Substring, prefix: Character) -> (start: Int, count: Int)? {
+        guard text.first == prefix else { return nil }
+        let parts = text.dropFirst().split(separator: ",", omittingEmptySubsequences: false)
+        guard parts.count == 1 || parts.count == 2,
+              let start = Int(parts[0]), start >= 0,
+              let count = parts.count == 2 ? Int(parts[1]) : 1, count >= 0,
+              start <= Int.max - count else { return nil }
+        return (start, count)
     }
 
     /// Files that aren't UTF-8 are taken for Latin-1, where every byte is a letter. Line breaks of Windows aren't shown.

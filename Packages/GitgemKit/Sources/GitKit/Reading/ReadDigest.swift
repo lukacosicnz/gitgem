@@ -5,7 +5,8 @@ extension GitClient {
     public func digest(of checkout: CheckoutID, paths: [String]?, neverCommit: [String], limit: Int) async throws -> Digest {
         let secrets = SecretRule(neverCommit), folder = checkout.path, wanted = paths.map(Set.init)
         // An AI doesn't get to see secret files, not even that they are there.
-        var files = try await workingChanges(in: folder).filter { file in !secrets.matches(file.path) && file.oldPath.map(secrets.matches) != true && wanted?.contains(file.path) != false }
+        let (working, forgotten) = try await workingChangesWithForgotten(in: folder)
+        var files = working.filter { file in !secrets.matches(file.path) && file.oldPath.map(secrets.matches) != true && wanted?.contains(file.path) != false }
         // A commit of everything leaves these out, so its message isn't about them either.
         let large = wanted == nil ? Set(try await refused(files.filter { $0.kind != .deleted }.map(\.path), in: folder).map(\.path)) : []
         files.removeAll { $0.kind != .deleted && large.contains($0.path) }
@@ -18,7 +19,7 @@ extension GitClient {
         let summary = Self.summary(of: files, limit: limit / 3), left = limit - summary.count
         // A few lines of a file don't say much. When there are too many files for more than that, those that changed most stand for the others.
         let most = Set(files.filter(Self.isTelling).sorted { $0.lines > $1.lines }.prefix(max(1, left / 400)).map(\.path))
-        let diffs = try await excerpts(of: files.filter { most.contains($0.path) }, in: folder)
+        let diffs = try await excerpts(of: files.filter { most.contains($0.path) }, forgotten: forgotten, in: folder)
         let share = Self.share(of: diffs.map { $0.reduce(0) { $0 + $1.count + 1 } }, limit: left)
         return Digest(text: ([summary] + diffs.map { Self.cut($0, to: share) }).joined(separator: "\n\n"), fingerprint: fingerprint.text)
     }
@@ -55,14 +56,16 @@ extension GitClient {
     }
 
     /// For each file its name and the lines that changed, with one line around them.
-    private func excerpts(of files: [FileChange], in folder: String) async throws -> [[String]] {
-        let new = files.filter { $0.kind == .added }, known = files.filter { $0.kind != .added }
-        let output = known.isEmpty ? Data() : try await workingDiff(["--unified=1"], paths: known.flatMap { [$0.oldPath, $0.path].compactMap(\.self) }, in: folder).stdout
-        var texts: [[String]] = [], isHeader = false
+    private func excerpts(of files: [FileChange], forgotten: Set<String>, in folder: String) async throws -> [[String]] {
+        let new = files.filter { $0.kind == .added }, kept = files.filter { $0.kind != .added && forgotten.contains($0.path) }, known = files.filter { $0.kind != .added && !forgotten.contains($0.path) }
+        var output = known.isEmpty ? Data() : try await workingDiff(["--unified=1"], paths: known.flatMap { [$0.oldPath, $0.path].compactMap(\.self) }, in: folder).stdout
+        for file in kept { output += try await read(["diff"] + Self.plainDiff + ["--unified=1", "HEAD:" + file.path, "--", file.path], in: folder, environment: Self.literally).stdout }
+        var texts: [[String]] = [], isHeader = false, oldPath: String?
         for line in output.texts(endingWith: 0x0A) {
             if line.hasPrefix("diff --git ") {
                 texts.append([])
                 isHeader = true
+                oldPath = nil
             } else if texts.isEmpty {
                 continue
             } else if line.hasPrefix("@@ ") {
@@ -70,8 +73,15 @@ extension GitClient {
                 texts[texts.count - 1].append("@@" + (line.dropFirst(3).range(of: "@@").map { line[$0.upperBound...] } ?? ""))
                 isHeader = false
             } else if isHeader {
-                // "+++ b/src/a.swift"
-                if line.hasPrefix("+++ ") { texts[texts.count - 1] = [String(line.dropFirst(4).trimmingCharacters(in: CharacterSet(charactersIn: "\"\t")).dropFirst(2))] }
+                if line.hasPrefix("--- ") {
+                    oldPath = Self.headerPath(line.dropFirst(4))
+                } else if line.hasPrefix("+++ "), let path = Self.headerPath(line.dropFirst(4)) ?? oldPath {
+                    if texts.count >= 2, texts[texts.count - 2].first == path {
+                        texts.removeLast()
+                    } else {
+                        texts[texts.count - 1] = [path]
+                    }
+                }
             } else if let mark = line.first, "+- ".contains(mark) {
                 texts[texts.count - 1].append(Self.short(line))
             }
@@ -81,6 +91,47 @@ extension GitClient {
             texts.append([file.path] + data.texts(endingWith: 0x0A).map { Self.short("+" + $0) })
         }
         return texts.filter { $0.count > 1 }
+    }
+
+    /// Reads a path from a `--- ` or `+++ ` diff header, undoing git's C-style quoting.
+    private static func headerPath(_ raw: Substring) -> String? {
+        // Git appends a tab after paths containing spaces.
+        let trimmed = raw.hasSuffix("\t") ? raw.dropLast() : raw
+        guard trimmed != "/dev/null" else { return nil }
+        var path = trimmed.hasPrefix("\"") && trimmed.hasSuffix("\"") && trimmed.count >= 2 ? unquote(trimmed.dropFirst().dropLast()) : String(trimmed)
+        if path.hasPrefix("a/") || path.hasPrefix("b/") { path.removeFirst(2) }
+        return path
+    }
+
+    private static func unquote(_ text: Substring) -> String {
+        var bytes: [UInt8] = [], rest = text.utf8[...]
+        while let byte = rest.popFirst() {
+            guard byte == UInt8(ascii: "\\"), let next = rest.popFirst() else {
+                bytes.append(byte)
+                continue
+            }
+            switch next {
+            case UInt8(ascii: "a"): bytes.append(0x07)
+            case UInt8(ascii: "b"): bytes.append(0x08)
+            case UInt8(ascii: "t"): bytes.append(0x09)
+            case UInt8(ascii: "n"): bytes.append(0x0A)
+            case UInt8(ascii: "v"): bytes.append(0x0B)
+            case UInt8(ascii: "f"): bytes.append(0x0C)
+            case UInt8(ascii: "r"): bytes.append(0x0D)
+            case UInt8(ascii: "\""): bytes.append(UInt8(ascii: "\""))
+            case UInt8(ascii: "\\"): bytes.append(UInt8(ascii: "\\"))
+            case UInt8(ascii: "0")...UInt8(ascii: "7"):
+                var value = Int(next - UInt8(ascii: "0"))
+                for _ in 0..<2 {
+                    guard let digit = rest.first, digit >= UInt8(ascii: "0"), digit <= UInt8(ascii: "7") else { break }
+                    value = value * 8 + Int(digit - UInt8(ascii: "0"))
+                    rest.removeFirst()
+                }
+                bytes.append(UInt8(truncatingIfNeeded: value))
+            default: bytes.append(next)
+            }
+        }
+        return String(decoding: bytes, as: UTF8.self)
     }
     private static func short(_ line: String) -> String { line.count > 240 ? line.prefix(240) + "…" : line }
 

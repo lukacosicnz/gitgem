@@ -33,7 +33,7 @@ extension GitClient {
     func isNew(_ branch: String, in folder: GitFolder, home: Remote?) -> Bool {
         let path = folder.common + "/logs/refs/heads/" + branch, day: TimeInterval = 86_400
         // The log was written to when the branch was made, so an old one can be left alone.
-        guard let facts = FileFacts(at: path), facts.modified.timeIntervalSinceNow > -day, let text = try? String(contentsOfFile: path, encoding: .utf8) else { return false }
+        guard let facts = FileFacts(at: path), facts.modified.timeIntervalSinceNow > -day, let text = GitFolder.text(path) else { return false }
         let lines = text.split(whereSeparator: \.isNewline).compactMap(ReflogLine.init)
         guard let first = lines.first, let last = lines.last, first.isFirst, first.date.timeIntervalSinceNow > -day else { return false }
         // Checked out from the remote, where it has been for longer.
@@ -56,7 +56,7 @@ extension GitClient {
 
     /// When the remote last said something: a fetch, a pull or a push.
     func lastContact(_ folder: GitFolder, _ trees: [WorkingTree], home: Remote, trunk: String) -> Date? {
-        let pushed = (try? String(contentsOfFile: folder.common + "/logs/refs/remotes/\(home.name)/\(trunk)", encoding: .utf8))?.split(whereSeparator: \.isNewline).last.flatMap(ReflogLine.init)?.date
+        let pushed = GitFolder.text(folder.common + "/logs/refs/remotes/\(home.name)/\(trunk)")?.split(whereSeparator: \.isNewline).last.flatMap(ReflogLine.init)?.date
         return (trees.map { FileFacts(at: $0.folder.own + "/FETCH_HEAD")?.modified } + [pushed]).compactMap(\.self).max()
     }
 }

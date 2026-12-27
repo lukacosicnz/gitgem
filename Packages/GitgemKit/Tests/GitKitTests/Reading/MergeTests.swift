@@ -174,6 +174,16 @@ import Testing
         memory["ab"] = 3
         memory["c"] = 4
         #expect(memory["a", "b"] == nil && memory["ab"] == 3 && memory["c"] == 4)
+        // Setting nil removes the entry cleanly instead of corrupting the eviction order.
+        memory["ab"] = nil
+        memory["missing"] = nil
+        memory["d"] = 5
+        #expect(memory["ab"] == nil && memory["c"] == 4 && memory["d"] == 5)
+        // Optional Answer types can still cache nil results.
+        let optional = CommitMemory<Int?>(limit: 2)
+        let none: Int? = nil
+        optional["x"] = none
+        if let stored = optional["x"] { #expect(stored == nil) } else { Issue.record("nil answer was not cached") }
     }
 
     @Test func comparedWithTheRemoteTrunk() async throws {

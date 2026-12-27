@@ -38,7 +38,7 @@ extension GitClient {
             let counts = TreeChange.all(in: try await ask(Self.asCounts).stdout).flatMap { [$0.file.additions, $0.file.deletions] }
             if !counts.contains(nil) { return FileDiff(file, note: .tooLarge(lines: counts.compactMap(\.self).reduce(0, +))) }
         } else if let diff = FileDiff(file, output.stdout, force: force) { return diff }
-        return FileDiff(file, note: .binary(old: await size(of: "HEAD:" + (entry.oldPath ?? path), in: folder), new: FileFacts(at: folder + "/" + path)?.size))
+        return FileDiff(file, note: .binary(old: await size(of: "HEAD:" + (entry.oldPath ?? path), in: folder), new: FileFacts(at: folder + "/" + path).flatMap { $0.isFolder ? nil : $0.size }))
     }
 
     /// How large the contents of a file were in a commit. nil: it wasn't there.
@@ -80,9 +80,11 @@ extension NewFile {
         let limits = FileDiff.limits, binary = FileDiff(file, note: .binary(old: nil, new: size))
         guard start.isText, size < 100_000_000 else { return binary }
         if !force, size > limits.bytes { return lineCount(of: path).map { FileDiff(file, note: .tooLarge(lines: $0)) } ?? binary }
-        guard let data = contents(at: path), data.isText else { return binary }
+        guard let data = contents(at: path, upTo: 100_000_000), data.isText, data.count < 100_000_000 else { return binary }
+        guard !data.isEmpty else { return FileDiff(file, note: .noContent) }
         return data.withUnsafeBytes { bytes in
             let pieces = bytes.pieces(endingWith: 0x0A)
+            guard !pieces.isEmpty else { return FileDiff(file, note: .noContent) }
             if !force, pieces.count > limits.lines || data.count > limits.bytes || pieces.contains(where: { $0.count > limits.lineLength }) { return FileDiff(file, note: .tooLarge(lines: pieces.count)) }
             var lines = pieces.enumerated().map { DiffLine(kind: .added, old: nil, new: $0 + 1, text: DiffParser.text($1)) }
             lines[lines.count - 1].endsWithoutNewline = data.last != 0x0A

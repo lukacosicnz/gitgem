@@ -159,4 +159,13 @@ import Testing
         #expect(try await changes(.range(repo.id, from: "remote-only", to: "open"), repo).map(\.oldPath) == ["remote-only-0", "remote-only-1"])
         await #expect(throws: Failure.self) { try await changes(.branch(repo.id, "nowhere"), repo) }
     }
+
+    @Test func renamedTextReplacedWithBinary() async throws {
+        let path = try await sandbox.makeRepo()
+        try await sandbox.commit("One", ["old.txt": "1\n2\n3\n4\n5\n"], in: path)
+        try await sandbox.run("mv", "old.txt", "new.bin", in: path)
+        try sandbox.write(Data([0x00, 0x01, 0x02, 0x03]), to: "new.bin", in: path)
+        let file = try #require(try await working(path).first { $0.path == "new.bin" })
+        #expect(file.additions == nil && file.deletions == nil)
+    }
 }

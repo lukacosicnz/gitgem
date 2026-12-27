@@ -15,9 +15,13 @@ final class CommitMemory<Answer: Sendable>: @unchecked Sendable {
         set {
             let key = commits.joined(separator: " ")
             lock.withLock {
-                if known[key] == nil { order.append(key) }
-                known[key] = newValue
-                if order.count > limit { known[order.removeFirst()] = nil }
+                if let newValue {
+                    if known[key] == nil { order.append(key) }
+                    known[key] = newValue
+                    if order.count > limit { known[order.removeFirst()] = nil }
+                } else if known.removeValue(forKey: key) != nil, let index = order.firstIndex(of: key) {
+                    order.remove(at: index)
+                }
             }
         }
     }

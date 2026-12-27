@@ -16,7 +16,7 @@ struct RemoteList: Sendable {
         var name = "", email = ""
         for entry in data.texts() {
             // The key's middle part can be anything, dots included.
-            let parts = entry.split(separator: "\n", maxSplits: 1), value = parts.count > 1 ? String(parts[1]) : ""
+            let parts = entry.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false), value = parts.count > 1 ? String(parts[1]) : ""
             // What comes later is closer to this repo.
             if parts.first == "user.name" { name = value }
             if parts.first == "user.email" { email = value }
@@ -24,7 +24,7 @@ struct RemoteList: Sendable {
             let name = String(key[key.index(after: first)..<last])
             switch (key[..<first], key[key.index(after: last)...]) {
             case ("remote", "url") where !urls.contains { $0.name == name }: urls.append((name, value))
-            case ("url", "insteadof"): shortcuts.append((value, name))
+            case ("url", "insteadof") where !value.isEmpty: shortcuts.append((value, name))
             case ("branch", "remote"): followed[name] = value
             default: break
             }
@@ -43,23 +43,40 @@ struct RemoteList: Sendable {
 
     /// Some tools put a token into the address.
     static func withoutPassword(_ url: String) -> String {
-        guard let scheme = url.range(of: "://"), url.hasPrefix("http"), let at = url[scheme.upperBound...].prefix(while: { $0 != "/" }).lastIndex(of: "@") else { return url }
+        guard let scheme = url.range(of: "://"), ["http", "https"].contains(url[..<scheme.lowerBound].lowercased()),
+              let at = url[scheme.upperBound...].prefix(while: { $0 != "/" }).lastIndex(of: "@") else { return url }
         return String(url[..<scheme.upperBound] + url[url.index(after: at)...])
     }
 
     /// "owner/name" for "https://github.com/owner/name.git" and "git@github.com:owner/name".
     static func slug(_ url: String) -> String? {
         var rest = withoutPassword(url)[...]
-        if let scheme = rest.range(of: "://") { rest = rest[scheme.upperBound...] }
-        guard let end = rest.firstIndex(where: { $0 == "/" || $0 == ":" }) else { return nil }
-        let host = rest[..<end].split(separator: "@").last?.lowercased() ?? ""
+        let host: String, path: Substring
+        if let scheme = rest.range(of: "://") {
+            guard rest[..<scheme.lowerBound].lowercased() != "file" else { return nil }
+            rest = rest[scheme.upperBound...]
+            guard let slash = rest.firstIndex(of: "/") else { return nil }
+            var authority = rest[..<slash]
+            if let at = authority.lastIndex(of: "@") { authority = authority[authority.index(after: at)...] }
+            if let colon = authority.firstIndex(of: ":") {
+                guard Int(authority[authority.index(after: colon)...]) != nil else { return nil }
+                host = authority[..<colon].lowercased()
+            } else {
+                host = authority.lowercased()
+            }
+            path = rest[rest.index(after: slash)...]
+        } else {
+            guard let end = rest.firstIndex(where: { $0 == "/" || $0 == ":" }) else { return nil }
+            host = rest[..<end].split(separator: "@").last?.lowercased() ?? ""
+            path = rest[rest.index(after: end)...]
+        }
         // People with two accounts give the host another name for each: "github.com-work".
         guard ["github.com", "www.github.com", "ssh.github.com"].contains(host) || host.hasPrefix("github.com-") else { return nil }
-        var parts = rest[rest.index(after: end)...].split(separator: "/")
-        // ssh://git@ssh.github.com:443/owner/name
-        if parts.count == 3, Int(parts[0]) != nil { parts.removeFirst() }
+        let parts = path.split(separator: "/")
         guard parts.count == 2 else { return nil }
-        return "\(parts[0])/\(parts[1].hasSuffix(".git") ? parts[1].dropLast(4) : parts[1])"
+        let repo = parts[1].hasSuffix(".git") ? parts[1].dropLast(4) : parts[1]
+        guard !repo.isEmpty else { return nil }
+        return "\(parts[0])/\(repo)"
     }
 }
 
