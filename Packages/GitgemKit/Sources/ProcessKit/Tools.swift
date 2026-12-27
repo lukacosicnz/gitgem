@@ -15,7 +15,7 @@ public enum Tools {
 
     public static var path: [String] { state.path }
     public static var environment: [String: String] { state.environment }
-    public static var home: String { environment["HOME"] ?? NSHomeDirectory() }
+    public static var home: String { state.home }
 
     /// The tool's full path. Throws `CommandError.notFound`.
     public static func find(_ tool: String) throws -> String {
@@ -42,8 +42,9 @@ public enum Tools {
 
     public static func has(_ tool: String) -> Bool { (try? find(tool)) != nil }
 
-    private final class State: @unchecked Sendable {
+    final class State: @unchecked Sendable {
         private let lock = NSLock()
+        private let processEnvironment: @Sendable () -> [String: String]
         private var shellPath: [String] = []
         private var overridden: [String]?
         private var extra: [String: String] = [:]
@@ -51,15 +52,27 @@ public enum Tools {
         private var places: [String: String] = [:]
         private var all: [String: String]?
 
+        init(processEnvironment: @escaping @Sendable () -> [String: String] = { ProcessInfo.processInfo.environment }) {
+            self.processEnvironment = processEnvironment
+        }
+
         var path: [String] { lock.withLock { paths() } }
+        var home: String { lock.withLock { homeDirectory() } }
         func place(of tool: String) -> String? { lock.withLock { places[tool] } }
         func remember(_ place: String, for tool: String) { lock.withLock { places[tool] = place } }
 
+        private func homeDirectory() -> String {
+            let value = extra["HOME"] ?? processEnvironment()["HOME"]
+            return value?.isEmpty == false ? value! : NSHomeDirectory()
+        }
+
         private func paths() -> [String] {
             if let overridden { return overridden }
-            let home = NSHomeDirectory()
-            let own = (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").map(String.init)
-            let usual = [home + "/.local/bin", "/opt/homebrew/bin", "/usr/local/bin", home + "/.bun/bin", home + "/.cargo/bin", home + "/.opencode/bin", home + "/.claude/local", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+            var home = homeDirectory()
+            while home.count > 1, home.hasSuffix("/") { home.removeLast() }
+            let prefix = home == "/" ? "" : home
+            let own = (processEnvironment()["PATH"] ?? "").split(separator: ":").map(String.init)
+            let usual = [prefix + "/.local/bin", "/opt/homebrew/bin", "/usr/local/bin", prefix + "/.bun/bin", prefix + "/.cargo/bin", prefix + "/.opencode/bin", prefix + "/.claude/local", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
             var seen = Set<String>()
             return (shellPath + own + usual).filter { !$0.isEmpty && seen.insert($0).inserted }
         }
@@ -67,7 +80,7 @@ public enum Tools {
         var environment: [String: String] {
             lock.withLock {
                 if let all { return all }
-                var all = ProcessInfo.processInfo.environment
+                var all = processEnvironment()
                 // Set when this app itself was started by such a tool. It would change what they do.
                 let kept: Set = ["CLAUDE_CONFIG_DIR", "CODEX_HOME"]
                 for key in all.keys where !kept.contains(key) && ["GIT_", "CLAUDE", "CODEX_", "OPENCODE"].contains(where: key.hasPrefix) { all[key] = nil }
@@ -88,10 +101,18 @@ public enum Tools {
 
         func prepare() async {
             guard lock.withLock({ overridden == nil && shellPath.isEmpty }) else { return }
-            let shell = ProcessInfo.processInfo.environment["SHELL"].flatMap { $0.isEmpty ? nil : $0 } ?? "/bin/zsh"
+            let (shell, home, env) = lock.withLock {
+                let rawShell = extra["SHELL"] ?? processEnvironment()["SHELL"]
+                var env = extra
+                let home = homeDirectory()
+                if env["HOME"]?.isEmpty != false { env["HOME"] = home }
+                return (rawShell?.isEmpty == false ? rawShell! : "/bin/zsh", home, env)
+            }
+            var isDirectory: ObjCBool = false
+            let directory = FileManager.default.fileExists(atPath: home, isDirectory: &isDirectory) && isDirectory.boolValue ? home : NSHomeDirectory()
             // Profiles may print things of their own, hence the markers.
             let script = (shell as NSString).lastPathComponent == "fish" ? "printf '\\n<<gitgem:%s>>\\n' (string join : $PATH)" : "printf '\\n<<gitgem:%s>>\\n' \"$PATH\""
-            let ask = Command(shell, ["-l", "-i", "-c", script], in: NSHomeDirectory(), timeout: .seconds(6))
+            let ask = Command(shell, ["-l", "-i", "-c", script], in: directory, environment: env, timeout: .seconds(6))
             guard let text = try? await ask.run().text, let start = text.range(of: "<<gitgem:"), let end = text.range(of: ">>", range: start.upperBound..<text.endIndex) else { return }
             let found = text[start.upperBound..<end.lowerBound].split(separator: ":").map(String.init)
             lock.withLock {

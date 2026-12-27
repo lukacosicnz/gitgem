@@ -7,10 +7,11 @@ final class Database {
 
     /// nil: there is none, or it can't be read right now.
     init?(reading path: String) {
-        guard let name = path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed), FileManager.default.fileExists(atPath: path) else { return nil }
-        // Without these two nobody has it open. SQLite would then create them, and reading it as it is leaves nothing of ours next to it.
-        let isInUse = ["-wal", "-shm"].allSatisfy { FileManager.default.fileExists(atPath: path + $0) }
-        guard sqlite3_open_v2("file:\(name)?mode=ro" + (isInUse ? "" : "&immutable=1"), &handle, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK else {
+        guard FileManager.default.fileExists(atPath: path) else { return nil }
+        let file = URL(fileURLWithPath: path).standardizedFileURL
+        // Without these nobody has it open or left uncheckpointed writes. SQLite would then create them, and reading it as it is leaves nothing of ours next to it.
+        let isInUse = ["-wal", "-shm", "-journal"].contains { FileManager.default.fileExists(atPath: file.path + $0) }
+        guard sqlite3_open_v2(file.absoluteString + "?mode=ro" + (isInUse ? "" : "&immutable=1"), &handle, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK else {
             sqlite3_close(handle)
             handle = nil
             return nil

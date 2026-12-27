@@ -14,7 +14,23 @@ struct Script {
         rm -f -- "$0"
         cd -- \(Self.quoted(folder)) || exit
         export SHELL="${SHELL:-/bin/zsh}"
-        exec "$SHELL" -l -i -c \(Self.quoted(steps))
+        case "${SHELL##*/}" in
+        fish)
+            trap : INT
+            "$SHELL" -l -i -c \(Self.quoted(command))
+            trap - INT
+            exec "$SHELL" -l -i
+            ;;
+        csh|tcsh)
+            trap : INT
+            "$SHELL" -c \(Self.quoted(command))
+            trap - INT
+            exec "$SHELL" -l
+            ;;
+        *)
+            exec "$SHELL" -l -i -c \(Self.quoted(steps))
+            ;;
+        esac
 
         """
     }
