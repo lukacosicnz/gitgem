@@ -57,7 +57,7 @@ struct BranchList: View {
 
     private func delete() {
         let free = Menus.free(rows.names.filter(selection.ids.contains), in: repo)
-        if !free.isEmpty { model.request(.delete(repo.id, branches: free, .local)) }
+        if !free.isEmpty { model.request(.delete(repo.id, branches: free, Menus.deleteScope(free, in: repo))) }
     }
 }
 

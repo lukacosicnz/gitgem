@@ -28,7 +28,7 @@ extension Need {
     func action(in model: AppModel, isShown: Bool, pushes: Bool? = nil) -> Action {
         guard case .commit(let id, var commission) = action else { return action }
         commission.message = Desk.of(model)[id].text(isShown: isShown)
-        if let pushes { commission.pushes = pushes && model.repo(of: id)?.remote != nil }
+        if let pushes { commission.pushes = pushes && model.repo(of: id)?.remote != nil && model.checkout(id)?.head.branch != nil }
         return .commit(id, commission)
     }
 

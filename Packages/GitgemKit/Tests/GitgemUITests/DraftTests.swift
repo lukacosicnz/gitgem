@@ -217,6 +217,20 @@ private func model(_ repo: Repo, message: Settings.MessageSource = .ai) -> (AppM
         #expect(Draft.Occasion(id, nil, in: model) != step)
     }
 
+    @Test func clearsDraftEvenWhenDeskStartedBeforeAnyDraftExisted() async {
+        let (model, _) = model(sampleRepo(count: 3))
+        // On app launch NeedsPage creates Desk before any checkout's Draft is opened.
+        let desk = Desk.of(model)
+        _ = desk.needs
+        try? await Task.sleep(for: .milliseconds(30))
+        let draft = desk[id]
+        draft.type("Mine")
+        draft.include([file("b")], false)
+        // An external commit cleans the checkout without touching model.jobs.
+        model.repos[RepoID("/p/api")]?.checkouts[0].count = 0
+        #expect(await eventually { draft.message.isEmpty && draft.leftOut.isEmpty })
+    }
+
     @Test func eachModelHasItsOwn() {
         let (a, _) = model(sampleRepo()), (b, _) = model(sampleRepo())
         #expect(Desk.of(a) === Desk.of(a) && Desk.of(a) !== Desk.of(b))
@@ -326,6 +340,20 @@ private func model(_ repo: Repo, message: Settings.MessageSource = .ai) -> (AppM
         #expect(plan(sampleRepo(hasRemote: false) { $0.checkouts[0].unpushed = 5 }, []).0.kind == .nothing)
         #expect(plan(sampleRepo { $0.checkouts[0].secrets = [".env"] }, [file(".env", .added, isSecret: true)]).0.kind == .ignore)
     }
+
+    @Test func detachedHeadCannotPush() {
+        let dirty = sampleRepo(count: 1) { $0.checkouts[0].head = .detached("1234567") }
+        let (commit, _, _) = plan(dirty, [file("a")])
+        #expect(commit.kind == .commit && commit.title == "Commit 1" && !commit.commission.pushes && !commit.isReadyLocally)
+
+        let clean = sampleRepo(count: 0) {
+            $0.checkouts[0].head = .detached("1234567")
+            $0.checkouts[0].unpushed = 2
+        }
+        let (nothing, _, _) = plan(clean, [])
+        #expect(nothing.kind == .nothing && !nothing.isPossible)
+        #expect(AllDone(clean.checkouts[0], hasRemote: true).text == "Nothing to commit")
+    }
 }
 
 @Suite struct NeedActionTests {
@@ -361,6 +389,11 @@ private func model(_ repo: Repo, message: Settings.MessageSource = .ai) -> (AppM
 
     @Test func onlyReposWithARemoteArePushed() throws {
         let (model, _) = model(sampleRepo(hasRemote: false, count: 3)), need = try need(model)
+        #expect(need.action(in: model, isShown: false, pushes: true) == .commit(id, Commission(pushes: false)))
+    }
+
+    @Test func detachedHeadIsNotPushedByCommitAll() throws {
+        let (model, _) = model(sampleRepo(count: 3) { $0.checkouts[0].head = .detached("1234567") }), need = try need(model)
         #expect(need.action(in: model, isShown: false, pushes: true) == .commit(id, Commission(pushes: false)))
     }
 

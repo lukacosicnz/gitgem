@@ -126,6 +126,13 @@ import Testing
         // The next one pushes it away.
         bench.document.scroll(to: CGPoint(x: 0, y: layout.top(ofHunk: 1) - 10))
         #expect(header?.frame.minY == layout.top(ofHunk: 1) - 26)
+        // Hit testing and hunk menus match the visible headers while hunk 1 pushes hunk 0 upward.
+        bench.document.hunkMenu = { hunk in [MenuEntry("Discard \(hunk.id)") {}] }
+        let above = CGPoint(x: 100, y: layout.top(ofHunk: 1) - 5), below = CGPoint(x: 100, y: layout.top(ofHunk: 1) + 5)
+        #expect(bench.document.spot(at: above) == .header(hunk: 0))
+        #expect(bench.document.spot(at: below) == .header(hunk: 1))
+        #expect(bench.document.hunk(at: below) == 1)
+        #expect(NSMenu(bench.document.menuEntries(at: below)).items.map(\.title) == ["Discard 1"])
     }
 
     @Test func menuOfAHunk() {

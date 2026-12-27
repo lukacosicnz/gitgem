@@ -197,8 +197,8 @@ private struct SyncButton: View {
         if let job { JobStatus(job: job) { model.request(job.action) }.frame(maxWidth: 260, alignment: .trailing) } else if repo.remote == nil {
             PushButton("Publish…", height: 24) { model.prompt = .publish(repo.id) }.disabled(!model.isGitHubReady)
         } else {
-            let behind = checkout.upstream?.behind ?? 0
-            let (title, action): (String, Action) = checkout.upstream?.isRewritten == true ? checkout.pushing : behind > 0 ? ("Pull \(behind.grouped)", .pull(checkout.id, rebase: false)) : checkout.unpushed > 0 ? ("Push \(checkout.unpushed.grouped)", .push(checkout.id)) : ("Fetch", .fetch([repo.id]))
+            let canPush = checkout.head.branch != nil, behind = canPush ? checkout.upstream?.behind ?? 0 : 0
+            let (title, action): (String, Action) = canPush && checkout.upstream?.isRewritten == true ? checkout.pushing : behind > 0 ? ("Pull \(behind.grouped)", .pull(checkout.id, rebase: false)) : canPush && checkout.unpushed > 0 ? ("Push \(checkout.unpushed.grouped)", .push(checkout.id)) : ("Fetch", .fetch([repo.id]))
             SplitButton(title, height: 24) { model.request(action) } menu: { Menus(model).fetch(checkout) }
         }
     }

@@ -223,6 +223,60 @@ struct NextStepTests {
         await bench.settle()
         #expect(commands.primary?.isEnabled == false)
     }
+
+    @Test func remoteOnlyBranchesUseLocalAndRemoteDeleteAcrossCommandsKeysAndMenus() async throws {
+        let commands = Commands(), found = WindowReader.Found()
+        let repoID = RepoID("/tmp/remote-only-repo"), mainID = CheckoutID("/tmp/remote-only-repo")
+        let remoteOnly = Branch(name: "remote-only", tip: "r1", date: .now, isLocal: false, ahead: 1, remote: .present(ahead: 0, behind: 0), merge: .clean)
+        let localOnly = Branch(name: "local-only", tip: "l1", date: .now, isLocal: true, ahead: 1, remote: .none, merge: .clean)
+        let repo = Repo(id: repoID, name: "repo", group: "", remote: Remote(name: "origin", url: "https://github.com/a/b", slug: "a/b"), trunkRef: "origin/main",
+                        checkouts: [Checkout(id: mainID, repo: repoID, name: "repo", head: .branch("main"))], branches: [remoteOnly, localOnly], stages: [], fetched: nil, revision: 1)
+        let bench = Bench(repo, size: CGSize(width: 1000, height: 600)) { model in
+            model.open(mainID)
+            return BranchesTab(checkout: repo.checkouts[0]).environment(commands).background(WindowReader(found: found))
+        }
+        await bench.until { commands.primary != nil && found.window != nil }
+
+        func dismissQuestion() { if let question = bench.model.question { bench.model.answer(question, .no) } }
+
+        // Single-branch Delete menu disables Delete Local for remote-only branches.
+        let singleMenu = Menus(bench.model).delete(BranchKey(repo.id, "remote-only"))
+        #expect(singleMenu.first { $0.title == "Delete Local" }?.isEnabled == false)
+        #expect(singleMenu.first { $0.title == "Delete Local & GitHub" }?.isEnabled == true)
+
+        // Multi-branch Delete menu filters Delete Local to local branches only.
+        let mixedMenu = Menus(bench.model).delete(["remote-only", "local-only"], in: repo)
+        #expect(mixedMenu.first { $0.title == "Delete Local" }?.badge == "1")
+        #expect(mixedMenu.first { $0.title == "Delete Local" }?.isEnabled == true)
+        mixedMenu.first { $0.title == "Delete Local" }?.action?()
+        #expect(bench.model.confirming == .delete(repo.id, branches: ["local-only"], .local))
+        dismissQuestion()
+
+        let onlyRemoteMenu = Menus(bench.model).delete(["remote-only"], in: repo)
+        #expect(onlyRemoteMenu.first { $0.title == "Delete Local" }?.isEnabled == false)
+
+        // Focus the branch list reliably even when other tests run concurrently.
+        bench.model.isSearching = true
+        #expect(await bench.until { bench.buttons.contains("End Search") })
+        #expect(await bench.press("End Search"))
+
+        // Pressing Delete on a remote-only branch requests .localAndRemote (not .local).
+        let window = try #require(found.window)
+        window.type(String(UnicodeScalar(NSBackspaceCharacter)!))
+        await bench.settle()
+        #expect(bench.model.confirming == .delete(repo.id, branches: ["remote-only"], .localAndRemote))
+        dismissQuestion()
+
+        // Selecting both branches and invoking multi-select command or DeleteButton requests .localAndRemote.
+        _ = window.firstResponder?.tryToPerform(#selector(NSResponder.selectAll(_:)), with: nil)
+        #expect(await bench.until { commands.primary?.title == "Delete 2" && commands.primary?.isEnabled == true })
+        commands.primary?.run()
+        #expect(bench.model.confirming == .delete(repo.id, branches: ["remote-only", "local-only"], .localAndRemote))
+        dismissQuestion()
+        #expect(await bench.until { bench.buttons.contains("Delete 2") })
+        #expect(await bench.press("Delete 2"))
+        #expect(bench.model.confirming == .delete(repo.id, branches: ["remote-only", "local-only"], .localAndRemote))
+    }
 }
 
 struct ConflictSideTests {

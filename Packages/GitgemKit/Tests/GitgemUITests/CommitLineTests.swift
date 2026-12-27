@@ -79,6 +79,13 @@ private typealias Ink = LineRow.Ink
         // Then a click says how far, instead of what to promote.
         #expect(sample().pick(commit: 7, after: .backTo(nil, stage: "dev")) == .backTo("c7", stage: "dev"))
         #expect(sample().pick(commit: 0, after: .backTo(nil, stage: "dev")) == .upTo("c0", stage: "dev"))
+        // Rolling back an earlier stage stays on that stage even past where production is.
+        let tied = sample(waiting: 0, positions: [0, 2, 2])
+        #expect(tied.pick(commit: 4, after: .backTo(nil, stage: "dev")) == .backTo("c4", stage: "dev"))
+        let tiedRows = tied.rows(range: tied.range(.backTo(nil, stage: "dev")))
+        #expect(tied.step(1, in: tiedRows, from: .backTo(nil, stage: "dev"))?.pick == .backTo("c4", stage: "dev"))
+        let ahead = sample(positions: [0, 6, 3])
+        #expect(ahead.pick(commit: 7, after: .backTo(nil, stage: "dev")) == .backTo("c7", stage: "dev"))
     }
 
     @Test func picksThatNoLongerFitAreForgotten() {

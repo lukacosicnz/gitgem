@@ -52,7 +52,7 @@ struct Menus {
 
     /// Next to Commit & Push. `commission` has the chosen files and the message.
     func commit(_ checkout: Checkout, _ commission: Commission = Commission()) -> [MenuEntry] {
-        let hasRemote = model.repo(of: checkout.id)?.remote != nil
+        let hasRemote = model.repo(of: checkout.id)?.remote != nil, canPush = hasRemote && checkout.head.branch != nil
         func with(_ change: (inout Commission) -> Void) -> Commission {
             var copy = commission
             change(&copy)
@@ -65,12 +65,12 @@ struct Menus {
         if checkout.count == 0, !checkout.leftOut.isEmpty { return leftOut(checkout) }
         var entries: [MenuEntry] = []
         if checkout.count > 0 {
-            if hasRemote { entries.append(.run("Commit & Push", .commit(checkout.id, with { $0.pushes = true }), in: model, key: .init("\r"))) }
+            if canPush { entries.append(.run("Commit & Push", .commit(checkout.id, with { $0.pushes = true }), in: model, key: .init("\r"))) }
             entries.append(.run("Commit", .commit(checkout.id, with { $0.pushes = false }), in: model, key: .init("\r", [.command, .shift])))
             entries.append(MenuEntry("Commit to New Branch…") { model.prompt = .commitToBranch(checkout.id, with { $0.pushes = hasRemote }) })
             if case .branch = checkout.head { entries.append(.run("Amend Last Commit", .commit(checkout.id, with { $0.pushes = false; $0.amends = true }), in: model)) }
         }
-        if hasRemote, checkout.unpushed > 0 { entries.append(.run("Push", .push(checkout.id), in: model, badge: "\(checkout.unpushed)", key: .init("p", [.command, .shift]))) }
+        if canPush, checkout.unpushed > 0 { entries.append(.run("Push", .push(checkout.id), in: model, badge: "\(checkout.unpushed)", key: .init("p", [.command, .shift]))) }
         if !hasRemote { entries.append(MenuEntry("Publish to GitHub…", isEnabled: model.isGitHubReady) { model.prompt = .publish(checkout.repo) }) }
         entries.append(.divider)
         if checkout.count > 0 {
@@ -94,11 +94,11 @@ struct Menus {
 
     /// Next to Fetch.
     func fetch(_ checkout: Checkout) -> [MenuEntry] {
-        let repo = model.repo(of: checkout.id), hasRemote = repo?.remote != nil, onBranch = checkout.upstream != nil
+        let repo = model.repo(of: checkout.id), hasRemote = repo?.remote != nil, canPush = hasRemote && checkout.head.branch != nil, onBranch = canPush && checkout.upstream != nil
         return [.run("Fetch", .fetch([checkout.repo]), in: model, key: .init("r"), isEnabled: hasRemote),
-                .run("Pull", .pull(checkout.id, rebase: false), in: model, badge: checkout.upstream.flatMap { $0.behind > 0 ? "\($0.behind)" : nil }, key: .init("l", [.command, .shift]), isEnabled: onBranch),
+                .run("Pull", .pull(checkout.id, rebase: false), in: model, badge: onBranch ? checkout.upstream.flatMap { $0.behind > 0 ? "\($0.behind)" : nil } : nil, key: .init("l", [.command, .shift]), isEnabled: onBranch),
                 .run("Pull with Rebase", .pull(checkout.id, rebase: true), in: model, isEnabled: onBranch),
-                .run("Push", .push(checkout.id), in: model, badge: checkout.unpushed > 0 ? "\(checkout.unpushed)" : nil, key: .init("p", [.command, .shift]), isEnabled: hasRemote),
+                .run("Push", .push(checkout.id), in: model, badge: canPush && checkout.unpushed > 0 ? "\(checkout.unpushed)" : nil, key: .init("p", [.command, .shift]), isEnabled: canPush),
                 .run("Force Push…", .forcePush(checkout.id), in: model, isEnabled: onBranch),
                 .divider,
                 MenuEntry("Open on GitHub", isEnabled: repo?.remote?.slug != nil) { model.engine?.openOnGitHub(checkout.repo, .repo) }]
@@ -157,8 +157,9 @@ struct Menus {
 
     /// Next to Delete, for one merged branch.
     func delete(_ key: BranchKey) -> [MenuEntry] {
-        let isPresent = model.branch(key)?.remote.isPresent == true
-        return [.run("Delete Local", .delete(key.repo, branches: [key.branch], .local), in: model), .run("Delete Local & GitHub", .delete(key.repo, branches: [key.branch], .localAndRemote), in: model, isEnabled: isPresent)]
+        let branch = model.branch(key)
+        return [.run("Delete Local", .delete(key.repo, branches: [key.branch], .local), in: model, isEnabled: branch?.isLocal == true),
+                .run("Delete Local & GitHub", .delete(key.repo, branches: [key.branch], .localAndRemote), in: model, isEnabled: branch?.remote.isPresent == true)]
     }
 
     /// Next to Delete All, for the merged branches of one repo or of many.

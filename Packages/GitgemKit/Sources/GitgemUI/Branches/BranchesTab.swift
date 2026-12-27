@@ -46,7 +46,7 @@ struct BranchesTab: View {
 
     private func commands(_ rows: BranchRows, in repo: Repo) -> PageCommands {
         if selection.ids.count > 1 {
-            let free = Menus.free(rows.names.filter(selection.ids.contains), in: repo), delete = Action.delete(repo.id, branches: free, .local)
+            let free = Menus.free(rows.names.filter(selection.ids.contains), in: repo), delete = Action.delete(repo.id, branches: free, Menus.deleteScope(free, in: repo))
             let isPossible = model.fullDiff == nil && !free.isEmpty && (model.jobs[delete.job].map { !$0.isBusy && !$0.action.deletes(free, in: repo.id) } ?? true)
             return PageCommands(primary: Command(title: "Delete \(free.count)", isEnabled: isPossible) { model.request(delete) }, secondary: Command(title: "Commit", isEnabled: false) {})
         }
@@ -126,7 +126,7 @@ struct DeleteButton: View {
     var body: some View {
         let free = Menus.free(names, in: repo)
         if !free.isEmpty {
-            SharedJobButton(title: "Delete \(free.count)", action: .delete(repo.id, branches: free, .local), kind: kind, height: height, isOwn: { $0.deletes(free, in: repo.id) }, menu: { Menus(model).delete(free, in: repo) })
+            SharedJobButton(title: "Delete \(free.count)", action: .delete(repo.id, branches: free, Menus.deleteScope(free, in: repo)), kind: kind, height: height, isOwn: { $0.deletes(free, in: repo.id) }, menu: { Menus(model).delete(free, in: repo) })
         }
     }
 }
@@ -164,10 +164,15 @@ extension Menus {
     /// Branches that can be deleted: git refuses while they are checked out.
     static func free(_ names: [String], in repo: Repo) -> [String] { names.filter { repo.branch($0)?.checkout == nil } }
 
+    /// Local when every branch exists here; otherwise also on GitHub so remote-only branches can be deleted.
+    static func deleteScope(_ names: [String], in repo: Repo) -> DeleteScope {
+        names.allSatisfy { repo.branch($0)?.isLocal == true } ? .local : .localAndRemote
+    }
+
     /// For several branches at once.
     func delete(_ names: [String], in repo: Repo) -> [MenuEntry] {
-        let present = names.count { repo.branch($0)?.remote.isPresent == true }
-        return [.run("Delete Local", .delete(repo.id, branches: names, .local), in: model, badge: "\(names.count)"),
+        let local = names.filter { repo.branch($0)?.isLocal == true }, present = names.count { repo.branch($0)?.remote.isPresent == true }
+        return [.run("Delete Local", .delete(repo.id, branches: local, .local), in: model, badge: "\(local.count)", isEnabled: !local.isEmpty),
                 .run("Delete Local & GitHub", .delete(repo.id, branches: names, .localAndRemote), in: model, badge: "\(present)", isEnabled: present > 0)]
     }
 }

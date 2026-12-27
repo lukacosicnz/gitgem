@@ -62,7 +62,7 @@ final class MenuBar {
 
     private var file: NSMenu {
         menu("File", [
-            command("Add Folder…", "o", if: { _ in NSApp.keyWindow?.attachedSheet == nil }) { self.model.askForFolders() },
+            command("Add Folder…", "o", if: { _ in !self.window.hasSheet && NSApp.keyWindow?.attachedSheet == nil && NSApp.keyWindow?.isSheet != true }) { self.model.askForFolders() },
             .separator(),
             system("Close", #selector(NSWindow.performClose), "w"),
         ])
@@ -127,7 +127,10 @@ final class MenuBar {
         /// Something about the checkout in front.
         func about(_ title: String, _ key: String, _ modifiers: NSEvent.ModifierFlags = .command, if isPossible: @escaping (NSMenuItem, Checkout, Repo) -> Bool = { _, _, _ in true }, run: @escaping (Checkout) -> Void) -> NSMenuItem {
             command(title, key, modifiers, if: { item in
-                guard self.window.isReady, let checkout = self.checkout, let repo = self.model.repo(of: checkout.id) else { return false }
+                guard self.window.isReady, let checkout = self.checkout, let repo = self.model.repo(of: checkout.id) else {
+                    item.title = title
+                    return false
+                }
                 return isPossible(item, checkout, repo)
             }) { if let checkout = self.checkout { run(checkout) } }
         }
@@ -146,7 +149,10 @@ final class MenuBar {
             about("Fetch", "r", if: { _, _, repo in repo.remote != nil && isFree(.fetch([repo.id])) }) { self.model.request(.fetch([$0.repo])) },
             command("Fetch All", "r", [.command, .shift], if: { _ in self.window.isReady && self.model.repos.values.contains { $0.remote != nil } && isFree(.fetch([])) }) { self.model.request(.fetch([])) },
             about("Pull", "l", [.command, .shift], if: { _, checkout, _ in checkout.upstream != nil && isFree(.pull(checkout.id, rebase: false)) }) { self.model.request(.pull($0.id, rebase: false)) },
-            about("Push", "p", [.command, .shift], if: { _, checkout, repo in repo.remote != nil && isFree(.push(checkout.id)) }) { self.model.request($0.pushing.action) },
+            about("Push", "p", [.command, .shift], if: { item, checkout, repo in
+                item.title = checkout.pushing.title
+                return repo.remote != nil && checkout.head.branch != nil && isFree(.push(checkout.id))
+            }) { self.model.request($0.pushing.action) },
             .separator(),
             about("New Branch…", "b", [.command, .shift]) { self.model.prompt = .newBranch($0.id) },
             .separator(),
@@ -165,8 +171,9 @@ final class MenuBar {
                 item.title = "Ask \(self.model.ai.agent)…"
                 return self.model.fullDiff == nil
             }) { checkout in
-                if self.model.selected?.id != checkout.id { self.model.open(checkout.id) }
-                self.commands.asking = self.commands.asking == checkout.id ? nil : checkout.id
+                let isHere = self.model.selected?.id == checkout.id
+                if !isHere { self.model.open(checkout.id) }
+                self.commands.asking = isHere && self.commands.asking == checkout.id ? nil : checkout.id
             },
         ])
     }
@@ -204,8 +211,9 @@ final class MenuBar {
         }
         // Its files haven't been on screen yet, so nothing is left out.
         guard checkout.count > 0, checkout.operation == nil else { return nil }
+        let canPush = repo.remote != nil && checkout.head.branch != nil
         let asksForBranch = model.settings.commitButton == .newBranch && checkout.head.branch == repo.trunk
-        let wouldPush = repo.remote != nil && model.settings.commitButton != .commit
+        let wouldPush = canPush && model.settings.commitButton != .commit
         let isFree = model.jobs[.checkout(checkout.id)]?.isBusy != true
         if pushes {
             let commission = Commission(pushes: wouldPush), title = asksForBranch ? "Commit to Branch…" : wouldPush ? "Commit & Push" : "Commit"
