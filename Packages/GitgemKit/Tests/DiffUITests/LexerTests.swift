@@ -222,6 +222,18 @@ nonisolated func painted(_ lines: [String], as name: Language.Name, from start: 
         #expect(painted("x: ] {a: 1}", as: .yaml) == ["«x»t: ] {«a»t: «1»n}"])
     }
 
+    @Test func markdownFencedCSharpAndCppRecognizePunctuatedInfoStrings() {
+        #expect(painted("```c#", "public async Task<string> Run() => $\"{x}\";", "```", as: .markdown)
+            == ["«```c#»s", "«public»k «async»k «Task»t<«string»k> «Run»t() => «$\"{»sx«}\"»s;", "«```»s"])
+        #expect(painted("```c++", "uint32_t x = 1;", "```", as: .markdown)
+            == ["«```c++»s", "«uint32_t»t x = «1»n;", "«```»s"])
+    }
+
+    @Test func cppRawStringsRejectCharLiteralsAndInvalidDelimiters() {
+        #expect(painted("R'a'; foo(1);", "int x = 2;", as: .c) == ["«R»t'a'; foo(«1»n);", "«int»k x = «2»n;"])
+        #expect(painted("R\"hi\" + foo(1);", "int x = 2;", as: .c) == ["«R»t«\"hi\"»s + foo(«1»n);", "«int»k x = «2»n;"])
+    }
+
     @Test func neverFailsOnBrokenCode() {
         var random = SystemRandomNumberGenerator()
         let parts = ["\"", "'", "`", "${", "}", "{", "(", ")", "<", ">", "</", "/*", "*/", "//", "#", "\"\"\"", "\\", "<<EOF", "EOF", "{%", "%}", "{{", "}}", "$", "@", "é", "🙂", " ", "a", "1", ".", ":", "script", "<script>", "```", "|", "-", "\t", "%w[", "R\"(", "r#\"", "?>", "<?php", "$\"", "\0"]

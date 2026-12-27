@@ -42,7 +42,7 @@ struct SourcePane<Title: View, Actions: View, Above: View>: View {
         let changes = source == nil ? nil : reading.value
         VStack(spacing: 0) {
             HStack(spacing: 7) {
-                title(changes).layoutPriority(1)
+                title(reading.key == source ? changes : nil).layoutPriority(1)
                 Spacer(minLength: 0)
                 if let source { DiffControls(source: source, path: picked?.source == source ? picked?.path : nil) }
                 actions
@@ -64,7 +64,7 @@ struct SourcePane<Title: View, Actions: View, Above: View>: View {
         .task(id: Load(source: source, revision: revision)) { await load() }
         // Whoever walks through the files on the whole window finds the last one selected here.
         .onChange(of: model.fullDiff) { _, full in if let full, full.source == reading.key { picked = full } }
-        .pageCommands { PageCommands(diff: source != nil && reading.value?.files.isEmpty == false && picked?.source == reading.key ? picked : nil) }
+        .pageCommands { PageCommands(diff: source != nil && reading.key == source && reading.value?.files.isEmpty == false && picked?.source == source ? picked : nil) }
     }
     private struct Load: Hashable { let source: DiffSource?, revision: Int }
 

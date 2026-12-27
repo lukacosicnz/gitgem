@@ -47,8 +47,8 @@ struct BranchesTab: View {
     private func commands(_ rows: BranchRows, in repo: Repo) -> PageCommands {
         if selection.ids.count > 1 {
             let free = Menus.free(rows.names.filter(selection.ids.contains), in: repo), delete = Action.delete(repo.id, branches: free, .local)
-            let isPossible = model.jobs[delete.job].map { !$0.isBusy && !$0.action.deletes(free, in: repo.id) } ?? !free.isEmpty
-            return PageCommands(primary: Command(title: "Delete \(free.count)", isEnabled: isPossible) { model.request(delete) })
+            let isPossible = model.fullDiff == nil && !free.isEmpty && (model.jobs[delete.job].map { !$0.isBusy && !$0.action.deletes(free, in: repo.id) } ?? true)
+            return PageCommands(primary: Command(title: "Delete \(free.count)", isEnabled: isPossible) { model.request(delete) }, secondary: Command(title: "Commit", isEnabled: false) {})
         }
         guard let branch = selection.lead.flatMap(repo.branch) else { return PageCommands() }
         return NextStep(branch, in: repo, model).commands(for: BranchKey(repo.id, branch.name), in: model)

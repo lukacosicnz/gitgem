@@ -20,7 +20,7 @@ struct PinRow: View {
     let open: () -> Void
 
     var body: some View {
-        let count = pin.place == .needs ? model.needs.count : 0, hasNews = pin.place == .activity && model.sessions.contains { $0.end > model.settings.seen }
+        let count = pin.place == .needs ? model.needs.count : 0, hasNews = pin.place == .activity && model.hasUnseenActivity
         Button(action: open) {
             HStack(spacing: 9) {
                 IconTile(pin.icon, pin.tone)

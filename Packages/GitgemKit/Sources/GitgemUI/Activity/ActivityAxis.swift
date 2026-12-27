@@ -36,9 +36,10 @@ nonisolated struct ActivityAxis: Hashable {
         let end = max(last, start.addingTimeInterval(3600))
         self.end = end
         // By the clock: on the day it changes, noon still is where the label says so.
-        ticks = (from...(from + room + 1)).compactMap { index in
+        let pad = Int((3600 / length).rounded(.up)), lower = max(0, from - pad), upper = Int(((end.timeIntervalSince(whole.start) + 3600) / length).rounded(.up))
+        ticks = (lower...max(lower, upper)).compactMap { index in
             let minutes = index * best, day = calendar.date(byAdding: .day, value: minutes / 1440, to: whole.start) ?? whole.start
-            guard let date = calendar.date(bySettingHour: minutes / 60 % 24, minute: minutes % 60, second: 0, of: day) else { return nil }
+            guard let date = calendar.date(bySettingHour: minutes / 60 % 24, minute: minutes % 60, second: 0, of: day, matchingPolicy: .strict) else { return nil }
             return date >= start && date <= end ? Tick(date: date, isDay: false, hasMinutes: best % 60 != 0) : nil
         }
     }

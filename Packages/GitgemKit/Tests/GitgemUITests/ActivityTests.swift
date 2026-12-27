@@ -123,6 +123,21 @@ private let now = time(14, 12)
         #expect(hours(axis(from: time(0, 5, day: 25, month: 10), now: end)) == ["0:0", "3:0", "6:0", "9:0", "12:0", "15:0"])
     }
 
+    @Test func dstTransitionsProduceUniqueTicksAcrossRange() {
+        // On 29 March 2026 in Europe/Zagreb the clock springs forward from 2:00 to 3:00.
+        let morning = axis(from: time(0, 5, day: 29, month: 3), now: time(6, day: 29, month: 3))
+        #expect(Set(morning.ticks).count == morning.ticks.count)
+        #expect(hours(morning) == ["0:0", "1:0", "3:0", "4:0", "5:0", "6:0"])
+
+        let across = axis(from: time(1, 40, day: 29, month: 3), now: time(3, 20, day: 29, month: 3))
+        #expect(Set(across.ticks).count == across.ticks.count)
+        #expect(hours(across).contains("3:0") && hours(across).contains("3:20"))
+
+        // On 25 October 2026 (25-hour fall-back day), a window after the fallback still starts at its hour.
+        let afternoon = axis(from: time(10, 5, day: 25, month: 10), now: time(14, day: 25, month: 10))
+        #expect(hours(afternoon) == ["10:0", "11:0", "12:0", "13:0", "14:0"])
+    }
+
     @Test func places() {
         let axis = axis(from: time(0, 12), now: time(12))
         #expect(axis.place(time(6)) == 0.5 && axis.place(time(20, day: 25)) == 0 && axis.place(time(15)) == 1)

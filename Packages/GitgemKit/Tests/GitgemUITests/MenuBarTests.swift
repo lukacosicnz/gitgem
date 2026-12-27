@@ -140,4 +140,36 @@ import Testing
         #expect(!enabled("Repo").contains { $0.hasPrefix("Commit") })
         #expect(!enabled("View").contains("Full-Screen Diff"))
     }
+
+    @Test func fullScreenDiffDisablesFallbackCommitCommands() {
+        model.open(id)
+        model.fullDiff = FullDiff(source: .working(id), path: "a.swift")
+        #expect(!enabled("Repo").contains { $0.hasPrefix("Commit") })
+        press("\r")
+        press("\r", [.command, .shift])
+        #expect(engine.ran.isEmpty)
+    }
+
+    @Test func fallbackCommitRespectsCommitButtonSetting() {
+        model.open(id)
+        // Before draft.files loads, .commit must not push and ⇧⌘↩ must stay off.
+        model.settings.commitButton = .commit
+        #expect(items("Repo")[0].title == "Commit" && items("Repo")[0].isEnabled && !items("Repo")[1].isEnabled)
+        press("\r")
+        #expect(engine.ran == [.commit(id, Commission(pushes: false))])
+
+        // Before draft.files loads, .newBranch on trunk must prompt instead of committing straight to main.
+        model.settings.commitButton = .newBranch
+        #expect(items("Repo")[0].title == "Commit to Branch…" && items("Repo")[0].isEnabled && items("Repo")[1].isEnabled)
+        press("\r")
+        #expect(model.prompt == .commitToBranch(id, Commission(pushes: true)) && engine.ran.count == 1)
+        model.prompt = nil
+        press("\r", [.command, .shift])
+        #expect(engine.ran.last == .commit(id, Commission(pushes: false)))
+
+        // After draft.files loads on a local repo with .newBranch on trunk, ⇧⌘↩ still commits directly.
+        model.repos[repo]?.remote = nil
+        Desk.of(model)[id].list(ChangedFiles(ChangeSet([FileChange(path: "a.swift", kind: .modified)])))
+        #expect(items("Repo")[0].title == "Commit 1 to Branch…" && items("Repo")[1].isEnabled)
+    }
 }

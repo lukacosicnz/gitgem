@@ -137,8 +137,8 @@ private struct LineRowView: View {
     }
     /// The repo knows what became of an action a moment before its line is read again.
     private func move(_ index: Int) -> StageMove? {
-        guard let current = repo.stages.first(where: { $0.name == line.stages[index].name }), current != line.stages[index] else { return line.move(index, range) }
-        return StageMove(current)
+        guard index > 0, let current = repo.stages.dropFirst().first(where: { $0.name == line.stages[index].name }) else { return nil }
+        return line.move(of: current, range)
     }
     private func state(of stage: Stage) -> String {
         let check: String? = switch stage.check {

@@ -367,4 +367,17 @@ import Testing
         let tail = document.accessibilityArrayAttributeValues(.children, index: 5, maxCount: .max)
         #expect(tail.count == 51 - 5)
     }
+
+    @Test func selectAllInSplitModeFallsBackToPopulatedColumn() {
+        let deleted = Bench(sample("-one\n-two"), .split)
+        deleted.key("a", .command)
+        #expect(deleted.document.selection?.column == 0)
+        #expect(deleted.selected == "one\ntwo")
+
+        let added = Bench(sample("+one\n+two"), .split)
+        added.click(added.point(row: 1, character: 0, column: 0))
+        added.key("a", .command)
+        #expect(added.document.selection?.column == 1)
+        #expect(added.selected == "one\ntwo")
+    }
 }

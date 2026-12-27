@@ -167,6 +167,13 @@ import Testing
         #expect(rows(bench) == ["team/api, Add dates", "team/api, Fix login"])
     }
 
+    @Test func hiddenRepoUnseenSessionsDoNotShowMarkAsSeen() async {
+        let unseenHidden = Self.session("Secret work", 0.005, in: Self.web)
+        let seenVisible = Self.session("Old work", 1.0, in: Self.api)
+        let bench = await bench([unseenHidden, seenVisible], seenHoursAgo: 0.5) { $0.settings.rules[Self.web] = RepoRule(isHidden: true) }
+        #expect(!bench.buttons.contains("Mark as Seen"))
+    }
+
     @Test func theMenuBarIsAboutTheSelectedSession() async {
         let commands = Commands()
         let bench = Bench(Self.repo(Self.api)) { model in

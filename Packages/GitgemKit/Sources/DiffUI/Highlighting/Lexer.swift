@@ -556,13 +556,15 @@ nonisolated struct LineLexer {
             }
         }
         if language.has(.cStrings), length <= 3, mark != "#", prefix.allSatisfy({ "LuU8R".utf8.contains($0) }) {
-            if prefix.last == "R", let paren = find([UInt8(ascii: "(")], from: at) {
-                let delimiter = Array(bytes[(at + 1)..<paren])
-                take(to: paren + 1, .string, from: start)
-                frames.append(.until([UInt8(ascii: ")")] + delimiter + [UInt8(ascii: "\"")], .string))
-                return true
+            if prefix.last == "R", mark == "\"", let paren = find([UInt8(ascii: "(")], from: at + 1) {
+                let delimiter = bytes[(at + 1)..<paren]
+                if delimiter.count <= 16, delimiter.allSatisfy({ $0 > 32 && $0 != "\"" && $0 != ")" && $0 != "\\" }) {
+                    take(to: paren + 1, .string, from: start)
+                    frames.append(.until([UInt8(ascii: ")")] + Array(delimiter) + [UInt8(ascii: "\"")], .string))
+                    return true
+                }
             }
-            guard let quote = language.quotes.firstIndex(where: { $0.open == [mark] }) else { return false }
+            guard prefix.last != "R", let quote = language.quotes.firstIndex(where: { $0.open == [mark] }) else { return false }
             open(quote, fence: 0, braces: 0, upTo: at + 1, from: start)
             return true
         }

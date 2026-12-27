@@ -170,6 +170,59 @@ struct NextStepTests {
         #expect(NextStep.resolving(done: 1, all: 5).commands(for: key, in: model).primary?.isEnabled == false)
         #expect(NextStep.resolve.commands(for: key, in: model).primary?.title == "Merge with AI")
     }
+
+    @Test func commandsRespectFullDiffBusyStateAndBlockCommitLeak() {
+        let model = AppModel(), repo = SampleRepo.repo([SampleRepo.branch("work", .clean, pull: 30)])
+        model.repos[repo.id] = repo
+        model.clis = [CLI(kind: .claude, state: .ready)]
+        let mergeAction = Action.merge(key, .merge, pushes: true)
+
+        // Busy merge job disables both Merge and Merge Without Pushing.
+        model.jobs[mergeAction.job] = Job(action: mergeAction, phase: .running(nil))
+        let running = NextStep.run(mergeAction, title: "Merge #30", isPossible: true).commands(for: key, in: model)
+        #expect(running.primary?.isEnabled == false && running.secondary?.isEnabled == false)
+        model.jobs = [:]
+
+        // Full-screen diff disables branch actions on both primary and secondary commands.
+        model.fullDiff = FullDiff(source: .branch(repo.id, "work"), path: "a.swift")
+        let hiddenMerge = NextStep.run(mergeAction, title: "Merge #30", isPossible: true).commands(for: key, in: model)
+        #expect(hiddenMerge.primary?.isEnabled == false && hiddenMerge.secondary?.isEnabled == false)
+        #expect(NextStep.resolve.commands(for: key, in: model).primary?.isEnabled == false)
+        model.fullDiff = nil
+
+        // Steps without a secondary branch action block fallback to committing uncommitted files.
+        #expect(NextStep.wait(Job(action: mergeAction, phase: .running(nil))).commands(for: key, in: model).secondary?.isEnabled == false)
+        #expect(NextStep.resolve.commands(for: key, in: model).secondary?.isEnabled == false)
+        #expect(NextStep.resolving(done: 0, all: 1).commands(for: key, in: model).secondary?.isEnabled == false)
+        #expect(NextStep.run(.delete(repo.id, branches: ["work"], .local), title: "Delete", isPossible: true).commands(for: key, in: model).secondary?.isEnabled == false)
+    }
+
+    @Test func branchesTabMultiSelectCommandsGuardFullDiffEmptyFreeAndSecondary() async throws {
+        let commands = Commands(), found = WindowReader.Found(), tree = CheckoutID("/tmp/tree")
+        let repo = SampleRepo.repo([SampleRepo.branch("work", .merged, at: tree), SampleRepo.branch("feat", .merged, at: SampleRepo.main)])
+        let bench = Bench(repo) { model in
+            model.open(SampleRepo.main, .branches)
+            // Pre-existing failed delete job for other branches must not enable "Delete 0".
+            let other = Action.delete(repo.id, branches: ["other1", "other2"], .local)
+            model.jobs[other.job] = Job(action: other, phase: .failed(Failure("Failed")))
+            return BranchesTab(checkout: repo.checkouts[0]).environment(commands).background(WindowReader(found: found))
+        }
+        await bench.until { commands.primary != nil && found.window != nil }
+        // Select all branches (both checked out -> 0 free branches).
+        let window = try #require(found.window)
+        _ = window.firstResponder?.tryToPerform(#selector(NSResponder.selectAll(_:)), with: nil)
+        #expect(await bench.until { commands.primary?.title == "Delete 0" })
+        #expect(commands.primary?.isEnabled == false)
+        #expect(commands.secondary?.isEnabled == false)
+
+        // When one branch is free, fullDiff still disables multi-select delete.
+        bench.model.repos[repo.id]?.branches[0].checkout = nil
+        await bench.settle()
+        #expect(commands.primary?.title == "Delete 1" && commands.primary?.isEnabled == true)
+        bench.model.fullDiff = FullDiff(source: .branch(repo.id, "work"), path: "a.swift")
+        await bench.settle()
+        #expect(commands.primary?.isEnabled == false)
+    }
 }
 
 struct ConflictSideTests {

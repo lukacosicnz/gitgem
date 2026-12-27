@@ -181,7 +181,11 @@ private struct TrackRow: View {
 
     @ViewBuilder private func track(_ places: [Int]) -> some View {
         let line = isSelected ? desk.lines[repo.id] : nil, range = isSelected ? desk.range(in: repo.id) : nil
-        let pickedStage = range.flatMap { range in line.flatMap { $0.stages.indices.contains(range.stage) ? $0.stages[range.stage].name : nil } }
+        let pickedStage: String? = range.flatMap { range in
+            guard let line, line.stages.indices.contains(range.stage) else { return nil }
+            let stage = line.stages[range.stage]
+            return repo.stages.dropFirst().contains(stage) ? stage.name : nil
+        }
         ForEach(0..<columns.titles.count, id: \.self) { column in
             // The stage that this piece of the line leads to. It may be further on, when a repo has fewer than others.
             let stage = places.firstIndex { $0 >= column } ?? 0, isHere = places.contains(column), tone = tone(stage, range, pickedStage: pickedStage)
@@ -217,7 +221,8 @@ private struct TrackRow: View {
     }
 
     @ViewBuilder private func button(_ stage: Int, _ range: LineRange?) -> some View {
-        let name = repo.stages[stage].name, move = desk.lines[repo.id].flatMap { line in isSelected ? line.index(of: name).flatMap { line.move($0, range) } : nil } ?? StageMove(repo.stages[stage])
+        let current = repo.stages[stage], name = current.name
+        let move = isSelected ? desk.lines[repo.id]?.move(of: current, range) ?? StageMove(current) : StageMove(current)
         let job = StageButton.job(of: name, in: repo.id, before: move, model)
         // The line ends at whatever is on it, also where that lets something shine through.
         StageButton(repo: repo, stage: name, move: move, desk: desk, isShort: true)
