@@ -313,10 +313,15 @@ extension Workbench {
                 let words = line.split(separator: " ", maxSplits: 1)
                 taken[String(words[1])] = String(words[0])
             }
-            func isFree(_ ref: String) -> Bool { !taken.keys.contains { $0 == ref || $0.hasPrefix(ref + "/") || ref.hasPrefix($0 + "/") } }
+            // Loose refs live on macOS's case-insensitive filesystem, so "Feat" also blocks "feat" and "feat/x".
+            let lowered = taken.map { (ref: $0.key.lowercased(), commit: $0.value) }
+            func isFree(_ ref: String) -> Bool {
+                let target = ref.lowercased()
+                return !lowered.contains { $0.ref == target || $0.ref.hasPrefix(target + "/") || target.hasPrefix($0.ref + "/") }
+            }
             var ref = "refs/gitgem/\(kind)/\(rest)", number = 1
             while !isFree(ref) {
-                if taken[ref] == commit { return nil }
+                if lowered.contains(where: { $0.ref == ref.lowercased() && $0.commit == commit }) { return nil }
                 number += 1
                 // Without folders, because "feat" may be what is in the way of "feat/x".
                 ref = "refs/gitgem/\(kind)/\(rest.replacingOccurrences(of: "/", with: "-")).\(number)"

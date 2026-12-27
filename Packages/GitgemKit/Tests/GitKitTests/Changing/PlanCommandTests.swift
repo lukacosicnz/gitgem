@@ -70,6 +70,77 @@ struct PlanCommandTests {
         }
     }
 
+    @Test func refspecsBlockDwimGitgemAndStashRevs() {
+        for blocked in [
+            "git push origin gitgem/discarded/1:refs/heads/leaked",
+            "git push origin gitgem/undo/main:refs/heads/leaked",
+            "git push origin gitgem/deleted/feat^0:refs/heads/leaked",
+            "git push origin main:gitgem/x",
+            "git fetch . gitgem/discarded/1:refs/heads/leaked",
+            "git push origin stash^0:refs/heads/leaked",
+            "git push origin stash~0:refs/heads/leaked",
+            "git push origin stash^{commit}:refs/heads/leaked",
+            "git push origin refs/stash^0:refs/heads/leaked",
+            "git fetch . stash^0:refs/heads/leaked",
+            "git push origin GITGEM/discarded/1:refs/heads/leaked1",
+            "git push origin STASH:refs/heads/leaked2",
+            "git push origin REFS/GITGEM/discarded/1:refs/heads/leaked3",
+            "git push origin Stash^0:refs/heads/leaked4",
+            "git push origin REFS/STASH:refs/heads/leaked5",
+        ] {
+            #expect(arguments(blocked) == nil, "\(blocked)")
+        }
+        for allowed in [
+            "git push origin feat/stash:refs/heads/feat/stash",
+            "git push origin feat/gitgem:refs/heads/feat/gitgem",
+            "git push origin my-stash",
+            "git push origin gitgem-ui",
+        ] {
+            #expect(arguments(allowed) != nil, "\(allowed)")
+        }
+    }
+
+    @Test func cleanBlocksNegatedExcludePatterns() {
+        for blocked in [
+            "git clean -fd -e '!.env'",
+            "git clean -fd -e '!*'",
+            "git clean -fd --exclude=!.env",
+            "git clean -fd -e*.tmp -e!.env",
+        ] {
+            #expect(arguments(blocked) == nil, "\(blocked)")
+        }
+        #expect(arguments("git clean -fd -e '*.log'") != nil)
+    }
+
+    @Test func configReadingAllowsScopeFlagsBeforeAction() throws {
+        for allowed in [
+            "git config --local --list",
+            "git config --global --list",
+            "git config --local --get user.name",
+            "git config --global --get user.name",
+            "git config --show-origin --get remote.origin.url",
+            "git config --local --get-regexp '^branch\\.'",
+        ] {
+            let plan = try #require(PlanCommand.words(in: allowed).flatMap(PlanCommand.init), "\(allowed)")
+            #expect(plan.isReading, "\(allowed)")
+        }
+        let writePlan = try #require(PlanCommand.words(in: "git config --local user.name foo").flatMap(PlanCommand.init))
+        #expect(!writePlan.isReading)
+        for blocked in [
+            "git config --local --get --unset core.hooksPath",
+            "git config --file=/etc/passwd --list",
+            "git config edit --list",
+            "git config --local core.hooksPath /evil --get",
+            "git config --global core.sshCommand pwned --list",
+            "git config --local core.fsmonitor ./evil -l",
+            "git config --local core.hooksPath --local",
+            "git config --local core.hooksPath --",
+            "git config --local --list core.hooksPath /evil",
+        ] {
+            #expect(arguments(blocked) == nil, "\(blocked)")
+        }
+    }
+
     // MARK: What would run something else
 
     @Test(arguments: [
