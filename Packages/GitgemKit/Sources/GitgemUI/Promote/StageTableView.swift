@@ -180,10 +180,11 @@ private struct TrackRow: View {
     }
 
     @ViewBuilder private func track(_ places: [Int]) -> some View {
-        let range = isSelected ? desk.range(in: repo.id) : nil
+        let line = isSelected ? desk.lines[repo.id] : nil, range = isSelected ? desk.range(in: repo.id) : nil
+        let pickedStage = range.flatMap { range in line.flatMap { $0.stages.indices.contains(range.stage) ? $0.stages[range.stage].name : nil } }
         ForEach(0..<columns.titles.count, id: \.self) { column in
             // The stage that this piece of the line leads to. It may be further on, when a repo has fewer than others.
-            let stage = places.firstIndex { $0 >= column } ?? 0, isHere = places.contains(column), tone = tone(stage, range)
+            let stage = places.firstIndex { $0 >= column } ?? 0, isHere = places.contains(column), tone = tone(stage, range, pickedStage: pickedStage)
             if column > 0 {
                 ZStack {
                     TrackLine(tone: tone).allowsHitTesting(false)
@@ -206,9 +207,9 @@ private struct TrackRow: View {
         }
     }
 
-    private func tone(_ stage: Int, _ range: LineRange?) -> Tone {
+    private func tone(_ stage: Int, _ range: LineRange?, pickedStage: String?) -> Tone {
         let isOpen = repo.stages[stage].waiting > 0 || repo.stages[stage].extra > 0
-        if let range, range.stage == stage {
+        if let range, pickedStage == repo.stages[stage].name {
             if range.kind == .rollBack { return Palette.attentionDot }
             if range.kind == .promote, repo.stages[stage].extra == 0 { return Palette.accentLine }
         }
@@ -216,7 +217,7 @@ private struct TrackRow: View {
     }
 
     @ViewBuilder private func button(_ stage: Int, _ range: LineRange?) -> some View {
-        let name = repo.stages[stage].name, move = desk.lines[repo.id].flatMap { isSelected && $0.stages.indices.contains(stage) ? $0.move(stage, range) : nil } ?? StageMove(repo.stages[stage])
+        let name = repo.stages[stage].name, move = desk.lines[repo.id].flatMap { line in isSelected ? line.index(of: name).flatMap { line.move($0, range) } : nil } ?? StageMove(repo.stages[stage])
         let job = StageButton.job(of: name, in: repo.id, before: move, model)
         // The line ends at whatever is on it, also where that lets something shine through.
         StageButton(repo: repo, stage: name, move: move, desk: desk, isShort: true)

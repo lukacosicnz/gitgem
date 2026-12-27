@@ -173,7 +173,7 @@ struct Menus {
     /// Next to Promote. `commit` nil: all that waits.
     func promote(_ repo: Repo, to stage: String, commit: String? = nil, count: Int, mates: Bool, setMates: @escaping (Bool) -> Void, rollBack: @escaping () -> Void) -> [MenuEntry] {
         guard let index = repo.stages.firstIndex(where: { $0.name == stage }), index > 0 else { return [] }
-        let before = repo.stages[index - 1].name, others = model.settings.rule(for: repo.id).mates.compactMap { model.repos[$0] }.filter { ($0.stages.first { $0.name == stage }?.waiting ?? 0) > 0 }
+        let before = repo.stages[index - 1].name, others = model.settings.rule(for: repo.id).mates.compactMap { model.repos[$0] }.filter { $0.stages.first { $0.name == stage }.map { $0.waiting > 0 && $0.extra == 0 } == true }
         let marks = !others.isEmpty
         var entries: [MenuEntry] = [.run("\(before) → \(stage)", .promote(Promotion(repo.id, from: before, to: stage, commit: commit)), in: model, badge: "\(count)", isOn: marks ? false : nil)]
         let earlier = repo.stages[1..<index].reduce(0) { $0 + $1.waiting }
@@ -190,7 +190,8 @@ struct Menus {
 
     /// Next to Merge Back.
     func mergeBack(_ repo: Repo, _ stage: Stage) -> [MenuEntry] {
-        let index = repo.stages.firstIndex { $0.name == stage.name } ?? 1, before = repo.stages[max(0, index - 1)].name, key = BranchKey(repo.id, stage.name), solving = Solving(stage, of: repo.id, model)
+        guard let index = repo.stages.firstIndex(where: { $0.name == stage.name }), index > 0 else { return [] }
+        let before = repo.stages[index - 1].name, key = BranchKey(repo.id, stage.name), solving = Solving(stage, of: repo.id, model)
         // Another one can have a try as well, also after the first.
         let tools = solving == nil ? [] : tools { model.solve(key, with: model.settings.choice(of: $0)) }
         return (tools.isEmpty ? [] : [MenuEntry(Solving.title, children: tools), .divider]) + (solving == .open ? [] : [.run("Merge into \(repo.trunk)", .mergeBack(repo.id, stage: stage.name, cherryPicks: false), in: model)]) + [
@@ -232,7 +233,7 @@ struct Menus {
     /// The branches one can switch to, from the repo bar.
     func branches(_ checkout: Checkout) -> [MenuEntry] {
         guard let repo = model.repo(of: checkout.id) else { return [] }
-        let names = Set(repo.stages.map(\.name) + [repo.trunk]), fixed = repo.branches.filter { names.contains($0.name) && $0.isLocal }.sorted { a, _ in a.name == repo.trunk }
+        let names = Set(repo.stages.map(\.name) + [repo.trunk]), fixed = repo.branches.filter { names.contains($0.name) && $0.isLocal }.sorted { a, b in a.name == repo.trunk && b.name != repo.trunk }
         let recent = repo.unmerged.prefix(12)
         func entry(_ branch: Branch) -> MenuEntry { .run(branch.name, .switchTo(checkout.id, branch: branch.name), in: model, isOn: checkout.head.branch == branch.name, isEnabled: branch.checkout == nil || branch.checkout == checkout.id) }
         return fixed.map(entry) + [.divider] + recent.map(entry) + [.divider, MenuEntry("New Branch…", isOn: false) { model.prompt = .newBranch(checkout.id) }]

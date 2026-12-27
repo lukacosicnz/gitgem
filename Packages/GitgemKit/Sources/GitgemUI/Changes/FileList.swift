@@ -117,7 +117,7 @@ struct FileList: View {
             let files = selected(lines)
             return files.isEmpty ? [] : Menus(model).files(files, in: checkout.id)
         }
-        let index = Int((view.bounds.maxY - view.convert(event.locationInWindow, from: nil).y) / Metrics.row)
+        let index = Int(((view.bounds.maxY - view.convert(event.locationInWindow, from: nil).y) / Metrics.row).rounded(.down))
         guard lines.indices.contains(index) else { return [] }
         switch lines[index] {
         case .conflicts, .large, .secrets: return []

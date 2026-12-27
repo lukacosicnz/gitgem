@@ -7,7 +7,11 @@ nonisolated extension LineLexer {
             let byte = bytes[at]
             if byte <= 32 { at += 1; continue }
             // The two slashes in url(https://…) aren't a comment.
-            if byte == "/" ? peek(1) == "*" || at == 0 || bytes[at - 1] <= 32 || bytes[at - 1] == ";" : byte == "\"" || byte == "'", startComment(language) || startString(language) { return }
+            if byte == "/" ? peek(1) == "*" || at == 0 || bytes[at - 1] <= 32 || bytes[at - 1] == ";" : byte == "\"" || byte == "'" {
+                let before = at
+                if startComment(language) || startString(language) { return }
+                if at != before { continue }
+            }
             switch byte {
             case "@", "!": take(to: endOfName(at + 1), .keyword)
             case "#":
@@ -68,7 +72,9 @@ nonisolated extension LineLexer {
         while at < end {
             let byte = bytes[at]
             if byte <= 32 { at += 1; continue }
+            let before = at
             if startComment(language) || startString(language) { return }
+            if at != before { continue }
             switch byte {
             case "|", ">":
                 // A text that follows in the next lines.
@@ -86,7 +92,7 @@ nonisolated extension LineLexer {
                 at = nextInk(at + 1)
                 if flows > 0 { takeKey() }
             case "}", "]":
-                flows -= 1
+                flows = max(0, flows - 1)
                 at += 1
             case ":": at += 1
             default:
@@ -156,7 +162,9 @@ nonisolated extension LineLexer {
         while at < end {
             let byte = bytes[at]
             if byte <= 32 { at += 1; continue }
+            let before = at
             if startComment(language) || startString(language) { return }
+            if at != before { continue }
             if byte == "$" { variable(Language[.shell]); continue }
             let start = at
             while at < end, bytes[at] > 32, bytes[at] != ",", bytes[at] != "]", bytes[at] != "}", bytes[at] != "[", bytes[at] != "{", bytes[at] != "=" { at += 1 }

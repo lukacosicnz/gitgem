@@ -232,7 +232,7 @@ private struct CodeLines: View {
 
     /// Colored in one piece, since a comment may go over several lines.
     private var colored: [(depth: Int, text: AttributedString)] {
-        CodeText.colored(lines.joined(separator: "\n"), path: path).split(separator: "\n").map { line in
+        CodeText.colored(lines.joined(separator: "\n"), path: path).splitLines().map { line in
             let depth = line.characters.prefix { $0 == " " }.count
             return (depth, AttributedString(line[line.index(line.startIndex, offsetByCharacters: depth)...]))
         }
@@ -240,12 +240,12 @@ private struct CodeLines: View {
 }
 
 private extension AttributedString {
-    /// Like `split` of a string, without leaving out empty lines.
-    func split(separator: Character) -> [AttributedSubstring] {
+    /// Like `split` of a string, without leaving out empty lines. Splits on LF even after CR.
+    func splitLines() -> [AttributedSubstring] {
         var parts: [AttributedSubstring] = [], start = startIndex
-        while let end = characters[start...].firstIndex(of: separator) {
+        while let end = unicodeScalars[start...].firstIndex(of: "\n") {
             parts.append(self[start..<end])
-            start = characters.index(after: end)
+            start = unicodeScalars.index(after: end)
         }
         return parts + [self[start...]]
     }

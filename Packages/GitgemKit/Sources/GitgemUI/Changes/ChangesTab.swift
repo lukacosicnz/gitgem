@@ -42,7 +42,7 @@ struct ChangesTab: View {
             let pop = stash.map { stash in Command(title: "Pop", isEnabled: isFront && model.jobs[.checkout(checkout.id)]?.isBusy != true) { model.request(.unstash(checkout.id, stash, drops: true)) } }
             return PageCommands(primary: plan.kind == .nothing ? pop : Command(title: plan.title, isEnabled: plan.isReady && isFront, run: plan.run),
                                 secondary: plan.kind == .commit ? Command(title: "Commit", isEnabled: plan.isReadyLocally && isFront, run: plan.runLocally) : nil,
-                                checkout: checkout.id, diff: stash == nil ? draft.path.map { FullDiff(source: source, path: $0) } : nil)
+                                checkout: checkout.id, diff: !isDone && stash == nil ? (files.usual + files.leftOut).first { $0.path == draft.path }.map { FullDiff(source: source, path: $0.path) } : nil)
         }
         .getsKeys($isListFocused)
         // It was popped or dropped.

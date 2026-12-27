@@ -32,7 +32,7 @@ struct NeedsPage: View {
                         .onGeometryChange(for: Int.self) { Int($0.size.height / NeedRow.height) } action: { page = $0 }
                         .onKeyPress(keys: KeyPress.walking) { move($0.steps(page: page), in: rows, from: current) }
                         .onKeyPress(.return) { press(current) }
-                        .onKeyPress(.space) { expand() }
+                        .onKeyPress(.space) { expand(current) }
                         .onKeyPress(.escape) { endSearch() }
                 } second: {
                     if let current { NeedDetail(need: current.need, shows: { shown = $0 }) { isListFocused = true } } else { Color.clear }
@@ -105,8 +105,8 @@ struct NeedsPage: View {
         if case .commit = row.need.action { commands.secondary = Command(title: "Commit", isEnabled: isReady) { model.request(row.need.action(in: model, isShown: true, pushes: false)) } }
         return commands
     }
-    private func expand() -> KeyPress.Result {
-        if let shown { model.fullDiff = shown }
+    private func expand(_ row: NeedList.Row?) -> KeyPress.Result {
+        if row != nil, let shown { model.fullDiff = shown }
         return .handled
     }
     private func endSearch() -> KeyPress.Result {

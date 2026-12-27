@@ -41,8 +41,8 @@ public struct RootView: View {
         .font(.row)
         .environment(commands)
         .environment(arrangement)
-        .onChange(of: model.selected?.repo, initial: true) { _, repo in if let repo { lastRepo = repo } else { leaveIfGone() } }
-        .onChange(of: model.selected.map { model.settings.rule(for: $0.repo).isHidden } ?? false) { _, isHidden in if isHidden { model.go(to: .needs) } }
+        .onChange(of: currentRepo, initial: true) { _, repo in if let repo { lastRepo = repo } else { leaveIfGone() } }
+        .onChange(of: currentRepo.map { model.settings.rule(for: $0).isHidden } ?? false) { _, isHidden in if isHidden { model.go(to: .needs) } }
         .onChange(of: model.settings.folders.isEmpty) { _, isEmpty in if isEmpty { model.go(to: .needs) } }
     }
 
@@ -79,9 +79,16 @@ public struct RootView: View {
         }
     }
 
+    /// The repo on screen: the selected checkout's, or one whose problem is shown.
+    private var currentRepo: RepoID? {
+        if let repo = model.selected?.repo { return repo }
+        if case .checkout(let id) = model.place, let repo = model.repos[RepoID(id.path)], repo.problem != nil { return repo.id }
+        return nil
+    }
+
     /// What was selected isn't there anymore: a worktree that was removed, or a repo that was moved.
     private func leaveIfGone() {
-        guard case .checkout(let id) = model.place, !model.repos.isEmpty else { return }
+        guard case .checkout(let id) = model.place, !model.repos.isEmpty, model.repos[RepoID(id.path)]?.problem == nil else { return }
         if let main = lastRepo.flatMap({ model.repos[$0]?.main }), main.id != id { model.open(main.id) } else { model.go(to: .needs) }
     }
 }

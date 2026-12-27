@@ -131,4 +131,13 @@ import Testing
         press("0")
         #expect(window.shown == 1)
     }
+
+    @Test func cleanCheckoutWithStaleDraftFilesCannotCommitOrOpenDiff() {
+        model.open(id)
+        let draft = Desk.of(model)[id]
+        draft.list(ChangedFiles(ChangeSet([FileChange(path: "a.swift", kind: .modified)])))
+        model.repos[repo]?.checkouts[0].count = 0
+        #expect(!enabled("Repo").contains { $0.hasPrefix("Commit") })
+        #expect(!enabled("View").contains("Full-Screen Diff"))
+    }
 }

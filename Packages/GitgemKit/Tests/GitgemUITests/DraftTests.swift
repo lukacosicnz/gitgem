@@ -167,6 +167,29 @@ private func model(_ repo: Repo, message: Settings.MessageSource = .ai) -> (AppM
         #expect(await eventually { draft.message.isEmpty && draft.leftOut.isEmpty })
     }
 
+    @Test func clearingADraftForgetsOptedInSecrets() async {
+        let secret = file(".env", .added, isSecret: true)
+        let (model, _) = model(sampleRepo(count: 1) { $0.checkouts[0].secrets = [".env"] }), draft = Desk.of(model)[id]
+        draft.include([secret], true)
+        draft.type("Include env")
+        #expect(draft.includes(secret))
+        // Checkout becomes clean.
+        model.repos[RepoID("/p/api")]?.checkouts[0].count = 0
+        model.repos[RepoID("/p/api")]?.checkouts[0].secrets = []
+        #expect(await eventually { draft.message.isEmpty && !draft.includes(secret) })
+    }
+
+    @Test func aCheckoutWithOnlySecretsKeepsItsDraft() async {
+        let secret = file(".env", .added, isSecret: true)
+        let (model, _) = model(sampleRepo(count: 0) { $0.checkouts[0].secrets = [".env"] }), draft = Desk.of(model)[id]
+        draft.include([secret], true)
+        draft.type("Intentional secret")
+        // Trigger Desk observation update.
+        model.repos[RepoID("/p/api")]?.revision += 1
+        try? await Task.sleep(for: .milliseconds(30))
+        #expect(draft.message == "Intentional secret" && draft.includes(secret))
+    }
+
     @Test func aMergeThatChangesNothingKeepsItsMessage() async {
         let (model, _) = model(sampleRepo(count: 3) { $0.checkouts[0].operation = .merge }), draft = Desk.of(model)[id]
         draft.type("Mine")

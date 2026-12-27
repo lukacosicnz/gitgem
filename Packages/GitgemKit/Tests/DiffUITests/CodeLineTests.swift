@@ -133,4 +133,13 @@ import Testing
         #expect(line("").spans(of: 0..<1).isEmpty)
         #expect(line("\r").length == 1)
     }
+
+    @Test(arguments: ["👋🏽", "🇳🇿"]) func longEmojiSequencesStayWholeAcrossChunkBoundaries(_ emoji: String) {
+        let text = "😀" + String(repeating: emoji, count: 300), line = line(text)
+        // Offset 1000 lands in the middle of the 250th 4-unit cluster (998..<1002); it must not be torn apart.
+        let before = line.x(of: 998), after = line.x(of: 1002), singleWidth = line.x(of: 6) - line.x(of: 2)
+        #expect(abs((after - before) - singleWidth) < 0.5)
+        #expect(line.offset(at: before + 0.01) == 998)
+        #expect(line.offset(at: after - 0.01) == 1002)
+    }
 }

@@ -80,7 +80,7 @@ struct StageStep {
         model.request(action)
         guard desk.takesMates, move.kind == .promote else { return }
         for mate in model.settings.rule(for: repo.id).mates.compactMap({ model.repos[$0] }) {
-            guard let index = mate.stages.firstIndex(where: { $0.name == stage }), index > 0, mate.stages[index].waiting > 0 else { continue }
+            guard let index = mate.stages.firstIndex(where: { $0.name == stage }), index > 0, mate.stages[index].waiting > 0, mate.stages[index].extra == 0 else { continue }
             model.request(.promote(Promotion(mate.id, from: mate.stages[index - 1].name, to: stage)))
         }
     }

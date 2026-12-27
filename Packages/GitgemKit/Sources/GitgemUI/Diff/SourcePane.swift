@@ -64,7 +64,7 @@ struct SourcePane<Title: View, Actions: View, Above: View>: View {
         .task(id: Load(source: source, revision: revision)) { await load() }
         // Whoever walks through the files on the whole window finds the last one selected here.
         .onChange(of: model.fullDiff) { _, full in if let full, full.source == reading.key { picked = full } }
-        .pageCommands { PageCommands(diff: picked) }
+        .pageCommands { PageCommands(diff: source != nil && reading.value?.files.isEmpty == false && picked?.source == reading.key ? picked : nil) }
     }
     private struct Load: Hashable { let source: DiffSource?, revision: Int }
 
@@ -179,7 +179,7 @@ private struct SourceFiles: View {
     // One menu for all rows. A view for each would make scrolling through thousands of them slow.
     private func menu(_ shown: [FileChange]) -> [MenuEntry] {
         guard let view = spot.view, let event = NSApp.currentEvent, event.opensMenu else { return files.first { $0.path == path }.map { Menus(model).file($0, in: source) } ?? [] }
-        let index = Int((view.bounds.maxY - view.convert(event.locationInWindow, from: nil).y) / Metrics.row)
+        let index = Int(((view.bounds.maxY - view.convert(event.locationInWindow, from: nil).y) / Metrics.row).rounded(.down))
         guard shown.indices.contains(index) else { return [] }
         pick(shown[index])
         return Menus(model).file(shown[index], in: source)

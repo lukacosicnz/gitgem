@@ -118,15 +118,18 @@ extension DiffDocument {
         let point = convert(event.locationInWindow, from: nil)
         switch spot(at: point) {
         case .gutter(_, let row) where event.clickCount == 2: openLine(row)
-        case .code(let column, _), .gutter(let column, _):
-            let place = place(at: point, column: column)
-            if event.modifierFlags.contains(.shift), let selection, selection.column == column {
-                start(Drag(unit: .character, column: column, anchor: selection.anchor), at: place)
-            } else {
-                let unit: Drag.Unit = event.clickCount == 1 ? .character : event.clickCount == 2 ? .word : .line
-                start(Drag(unit: unit, column: column, anchor: stretch(around: place, column, unit)), at: place)
-            }
+        case .code(let column, let place): select(at: place, column: column, with: event)
+        case .gutter(let column, let row): select(at: TextPlace(row: row, offset: 0), column: column, with: event)
         case .header, .nothing: selection = nil
+        }
+    }
+
+    private func select(at place: TextPlace, column: Int, with event: NSEvent) {
+        if event.modifierFlags.contains(.shift), let selection, selection.column == column {
+            start(Drag(unit: .character, column: column, anchor: selection.anchor), at: place)
+        } else {
+            let unit: Drag.Unit = event.clickCount == 1 ? .character : event.clickCount == 2 ? .word : .line
+            start(Drag(unit: unit, column: column, anchor: stretch(around: place, column, unit)), at: place)
         }
     }
 
@@ -240,7 +243,7 @@ extension DiffDocument: NSViewContentSelectionInfo {
         let view = viewport, header = NSRect(x: view.minX, y: view.minY, width: view.width, height: DiffLayout.headerHeight)
         guard hasSelection, let selection else { return header }
         let column = columns[min(selection.column, columns.count - 1)], top = max(header.maxY, layout.top(ofRow: selection.range.lowerBound.row)), bottom = min(view.maxY, layout.top(ofRow: selection.range.upperBound.row + 1))
-        return top < bottom ? NSRect(x: view.minX + column.code, y: top, width: column.right - column.code, height: bottom - top) : header
+        return top < bottom ? NSRect(x: view.minX + column.code, y: top, width: max(0, column.right - column.code), height: bottom - top) : header
     }
 }
 
@@ -276,7 +279,7 @@ extension DiffDocument: NSMenuItemValidation {
     }
 
     override func keyDown(with event: NSEvent) {
-        let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift]), step = DiffLayout.rowHeight * 2, page = viewport.height - DiffLayout.headerHeight - DiffLayout.rowHeight
+        let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift]), step = DiffLayout.rowHeight * 2, page = max(DiffLayout.rowHeight, viewport.height - DiffLayout.headerHeight - DiffLayout.rowHeight)
         switch (event.specialKey, modifiers, event.charactersIgnoringModifiers) {
         case (.upArrow?, [], _): move(0, -step, event)
         case (.downArrow?, [], _): move(0, step, event)

@@ -128,7 +128,7 @@ nonisolated struct DiffLayout: Sendable {
         return min(firstRows[hunk] + 1 + Int(offset / Self.rowHeight), firstRows[hunk + 1] - 1)
     }
     func rows(from top: CGFloat, to bottom: CGFloat) -> Range<Int> {
-        guard rowCount > 0, bottom > 0, top < height else { return 0..<0 }
+        guard rowCount > 0, bottom > max(0, top), top < height else { return 0..<0 }
         return row(at: max(0, top))..<(row(at: min(height, bottom).nextDown) + 1)
     }
 

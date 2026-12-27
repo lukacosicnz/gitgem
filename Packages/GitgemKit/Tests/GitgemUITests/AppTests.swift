@@ -66,4 +66,21 @@ import Testing
         defaults.set(5000.0, forKey: "sidebarWidth")
         #expect(Arrangement(defaults: defaults).sidebarWidth == 340)
     }
+
+    @Test func brokenRepoCanBeOpenedFromHealthyRepo() async {
+        let goodID = RepoID("/p/good"), badID = RepoID("/p/bad")
+        let good = Repo(id: goodID, name: "good", checkouts: [Checkout(id: CheckoutID("/p/good"), repo: goodID, name: "good", head: .branch("main"))])
+        let bad = Repo(id: badID, name: "bad", problem: "Repository corrupted")
+        let bench = Bench([good, bad]) { model in
+            model.settings.folders = ["/p"]
+            model.open(CheckoutID("/p/good"))
+            return RootView()
+        }
+        await bench.settle()
+        #expect(bench.model.place == .checkout(CheckoutID("/p/good")))
+        bench.model.open(CheckoutID("/p/bad"))
+        await bench.settle()
+        #expect(bench.model.place == .checkout(CheckoutID("/p/bad")))
+        #expect(bench.items.contains { $0.label == "Repository corrupted" || $0.value == "Repository corrupted" })
+    }
 }

@@ -81,4 +81,35 @@ import Testing
         #expect(entries.map(\.badge) == ["31", "33", nil, "31", nil, nil])
         #expect(entries[3].isOn == true)
     }
+
+    @Test func promoteMenuExcludesMatesWithExtraCommits() {
+        let model = AppModel(), other = RepoID("/p/web")
+        let apiStages = [Stage(name: "main", tip: "3"), Stage(name: "production", tip: "1", waiting: 3)]
+        let webStages = [Stage(name: "main", tip: "3"), Stage(name: "production", tip: "1", waiting: 2, extra: 1)]
+        model.repos[RepoID("/p/api")] = repo { $0.stages = apiStages }
+        model.repos[other] = Repo(id: other, name: "web", stages: webStages)
+        model.settings.rules[RepoID("/p/api")] = RepoRule(mates: [other])
+        let entries = Menus(model).promote(model.repos[RepoID("/p/api")]!, to: "production", count: 3, mates: false, setMates: { _ in }, rollBack: {})
+        #expect(!entries.contains { $0.title.hasPrefix("With ") })
+    }
+
+    @Test func mergeBackMenuHandlesMissingStageGracefully() {
+        let model = AppModel(), empty = repo { $0.stages = [] }
+        model.repos[empty.id] = empty
+        #expect(Menus(model).mergeBack(empty, Stage(name: "production", tip: "1", extra: 1)).isEmpty)
+    }
+
+    @Test func branchesMenuPlacesTrunkFirst() {
+        let model = AppModel()
+        let full = repo { r in
+            r.stages = [Stage(name: "main", tip: "1"), Stage(name: "staging", tip: "2"), Stage(name: "prod", tip: "3")]
+            r.branches = ["zebra", "prod", "staging", "main", "alpha"].map {
+                Branch(name: $0, tip: $0, date: .now, ahead: 1, merge: .clean)
+            }
+        }
+        model.repos[full.id] = full
+        let titles = Menus(model).branches(full.checkouts[0]).map(\.title)
+        #expect(titles.first == "main")
+        #expect(Set(titles.prefix(3)) == ["main", "staging", "prod"])
+    }
 }

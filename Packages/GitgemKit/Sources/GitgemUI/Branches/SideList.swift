@@ -181,12 +181,16 @@ extension View {
 private struct Press: ViewModifier {
     let action: (NSEvent.ModifierFlags) -> Void
     @State private var isDown = false
+    @GestureState private var isPressed = false
     func body(content: Content) -> some View {
-        content.gesture(DragGesture(minimumDistance: 0).onChanged { _ in
-            guard !isDown else { return }
-            isDown = true
-            action(NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags)
-        }.onEnded { _ in isDown = false })
+        content.gesture(DragGesture(minimumDistance: 0)
+            .updating($isPressed) { _, isPressed, _ in isPressed = true }
+            .onChanged { _ in
+                guard !isDown else { return }
+                isDown = true
+                action(NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags)
+            }.onEnded { _ in isDown = false })
+        .onChange(of: isPressed) { if !isPressed { isDown = false } }
         // A click on a row counts even if it also brings the window to the front, as it does with buttons.
         .allowsWindowActivationEvents()
     }

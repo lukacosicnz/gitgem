@@ -189,7 +189,7 @@ final class MenuBar {
     private var checkout: Checkout? { commands.checkout.flatMap(model.checkout) ?? model.selected }
     private var diff: FullDiff? {
         if let diff = commands.diff { return diff }
-        guard let checkout = model.selected, model.tab(of: checkout) == .changes else { return nil }
+        guard let checkout = model.selected, model.tab(of: checkout) == .changes, !checkout.isClean || checkout.operation != nil else { return nil }
         return Desk.of(model)[checkout.id].path.map { FullDiff(source: .working(checkout.id), path: $0) }
     }
 
@@ -197,7 +197,7 @@ final class MenuBar {
     private func commit(pushes: Bool) -> Command? {
         guard let checkout = model.selected, let repo = model.repo(of: checkout.id) else { return nil }
         let draft = Desk.of(model)[checkout.id]
-        if let files = draft.files {
+        if let files = draft.files, !checkout.isClean || checkout.operation != nil {
             let plan = CommitPlan(checkout, files, draft, in: model), isPossible = plan.isPossible && model.jobs[plan.action.job]?.isBusy != true
             return pushes ? Command(title: plan.title, isEnabled: isPossible, run: plan.run) : Command(title: "Commit", isEnabled: isPossible && plan.commission.pushes, run: plan.runLocally)
         }
