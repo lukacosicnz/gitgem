@@ -39,14 +39,14 @@ extension GitClient {
             guard let commit = await bench.local(branch) else { throw Failure(Failure.title(branch, " is gone")) }
             if let use = try await bench.used()[branch] {
                 if use.operation == .rebase { throw Failure(Failure.title(branch, " is being rebased"), remedy: .abort(CheckoutID(use.folder))) }
-                if let operation = try Workbench(self, use.folder).operation()?.kind, operation != .bisect { throw Failure("\(operation.title) in progress", remedy: .abort(CheckoutID(use.folder))) }
+                if let operation = try await Workbench(self, use.folder).operation()?.kind, operation != .bisect { throw Failure("\(operation.title) in progress", remedy: .abort(CheckoutID(use.folder))) }
             }
             try await bench.deliver(branch, at: commit, by: try await bench.route(of: branch, in: repo), in: nil, offering: nil) { new in
                 // Somebody may have switched to it since the repo was read.
                 guard let use = try await bench.used()[branch] else { return { note in try await bench.update([.init("refs/heads/" + branch, from: commit, to: new)], note: note) } }
                 if use.operation == .rebase { throw Failure(Failure.title(branch, " is being rebased"), remedy: .abort(CheckoutID(use.folder))) }
                 let place = Workbench(self, use.folder)
-                if let operation = try place.operation()?.kind { throw Failure("\(operation.title) in progress", remedy: .abort(CheckoutID(use.folder))) }
+                if let operation = try await place.operation()?.kind { throw Failure("\(operation.title) in progress", remedy: .abort(CheckoutID(use.folder))) }
                 let way = try await place.way(from: commit, to: new, merging: true)
                 return { note in try await place.go(way, on: branch, note: note) }
             }

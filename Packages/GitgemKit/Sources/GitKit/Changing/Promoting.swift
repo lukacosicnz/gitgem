@@ -183,7 +183,7 @@ struct Road: Sendable {
         }
     }
     func turn(in tip: String, trunk: String) async throws -> Turn? {
-        for commit in try await bench.originals(["--first-parent", Turn.search, tip, "--not", trunk]) {
+        for commit in try await bench.originals(["--first-parent", "--basic-regexp", Turn.search, tip, "--not", trunk]) {
             guard let target = Turn.target(in: commit.message), await bench.hash(target) != nil, try await bench.tree(of: target) == commit.tree else { continue }
             return Turn(commit: commit.hash, target: target)
         }

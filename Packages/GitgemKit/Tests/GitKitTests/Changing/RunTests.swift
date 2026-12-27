@@ -740,4 +740,107 @@ struct RunTests {
         try await lab.git.restore(pushPoint)
         #expect(try await lab.find("refs/heads/main", in: fork) == initialFork)
     }
+
+    @Test func ignoredFilesProtectedAcrossMergeShorthandTreeishAndModifyDelete() async throws {
+        let lab = try await ChangingLab([".gitignore": "ignored.txt\n", "base.txt": "base\n", "data.txt": "v1\n"], hasServer: false)
+        // Branch `other` adds ignored.txt and modifies data.txt.
+        try await lab.run("switch", "-q", "-c", "other")
+        try lab.write("from-other\n", to: "ignored.txt")
+        try lab.write("v2-from-other\n", to: "data.txt")
+        try await lab.run("add", "-f", "ignored.txt", "data.txt")
+        try await lab.run("commit", "-qm", "Other changes")
+        let otherTree = try await lab.run("rev-parse", "other^{tree}")
+
+        // Branch `del` adds and then deletes ignored.txt (so reverting it re-adds ignored.txt).
+        try await lab.run("switch", "-q", "-c", "del", "main")
+        try lab.write("tracked-del\n", to: "ignored.txt")
+        try await lab.run("add", "-f", "ignored.txt")
+        try await lab.run("commit", "-qm", "Track ignored")
+        try await lab.run("rm", "-q", "ignored.txt")
+        try await lab.run("commit", "-qm", "Delete ignored")
+
+        // Back on `main`: diverge by deleting data.txt, ignoring it, and adding main.txt.
+        try await lab.run("switch", "-q", "main")
+        try await lab.run("rm", "-q", "data.txt")
+        try lab.write("ignored.txt\ndata.txt\n", to: ".gitignore")
+        try lab.write("main\n", to: "main.txt")
+        try await lab.run("add", ".gitignore", "main.txt")
+        try await lab.run("commit", "-qm", "Diverge main and drop data.txt")
+        try await lab.run("branch", "--set-upstream-to=other", "main")
+
+        // 1. `git merge` (no operands, merging @{upstream}) and `git merge FETCH_HEAD` (multi-entry FETCH_HEAD) must not overwrite ignored.txt.
+        try lab.write("PRECIOUS\n", to: "ignored.txt")
+        try await lab.fails("Local changes in the way") { try await run("git merge", in: lab) }
+        #expect(lab.text("ignored.txt") == "PRECIOUS\n")
+        try await lab.run("fetch", "-q", ".", "del", "other")
+        try await lab.fails("Local changes in the way") { try await run("git merge FETCH_HEAD", in: lab) }
+        #expect(lab.text("ignored.txt") == "PRECIOUS\n")
+        // With merge.defaultToUpstream=false, no-operand `git merge` does not merge FETCH_HEAD (git itself rejects it without false-positive blocking).
+        try await lab.run("config", "merge.defaultToUpstream", "false")
+        let noUpstream = try await lab.fails { try await run("git merge", in: lab) }
+        #expect(noUpstream.title != "Local changes in the way")
+        #expect(lab.text("ignored.txt") == "PRECIOUS\n")
+        try await lab.run("config", "--unset", "merge.defaultToUpstream")
+
+        // 2. `git merge -` and `git cherry-pick -` (when @{-1} is `other`) must not overwrite ignored.txt.
+        try await lab.run("switch", "-q", "other")
+        try await lab.run("switch", "-q", "main")
+        try lab.write("PRECIOUS\n", to: "ignored.txt")
+        try await lab.fails("Local changes in the way") { try await run("git merge -", in: lab) }
+        #expect(lab.text("ignored.txt") == "PRECIOUS\n")
+        try await lab.fails("Local changes in the way") { try await run("git cherry-pick -", in: lab) }
+        #expect(lab.text("ignored.txt") == "PRECIOUS\n")
+
+        // 3. `git revert -` (when @{-1} is `del`) must not overwrite ignored.txt.
+        try await lab.run("switch", "-q", "del")
+        try await lab.run("switch", "-q", "main")
+        try lab.write("PRECIOUS\n", to: "ignored.txt")
+        try await lab.fails("Local changes in the way") { try await run("git revert -", in: lab) }
+        #expect(lab.text("ignored.txt") == "PRECIOUS\n")
+
+        // 4. Tree-ish sources (`other^{tree}` and raw tree OID) in `git restore` and `git checkout` must not overwrite ignored.txt.
+        try await lab.fails("Local changes in the way") { try await run("git restore --source=other^{tree} ignored.txt", in: lab) }
+        #expect(lab.text("ignored.txt") == "PRECIOUS\n")
+        try await lab.fails("Local changes in the way") { try await run("git restore --source=\(otherTree) ignored.txt", in: lab) }
+        #expect(lab.text("ignored.txt") == "PRECIOUS\n")
+        try await lab.fails("Local changes in the way") { try await run("git checkout other^{tree} -- ignored.txt", in: lab) }
+        #expect(lab.text("ignored.txt") == "PRECIOUS\n")
+        try lab.delete("ignored.txt")
+
+        // 5. Modify/delete over ignored data.txt during `git merge`, `git cherry-pick`, and `git stash pop` must be blocked (never clobbered/deleted on rollback).
+        try lab.write("PRECIOUS DATA\n", to: "data.txt")
+        try await lab.fails("Local changes in the way") { try await run("git merge other", in: lab) }
+        #expect(lab.text("data.txt") == "PRECIOUS DATA\n")
+        try await lab.fails("Local changes in the way") { try await run("git cherry-pick other", in: lab) }
+        #expect(lab.text("data.txt") == "PRECIOUS DATA\n")
+
+        // Stash modifying data.txt from before it was deleted, then pop while data.txt is ignored on disk.
+        try lab.delete("data.txt")
+        try await lab.run("switch", "-q", "-c", "stashing", "main~1")
+        try lab.write("stashed-v2\n", to: "data.txt")
+        try await lab.run("stash", "push", "-q", "-m", "mod data")
+        try await lab.run("switch", "-q", "main")
+        try lab.write("PRECIOUS DATA\n", to: "data.txt")
+        try await lab.fails("Local changes in the way") { try await run("git stash pop", in: lab) }
+        #expect(lab.text("data.txt") == "PRECIOUS DATA\n")
+
+        // 6. `git cherry-pick -m 2 <merge>` must inspect diff against mainline parent 2.
+        try lab.delete("data.txt")
+        try await lab.run("switch", "-q", "-c", "side", "main~1")
+        try lab.write("from-side\n", to: "ignored.txt")
+        try await lab.run("add", "-f", "ignored.txt")
+        try await lab.run("commit", "-qm", "Side adds ignored")
+        try await lab.run("switch", "-q", "-c", "base2", "main~1")
+        try lab.write("b2\n", to: "b2.txt")
+        try await lab.run("add", "b2.txt")
+        try await lab.run("commit", "-qm", "Base2")
+        // Merge base2 into side: Parent 1 = side (has ignored.txt), Parent 2 = base2 (no ignored.txt), so `-m 2` adds ignored.txt!
+        try await lab.run("switch", "-q", "side")
+        try await lab.run("merge", "-q", "--no-edit", "base2")
+        let mergeCommit = try await lab.hash("HEAD")
+        try await lab.run("switch", "-q", "main")
+        try lab.write("PRECIOUS\n", to: "ignored.txt")
+        try await lab.fails("Local changes in the way") { try await run("git cherry-pick -m 2 \(mergeCommit)", in: lab) }
+        #expect(lab.text("ignored.txt") == "PRECIOUS\n")
+    }
 }

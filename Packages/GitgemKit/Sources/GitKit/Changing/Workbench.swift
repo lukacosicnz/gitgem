@@ -151,8 +151,14 @@ extension Workbench {
     // MARK: The state of things
 
     /// What git is in the middle of here, and the branch it's about when HEAD isn't on it meanwhile.
-    func operation() throws -> (kind: Checkout.Operation, branch: String?)? {
+    func operation() async throws -> (kind: Checkout.Operation, branch: String?)? {
         let place = try place
+        if place.isReftable {
+            if let kind = place.operation, kind == .rebase || kind == .merge { return (kind, place.suspended) }
+            let refs = try await text(["for-each-ref", "--include-root-refs", "--format=%(refname)", "CHERRY_PICK_HEAD", "REVERT_HEAD"]).split(separator: "\n")
+            if refs.contains("CHERRY_PICK_HEAD") { return (.cherryPick, nil) }
+            if refs.contains("REVERT_HEAD") { return (.revert, nil) }
+        }
         if let kind = place.operation { return (kind, place.suspended) }
         // Between two commits of a longer series there is only a list of what's left.
         return (try? String(contentsOfFile: place.own + "/sequencer/todo", encoding: .utf8)).map { ($0.hasPrefix("revert") ? .revert : .cherryPick, nil) }
@@ -178,7 +184,7 @@ extension Workbench {
     /// user has seen that.
     func status(of checkout: Checkout, forCommit: Bool = false, goingOn: Bool = false) async throws -> Status {
         async let branches = forCommit ? nil : git.branches(in: folder)
-        let status = try await status(), operation = try operation()
+        let status = try await status(), operation = try await operation()
         if let problem = try await branches?.problem { throw Failure.incomplete(problem) }
         // While somebody looks for the commit that broke something, nothing of what git remembers can get mixed up. But a commit would be on no branch.
         if let operation, forCommit || operation.kind != .bisect, !(goingOn && operation.kind == checkout.operation) { throw Failure("\(operation.kind.title) in progress", remedy: .abort(checkout.id)) }
@@ -229,7 +235,7 @@ extension Workbench {
         if all == nil { all = try await self.trees() }
         for tree in all ?? [] where !tree.isMissing {
             if let branch = tree.branch { used[branch] = Use(folder: tree.path) }
-            if let operation = try? Workbench(git, tree.path).operation(), let branch = operation.branch { used[branch] = Use(folder: tree.path, operation: operation.kind) }
+            if let place = GitFolder(of: tree.path), let kind = place.operation, let branch = place.suspended { used[branch] = Use(folder: tree.path, operation: kind) }
         }
         return used
     }

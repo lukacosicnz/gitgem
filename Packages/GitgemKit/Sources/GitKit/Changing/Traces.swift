@@ -119,7 +119,7 @@ extension Workbench {
         async let status = withIndex ? status() : Status(Data())
         async let lines = withIndex ? list(["ls-files", "--stage", "-z"]) : []
         async let announced = withIndex ? announced() : []
-        var facts = Facts(operation: try operation()?.kind)
+        var facts = Facts(operation: try await operation()?.kind)
         facts.things[.head] = try await head.map { [$0] }
         for line in try await refs.split(separator: "\n") {
             let words = line.split(separator: " ").map(String.init)

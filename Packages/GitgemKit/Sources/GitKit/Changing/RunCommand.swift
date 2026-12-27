@@ -401,16 +401,30 @@ extension Workbench {
         let nothing = try await emptyTree(), first = plan.operands.first ?? "HEAD"
         // From where to where files change. From nothing: whatever is there comes here.
         var changes: [(from: String, to: String, paths: [String])] = []
-        /// The files of what a word means, if that's a commit.
-        func files(_ name: String) async -> String? { if let commit = await hash(name == "-" ? "@{-1}" : name) { try? await tree(of: commit) } else { nil } }
+        /// The files of what a word means, whether it's a commit, tag, or tree.
+        func ref(_ name: String) -> String { name == "-" ? "@{-1}" : name }
+        func files(_ name: String) async -> String? { try? await tree(of: ref(name)) }
+        func fetchHeadTargets() throws -> [String] {
+            let lines = ((try? String(contentsOfFile: (try place.own) + "/FETCH_HEAD", encoding: .utf8)) ?? "").split(whereSeparator: \.isNewline)
+            let targets = lines.filter { !$0.contains("\tnot-for-merge\t") }.compactMap { $0.split(separator: "\t", maxSplits: 1).first.map(String.init) }.filter(\.isHash)
+            return lines.isEmpty ? ["FETCH_HEAD"] : targets
+        }
         switch plan.name {
         case "checkout", "switch":
             // Otherwise git takes care itself.
             guard plan.has("f", "force", "discard-changes") || (plan.name == "checkout" && !plan.paths.isEmpty), let tree = await files(first) else { break }
             changes = [(nothing, tree, plan.name == "checkout" ? plan.paths : [])]
         case "merge":
+            guard !plan.has("abort", "continue", "quit") else { break }
+            let targets: [String]
+            if plan.operands.isEmpty {
+                let defaultsToUpstream = try await ask(["config", "--type=bool", "--get", "merge.defaultToUpstream"]).text != "false"
+                targets = defaultsToUpstream ? ["@{upstream}"] : []
+            } else {
+                targets = try plan.operands.flatMap { $0 == "FETCH_HEAD" ? try fetchHeadTargets() : [ref($0)] }
+            }
             // Its own option for this only works as long as it doesn't have to make a commit.
-            for name in plan.operands {
+            for name in targets {
                 guard let theirs = await hash(name), let tree = await files(name) else { continue }
                 let base = if let commit = now.status.commit { try await ask(["merge-base", commit, theirs]).text } else { "" }
                 changes.append((base.isEmpty ? nothing : try await self.tree(of: base), tree, []))
@@ -439,17 +453,16 @@ extension Workbench {
         case "restore": if let source = plan.values("s", "source").last, let tree = await files(source) { changes = [(nothing, tree, plan.operands)] }
         case "reset": if plan.has("hard", "merge", "keep"), let tree = await files(first) { changes = [(nothing, tree, [])] }
         case "pull":
-            let lines = ((try? String(contentsOfFile: (try place.own) + "/FETCH_HEAD", encoding: .utf8)) ?? "").split(whereSeparator: \.isNewline)
-            let targets = lines.filter { !$0.contains("\tnot-for-merge\t") }.compactMap { $0.split(separator: "\t", maxSplits: 1).first.map(String.init) }.filter(\.isHash)
-            for target in lines.isEmpty ? ["FETCH_HEAD"] : targets { if let tree = await files(target) { changes.append((nothing, tree, [])) } }
+            for target in try fetchHeadTargets() { if let tree = await files(target) { changes.append((nothing, tree, [])) } }
         case "rebase":
             let names = [plan.values("onto").last ?? plan.operands.first ?? "@{upstream}"] + plan.operands.dropFirst()
             for name in names { if let tree = await files(name) { changes.append((nothing, tree, [])) } }
         case "cherry-pick", "revert":
-            guard !plan.operands.isEmpty, let commits = try? await text(["rev-list", "--no-walk"] + plan.operands).split(separator: "\n").map(String.init) else { break }
+            guard !plan.operands.isEmpty, let commits = try? await text(["rev-list", "--no-walk"] + plan.operands.map(ref)).split(separator: "\n").map(String.init) else { break }
+            let mainline = plan.values("m", "mainline").last.flatMap(Int.init).flatMap { $0 > 0 ? $0 : nil } ?? 1
             for commit in commits {
                 guard let after = await files(commit) else { continue }
-                let before = try await tree(ofAny: await hash(commit + "^"))
+                let before = try await tree(ofAny: await hash("\(commit)^\(mainline)"))
                 changes.append(plan.name == "revert" ? (after, before, []) : (before, after, []))
             }
         case "stash apply", "stash pop", "stash branch":
@@ -462,8 +475,11 @@ extension Workbench {
         let listed = Set(now.status.entries.filter { $0.isUntracked && isKept($0) }.map(\.path))
         var blocked: [String] = []
         for change in changes {
-            let new = try await steps(from: change.from, to: change.to, paths: change.paths).filter { $0.old == nil && now.things[.staged($0.path)] == nil && !listed.contains($0.path) }
-            blocked += try await self.blocked(new).filter { now.things[.staged($0)] == nil && !listed.contains($0) }
+            let incoming = try await steps(from: change.from, to: change.to, paths: change.paths).compactMap { step -> FileStep? in
+                guard step.new != nil, now.things[.staged(step.path)] == nil, !listed.contains(step.path) else { return nil }
+                return FileStep(path: step.path, old: nil, new: step.new)
+            }
+            blocked += try await self.blocked(incoming).filter { now.things[.staged($0)] == nil && !listed.contains($0) }
         }
         return blocked
     }

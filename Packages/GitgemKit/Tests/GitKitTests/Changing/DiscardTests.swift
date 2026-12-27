@@ -282,4 +282,37 @@ struct DiscardTests {
         #expect(lab.text("in/a.txt") == "a\n" && !lab.exists("out"))
         #expect(try await lab.run("rev-parse", (stashes ? "stash@{0}" : try await kept(in: lab).first ?? "") + "^{tree}") == tree)
     }
+
+    /// With diff.renames=copies, git status emits `2 C.` / `2 CD` copy entries. Discarding or committing the copy must never touch or delete the source file.
+    @Test func copiedFilesWithDiffRenamesCopiesDoNotTouchOriginal() async throws {
+        let base = "line 1\nline 2\nline 3\nline 4\nline 5\n"
+        let lab = try await ChangingLab(["orig.txt": base], hasServer: false)
+        try await lab.run("config", "diff.renames", "copies")
+        try await lab.run("config", "status.renames", "copies")
+
+        // 1. Discard only copy.txt: orig.txt edits must survive untouched.
+        try lab.write(base, to: "copy.txt")
+        try lab.write(base + "edited orig\n", to: "orig.txt")
+        try await lab.run("add", "orig.txt", "copy.txt")
+        try await discard(["copy.txt"], in: lab)
+        #expect(!lab.exists("copy.txt"))
+        #expect(lab.text("orig.txt") == base + "edited orig\n")
+
+        // 2. Commit a hunk of copy.txt: orig.txt must NOT be deleted from HEAD.
+        try lab.write(base, to: "copy.txt")
+        try await lab.run("add", "orig.txt", "copy.txt")
+        let hunks = try await lab.git.diff(of: "copy.txt", in: .working(CheckoutID(lab.repo)), of: try await lab.read(), neverCommit: [], force: true).hunks
+        _ = try await lab.git.commit(try #require(hunks.first), of: "copy.txt", message: "Add copy", in: try await lab.checkout())
+        #expect(try await lab.text("orig.txt", at: "HEAD") == base)
+        #expect(try await lab.text("copy.txt", at: "HEAD") == base)
+
+        // 3. Stage copy2.txt (detected as copy of orig.txt) then remove copy2.txt from disk (`2 CD`): committing must keep orig.txt intact.
+        try lab.write(base + "edited orig\n", to: "copy2.txt")
+        try lab.write(base + "edited orig\nsecond edit\n", to: "orig.txt")
+        try await lab.run("add", "orig.txt", "copy2.txt")
+        try lab.delete("copy2.txt")
+        _ = try await lab.git.commit(Commission(), message: "Update orig", in: try await lab.checkout(), neverCommit: [])
+        #expect(try await lab.text("orig.txt", at: "HEAD") == base + "edited orig\nsecond edit\n")
+        #expect(!lab.exists("copy2.txt"))
+    }
 }
