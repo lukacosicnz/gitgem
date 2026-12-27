@@ -73,7 +73,7 @@ public struct Repo: Identifiable, Hashable, Codable, Sendable {
             self.email = email
         }
         /// GitHub signs what it squashes with another address of the same person.
-        public func wrote(_ commit: Commit) -> Bool { commit.email.lowercased() == email.lowercased() || commit.author == name }
+        public func wrote(_ commit: Commit) -> Bool { (!email.isEmpty && commit.email.lowercased() == email.lowercased()) || (!name.isEmpty && commit.author == name) }
     }
 
     /// "aeonmake/backend"

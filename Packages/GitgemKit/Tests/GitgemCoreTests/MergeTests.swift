@@ -144,6 +144,25 @@ import Testing
         #expect(await world.finish(.merge(key, .merge, pushes: true)) == .done("abcdef0") && world.git.script.all("merge") == ["merge feat/x merge push resolved"])
     }
 
+    @Test func staleResolutionIsNotPassedWhenTrunkMovesDuringUndoWindow() async {
+        let world = await world(.make("feat/x", merge: .conflicts(["a.txt"])), pull: nil)
+        world.model.settings.undoSeconds = 3
+        world.git.setConflicts("feat/x", Resolution(conflicts: [Conflict(id: 1, path: "a.txt", line: 1, trunk: ["old"], branch: ["b"], pick: .trunk)], trunkTip: "tip-main", branchTip: "tip-feat/x"))
+        world.engine.loadConflicts(of: key)
+        await until("loaded") { world.model.resolutions[key]?.isComplete == true }
+        let merge = Action.merge(key, .merge, pushes: true)
+        world.engine.run(merge)
+        // Trunk moves on during the undo window, triggering a reload of conflicts.
+        world.git.setConflicts("feat/x", Resolution(conflicts: [Conflict(id: 1, path: "a.txt", line: 1, trunk: ["new"], branch: ["b"])], trunkTip: "tip-main-2", branchTip: "tip-feat/x"))
+        world.git.change("/w/a") { $0.branches[0].tip = "tip-main-2" }
+        world.system.change("/w/a/.git/refs/heads/main")
+        await world.time.pass(1)
+        await until("trunk moved and conflicts reloaded") { world.engine.library.repos[a]?.branch("main")?.tip == "tip-main-2" && world.model.resolutions[key]?.trunkTip == "tip-main-2" }
+        world.time.skip(2)
+        await until("merge rejected stale resolution") { world.phase(merge) == .failed(Failure("Conflicts with main", detail: "a.txt")) }
+        #expect(world.git.script.count("merge") == 0)
+    }
+
     @Test func aBranchThatMovedOnIsLeftAlone() async {
         let world = await world(), merge = Action.merge(key, .merge, pushes: true)
         world.model.settings.undoSeconds = 3

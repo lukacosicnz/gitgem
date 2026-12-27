@@ -169,4 +169,22 @@ import Testing
         #expect(world.git.script.count("restore") == 2)
         world.engine.undoPlan(in: main)
     }
+
+    @Test func retryingAFailedPlanKeepsCanUndoIfStoppedBeforeStepZero() async {
+        let world = await planned(["git one", "git two"])
+        world.git.script.fail("run git two", Failure("No such branch"))
+        world.engine.runPlan(in: main, isolated: false)
+        await until("first try stopped") { world.model.asks[main]?.phase == .stopped }
+        #expect(world.model.asks[main]?.canUndo == true)
+        // Hold the repo turn so the retry stops before step 0 runs.
+        world.git.script.close("stash")
+        world.engine.run(.stash(main))
+        await until("stash runs") { world.git.script.isRunning("stash") }
+        world.engine.runPlan(in: main, isolated: false)
+        await aMoment()
+        world.engine.stopPlan(in: main)
+        await until("retry stopped") { world.model.asks[main]?.phase == .stopped }
+        #expect(world.model.asks[main]?.canUndo == true)
+        world.git.script.open("stash")
+    }
 }

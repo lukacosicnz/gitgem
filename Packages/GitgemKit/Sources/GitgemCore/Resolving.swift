@@ -16,20 +16,27 @@ extension LiveEngine {
 
     public func loadConflicts(of key: BranchKey) {
         guard !isQuitting, let repo = library.repos[key.repo], let mark = Self.resolutionMark(key, in: repo) else { return }
-        if resolutionMarks[key] == mark, loadingConflicts[key] != nil || model.resolutions[key].map({ if case .failed = $0.phase { !$0.conflicts.isEmpty } else { true } }) == true { return }
+        if loadingConflicts[key] != nil, loadingConflictMarks[key] == mark { return }
+        if loadingConflicts[key] == nil, resolutionMarks[key] == mark, model.resolutions[key].map({ if case .failed = $0.phase { !$0.conflicts.isEmpty } else { true } }) == true { return }
         loadingConflicts[key]?.cancel()
-        resolutionMarks[key] = mark
+        loadingConflictMarks[key] = mark
         loadingConflicts[key] = Task {
             do {
                 var new = try await git.conflicts(of: key.branch, in: repo)
                 guard !Task.isCancelled else { return }
-                if let old = model.resolutions[key] { new.adopt(old, isResolving: resolving[key] != nil) }
+                let isResolving = resolving[key]?.isCancelled == false
+                if let old = model.resolutions[key] { new.adopt(old, isResolving: isResolving) }
+                resolutionMarks[key] = mark
                 set(\.resolutions[key], new)
             } catch {
                 guard !Task.isCancelled else { return }
+                resolutionMarks[key] = nil
                 model.resolutions[key] = Resolution(conflicts: [], phase: .failed(Failure(from: error).title))
             }
-            loadingConflicts[key] = nil
+            if loadingConflictMarks[key] == mark {
+                loadingConflicts[key] = nil
+                loadingConflictMarks[key] = nil
+            }
         }
     }
 
@@ -40,12 +47,13 @@ extension LiveEngine {
                 forgetConflicts(of: key)
                 continue
             }
-            if resolutionMarks[key] != mark { loadConflicts(of: key) }
+            if (loadingConflictMarks[key] ?? resolutionMarks[key]) != mark { loadConflicts(of: key) }
         }
     }
 
     func forgetConflicts(of key: BranchKey) {
         loadingConflicts.removeValue(forKey: key)?.cancel()
+        loadingConflictMarks[key] = nil
         resolving[key]?.cancel()
         resolutionMarks[key] = nil
         if model.resolutions[key] != nil { model.resolutions[key] = nil }
@@ -57,16 +65,35 @@ extension LiveEngine {
         guard !isQuitting, last?.isCancelled != false else { return }
         loadConflicts(of: key)
         if isReadOnly {
-            model.resolutions[key]?.phase = .failed("Read-only")
+            if model.resolutions[key] != nil {
+                model.resolutions[key]?.phase = .failed("Read-only")
+            } else if let loading = loadingConflicts[key] {
+                Task {
+                    await loading.value
+                    guard !isQuitting, model.resolutions[key]?.conflicts.isEmpty == false else { return }
+                    model.resolutions[key]?.phase = .failed("Read-only")
+                }
+            }
             return
         }
         begin(key, choice)
+        let token = UUID()
+        resolvingTokens[key] = token
         resolving[key] = Task {
-            defer { if !Task.isCancelled { resolving[key] = nil } }
+            defer {
+                if resolvingTokens[key] == token {
+                    resolving[key] = nil
+                    resolvingTokens[key] = nil
+                }
+            }
             // One that was stopped still has to clean up.
             await last?.value
             await loadingConflicts[key]?.value
-            guard !Task.isCancelled, model.resolutions[key]?.conflicts.isEmpty == false else { return }
+            guard !Task.isCancelled else { return }
+            guard model.resolutions[key]?.conflicts.isEmpty == false else {
+                end(key, .open)
+                return
+            }
             begin(key, choice)
             do {
                 try await answer(key, with: choice)
@@ -160,6 +187,6 @@ extension Resolution {
             known.remove(at: match)
         }
         by = old.by
-        if isResolving { phase = old.phase }
+        if isResolving, !conflicts.isEmpty { phase = old.phase }
     }
 }

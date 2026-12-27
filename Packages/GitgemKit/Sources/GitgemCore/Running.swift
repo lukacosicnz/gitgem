@@ -8,16 +8,18 @@ final class Run {
     /// What the user saw when they clicked, or when the question came up. By the time it happens an agent may have done something else.
     let seen: [RepoID: Repo]
     let resolutions: [BranchKey: Resolution]
+    let resolutionMarks: [BranchKey: [String]]
     var task: Task<Void, Never>?
     /// A commit's message. It is written while the action waits.
     var message: Task<String, any Error>?
     /// Repos that are shown as they were until this is over.
     var held: Set<RepoID> = []
 
-    init(_ action: Action, seen: [RepoID: Repo], in model: AppModel) {
+    init(_ action: Action, seen: [RepoID: Repo], in model: AppModel, resolutionMarks: [BranchKey: [String]] = [:]) {
         self.action = action
         self.seen = seen
         resolutions = model.resolutions
+        self.resolutionMarks = resolutionMarks
     }
 
     /// A working tree as the user saw it.
@@ -56,7 +58,7 @@ extension LiveEngine {
         // The last result is still being shown.
         if let last = runs[id] { end(last) }
 
-        let run = Run(action, seen: seen, in: model), seconds = action.waits ? max(0, settings.undoSeconds) : 0
+        let run = Run(action, seen: seen, in: model, resolutionMarks: resolutionMarks), seconds = action.waits ? max(0, settings.undoSeconds) : 0
         runs[id] = run
         model.jobs[id] = Job(action: action, phase: seconds > 0 ? .waiting(until: surroundings.now().addingTimeInterval(TimeInterval(seconds))) : .running(nil))
         prepare(run)

@@ -17,6 +17,8 @@ final class FakeGit: GitService, @unchecked Sendable {
     private var notes: [String: String] = [:]
     private var pending: [String: String] = [:]
     private var inside: [String: FolderContents] = [:]
+    private var committed: [Commission] = []
+    var commissions: [Commission] { lock.withLock { committed } }
 
     // MARK: Setting it up
     subscript(path: String) -> Repo? {
@@ -134,6 +136,7 @@ final class FakeGit: GitService, @unchecked Sendable {
         return hash
     }
     func commit(_ commission: Commission, message: String, in checkout: Checkout, neverCommit: [String]) async throws -> String {
+        lock.withLock { committed.append(commission) }
         try await script.call("commit", name(checkout.id.path) + " “\(message)”")
         return commit(message, commission.paths?.count, commission.branch, checkout)
     }

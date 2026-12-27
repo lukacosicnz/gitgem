@@ -38,10 +38,23 @@ public struct Settings: Hashable, Codable, Sendable {
     public func choice(of kind: CLIKind) -> AIChoice { choices[kind] ?? AIChoice(cli: kind) }
 
     /// Whether a folder is one of `folders`, or somewhere in one of them.
-    public func hasFolder(_ path: String) -> Bool { folders.contains { Self.contains($0, path) } }
+    public func hasFolder(_ path: String) -> Bool {
+        let clean = Self.clean(path)
+        guard !clean.isEmpty else { return false }
+        return folders.contains { Self.contains($0, clean) }
+    }
     /// A folder inside another one would show its repos twice, so the outer one stands for both.
-    public mutating func add(_ folder: String) { if !hasFolder(folder) { folders = folders.filter { !Self.contains(folder, $0) } + [folder] } }
-    private static func contains(_ outer: String, _ inner: String) -> Bool { inner == outer || inner.hasPrefix(outer == "/" ? "/" : outer + "/") }
+    public mutating func add(_ folder: String) {
+        let clean = Self.clean(folder)
+        guard !clean.isEmpty, !hasFolder(clean) else { return }
+        folders = folders.filter { !Self.contains(clean, $0) } + [clean]
+    }
+    private static func clean(_ path: String) -> String { path.count > 1 && path.hasSuffix("/") ? clean(String(path.dropLast())) : path }
+    private static func contains(_ outer: String, _ inner: String) -> Bool {
+        let outer = clean(outer), inner = clean(inner)
+        guard !outer.isEmpty, !inner.isEmpty else { return false }
+        return inner == outer || inner.hasPrefix(outer == "/" ? "/" : outer + "/")
+    }
 
     public func rule(for repo: RepoID) -> RepoRule { rules[repo] ?? RepoRule() }
     public func allowsTrunk(_ repo: Repo) -> Bool { rule(for: repo.id).allowsTrunk ?? repo.usuallyWorksOnTrunk }

@@ -4,10 +4,18 @@ import Foundation
 public enum BranchName {
     /// The rules of `git check-ref-format --branch`.
     public static func isValid(_ name: String) -> Bool {
-        guard !name.isEmpty, name != "@", name != "HEAD", !name.hasPrefix("-"), !name.hasSuffix("."), !name.contains(".."), !name.contains("@{") else { return false }
-        guard !name.unicodeScalars.contains(where: { $0.value <= 32 || $0.value == 127 || "~^:?*[\\".unicodeScalars.contains($0) }) else { return false }
+        let bytes = Array(name.utf8)
+        guard !bytes.isEmpty, name != "@", name != "HEAD", bytes[0] != 0x2D, bytes.last != 0x2E else { return false }
+        for index in bytes.indices {
+            let byte = bytes[index]
+            if byte <= 0x20 || byte == 0x7F || byte == 0x7E || byte == 0x5E || byte == 0x3A || byte == 0x3F || byte == 0x2A || byte == 0x5B || byte == 0x5C { return false }
+            if index + 1 < bytes.count {
+                let next = bytes[index + 1]
+                if (byte == 0x2E && next == 0x2E) || (byte == 0x40 && next == 0x7B) { return false }
+            }
+        }
         // Also refuses slashes at an end and next to each other.
-        return name.split(separator: "/", omittingEmptySubsequences: false).allSatisfy { !$0.isEmpty && !$0.hasPrefix(".") && !$0.hasSuffix(".lock") }
+        return bytes.split(separator: 0x2F, omittingEmptySubsequences: false).allSatisfy { !$0.isEmpty && $0.first != 0x2E && !$0.suffix(5).elementsEqual(".lock".utf8) }
     }
 
     /// Branches are files in folders, so "fix" and "fix/quotes" can't both exist. Nor can names that only differ in case.
@@ -21,10 +29,15 @@ public enum BranchName {
 
     /// The name, or one like it when that is taken.
     public static func free(_ name: String, among names: [String]) -> String {
-        for base in [name, name.replacing("/", with: "-")] {
-            if let free = ([base] + (2...20).map { "\(base)-\($0)" }).first(where: { isFree($0, among: names) }) { return free }
-        }
-        return name
+        guard !name.isEmpty else { return name }
+        let lowered = name.lowercased()
+        // If a folder prefix of `name` is already a branch (e.g. "fix" exists for "fix/quotes"), no suffix under it can ever be free.
+        let blocked = name.contains("/") && names.contains { !$0.isEmpty && lowered.hasPrefix($0.lowercased() + "/") }
+        let base = blocked ? name.replacing("/", with: "-") : name
+        if isFree(base, among: names) { return base }
+        var number = 2
+        while !isFree("\(base)-\(number)", among: names) { number += 1 }
+        return "\(base)-\(number)"
     }
 
     /// "Fix still timeouts in the queue" becomes "fix/still-timeouts-queue".

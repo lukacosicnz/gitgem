@@ -110,6 +110,24 @@ import Testing
         #expect(world.model.place == .needs && world.model.workspaces.first?.nodes.map(\.name) == ["b"] && world.repo("b") != nil)
     }
 
+    @Test func removingARepoCleansUpConflictsAndAsks() async {
+        let key = BranchKey(a, "feat/x")
+        let world = World(.make("/w/a", branches: [.make("feat/x", merge: .conflicts(["a.txt"]))]))
+        world.git.setMerge("feat/x", .conflicts(["a.txt"]))
+        world.git.setConflicts("feat/x", Resolution(conflicts: [Conflict(id: 1, path: "a.txt", line: 1, trunk: ["a"], branch: ["b"])]))
+        await world.start()
+        world.engine.loadConflicts(of: key)
+        await until("conflicts loaded") { world.model.resolutions[key] != nil }
+        world.agents.script.close("resolve")
+        world.engine.resolve(key, with: AIChoice(cli: .claude))
+        await until("resolving started") { world.agents.script.isRunning("resolve") }
+        world.model.asks[main] = Ask(prompt: "push", choice: AIChoice(cli: .claude))
+        world.model.settings.folders = []
+        await until("repo forgotten") { world.repo("a") == nil }
+        #expect(world.model.resolutions[key] == nil && world.model.asks[main] == nil)
+        await until("resolve cancelled") { !world.agents.script.isRunning("resolve") }
+    }
+
     @Test func aWorktreeThatIsGoneMakesWayForItsRepo() async {
         let tree = CheckoutID("/w/a-x"), world = World(.make("/w/a", worktrees: [.tree("/w/a-x", of: "/w/a", on: "x")]))
         await world.start()

@@ -89,6 +89,11 @@ final class Library {
         }
     }
 
+    func stop() {
+        publishing?.cancel()
+        publishing = nil
+    }
+
     func publish() {
         publishing?.cancel()
         publishing = nil

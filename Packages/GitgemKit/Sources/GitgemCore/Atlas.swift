@@ -38,7 +38,7 @@ struct Atlas: Sendable {
     func subjects(_ paths: [String], isFolder: (String) -> Bool) -> Set<Subject> {
         var subjects = Set(paths.compactMap { subject($0, isFolder: isFolder) })
         // When a whole folder has changed, or too much in it to be told one by one, nothing in there is certain any more.
-        for folder in Set(paths.map(Tree.clean)) where above.contains(folder) { subjects.formUnion(checkouts.filter { $0.key.hasPrefix(folder + "/") }.map { .log($0.value.repo) }) }
+        for folder in Set(paths.map(Tree.clean)) where above.contains(folder) { subjects.formUnion(checkouts.filter { $0.key != folder && Tree.contains(folder, $0.key) }.map { .log($0.value.repo) }) }
         // Reading a repo also reads its working trees.
         return subjects.filter {
             switch $0 {
@@ -98,11 +98,14 @@ struct Atlas: Sendable {
         // Folders that were moved here or away, with everything in them.
         return above.contains(path) || (!isHidden(path) && isFolder(path)) ? .place(path) : nil
     }
-    private static func parent(_ path: String) -> String { String(path[..<(path.lastIndex(of: "/") ?? path.startIndex)]) }
+    private static func parent(_ path: String) -> String {
+        guard path != "/", let slash = path.lastIndex(of: "/") else { return "" }
+        return slash == path.startIndex ? "/" : String(path[..<slash])
+    }
 
     /// Repos in such folders belong to tools, not to the user.
     private func isHidden(_ path: String) -> Bool {
-        let folder = folders.filter { path == $0 || path.hasPrefix($0 + "/") }.max { $0.count < $1.count } ?? ""
+        let folder = folders.filter { Tree.contains($0, path) }.max { $0.count < $1.count } ?? ""
         return path.dropFirst(folder.count).split(separator: "/").contains { $0.hasPrefix(".") || $0 == "node_modules" }
     }
 }

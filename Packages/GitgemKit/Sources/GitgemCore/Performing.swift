@@ -84,8 +84,9 @@ extension LiveEngine {
         case .mergeBack(let id, let stage, let cherryPicks):
             let key = BranchKey(id, stage)
             let result = try await change(id, for: run) { repo in
-                let resolution = cherryPicks ? nil : run.resolutions[key].flatMap { $0.isComplete && self.resolutionMarks[key] == Self.resolutionMark(key, in: repo) ? $0 : nil }
-                return short(try await git.mergeBack(stage, in: run.seen[repo.id] ?? repo, cherryPicks: cherryPicks, resolution: resolution))
+                let target = run.seen[repo.id] ?? repo
+                let resolution = cherryPicks ? nil : run.resolutions[key].flatMap { $0.isComplete && target.trunkMark == repo.trunkMark && run.resolutionMarks[key] == Self.resolutionMark(key, in: target) ? $0 : nil }
+                return short(try await git.mergeBack(stage, in: target, cherryPicks: cherryPicks, resolution: resolution))
             }
             forgetConflicts(of: key)
             return result
@@ -118,7 +119,10 @@ extension LiveEngine {
             var commission = commission
             // An agent may have begun something else by now. And a folder sync can bring the commit of another machine before its files:
             // the old ones that are still here would take it back. The end of a merge takes everything that belongs to it.
-            if commission.paths == nil, checkout.operation == nil, let seen = run.seen(id)?.files { (commission.paths, commission.isAll) = (seen, true) }
+            if commission.paths == nil, checkout.operation == nil, let seen = run.seen(id), let files = seen.files {
+                let extra = (commission.includesSecrets ? seen.secrets : []) + (commission.includesLarge ? seen.large.map(\.path) : [])
+                (commission.paths, commission.isAll) = (files + extra, true)
+            }
             if commission.amends, let branch = checkout.head.branch { commission.last = run.seen[repo.id]?.branch(branch)?.tip }
             let hash = try await git.commit(commission, message: message, in: checkout, neverCommit: neverCommit)
             guard commission.pushes, repo.remote != nil else { return short(hash) }
@@ -153,10 +157,15 @@ extension LiveEngine {
     private func wayAround(_ checkout: Checkout, in repo: Repo) async -> Action? {
         guard let remote = repo.remote, let commits = try? await git.commits(from: "refs/heads/" + repo.trunk, notIn: remote.name + "/" + repo.trunk, in: repo.id, skip: 0, limit: 500), let newest = commits.first, let oldest = commits.last else { return nil }
         let session = AgentSession(id: Activity.id(of: oldest, on: repo.trunk, in: repo.id), agent: newest.who, isAgent: newest.agent != nil, repo: repo.id, checkout: checkout.id, branch: repo.trunk, start: oldest.date, end: newest.date, landed: .trunk, title: newest.title, commits: commits, isPushed: false)
-        let taken = repo.branches.map(\.name), wanted = BranchName.suggestion(for: newest.title) ?? "changes"
+        var taken = repo.branches.map(\.name)
+        let wanted = BranchName.suggestion(for: newest.title) ?? "changes"
         var name = BranchName.free(wanted, among: taken)
         // One that is only on the server and merged isn't among the branches.
-        if (try? await git.commits(from: remote.name + "/" + name, notIn: nil, in: repo.id, skip: 0, limit: 1))?.isEmpty == false { name = BranchName.free(wanted, among: taken + [name]) }
+        for _ in 0..<20 {
+            guard (try? await git.commits(from: remote.name + "/" + name, notIn: nil, in: repo.id, skip: 0, limit: 1))?.isEmpty == false else { break }
+            taken.append(name)
+            name = BranchName.free(wanted, among: taken)
+        }
         return .moveToBranch(session, name: name, opensPull: remote.slug != nil)
     }
 
@@ -188,7 +197,7 @@ extension LiveEngine {
     private func merge(_ key: BranchKey, _ method: MergeMethod, pushes: Bool, _ run: Run) async throws -> String {
         let result = try await change(key.repo, for: run) { repo in
             let branch = try self.branch(key.branch, in: repo, run)
-            let resolution = run.resolutions[key].flatMap { $0.isComplete && self.resolutionMarks[key] == Self.resolutionMark(key, in: repo) ? $0 : nil }
+            let resolution = run.resolutions[key].flatMap { $0.isComplete && run.resolutionMarks[key] == Self.resolutionMark(key, in: repo) ? $0 : nil }
             if resolution == nil, case .conflicts(let files) = branch.merge { throw Failure("Conflicts with \(repo.trunk)", detail: files.joined(separator: "\n")) }
             guard pushes, self.model.isGitHubReady, let slug = repo.remote?.slug, let pull = repo.pull(of: branch) else {
                 return short(try await self.git.merge(branch.name, into: repo, method: method, resolution: resolution, pushes: pushes && repo.remote != nil))

@@ -187,6 +187,7 @@ extension LiveEngine {
             model.asks[id]?.note = "Read-only"
             return
         }
+        let hadUndo = undoPoints[id] != nil
         for index in ask.steps.indices { model.asks[id]?.steps[index].state = .waiting }
         model.asks[id]?.note = nil
         model.asks[id]?.phase = .running
@@ -201,7 +202,7 @@ extension LiveEngine {
                 }
             } catch { if !Task.isCancelled { model.asks[id]?.note = Self.note(error) } }
             let hasBegun = model.asks[id]?.steps.contains { $0.state != .waiting } == true
-            model.asks[id]?.canUndo = hasBegun && undoPoints[id] != nil
+            model.asks[id]?.canUndo = (hadUndo || hasBegun) && undoPoints[id] != nil
             model.asks[id]?.phase = isWhole ? .done : .stopped
             if known.remote != nil { expectChecks(in: known.id) }
         }
@@ -255,7 +256,7 @@ extension LiveEngine {
             } catch {
                 model.asks[id]?.phase = phase
                 model.asks[id]?.canUndo = true
-                model.asks[id]?.note = Self.note(error)
+                if !Task.isCancelled { model.asks[id]?.note = Self.note(error) }
             }
         }
     }

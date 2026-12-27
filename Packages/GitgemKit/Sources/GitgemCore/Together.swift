@@ -3,6 +3,8 @@ import Foundation
 /// Does something for each of many, only a few at a time.
 @MainActor
 func each<Item: Sendable>(_ items: [Item], atOnce limit: Int, _ work: @escaping @MainActor (Item) async -> Void) async {
+    guard !items.isEmpty, !Task.isCancelled else { return }
+    let limit = max(1, limit)
     var rest = items[...]
     await withTaskGroup(of: Void.self) { group in
         for item in items.prefix(limit) { group.addTask { await work(item) } }

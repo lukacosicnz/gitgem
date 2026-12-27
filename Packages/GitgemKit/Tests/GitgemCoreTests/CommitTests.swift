@@ -281,6 +281,26 @@ import Testing
         #expect(world.git.script.all("commitHunk").last == "commitHunk src/a.swift “Update a.swift”")
     }
 
+    @Test func aHunkInASecretFileIsNeverSentToAI() async {
+        let world = await world(.ai), hunk = Hunk(id: 0, oldStart: 1, oldCount: 1, newStart: 1, newCount: 2, lines: [DiffLine(kind: .added, old: nil, new: 1, text: "API_KEY=super-secret")])
+        _ = await world.finish(.commitHunk(main, path: ".env", hunk))
+        #expect(world.agents.messages.isEmpty && world.git.script.all("commitHunk") == ["commitHunk .env “Update .env”"])
+    }
+
+    @Test func committingAllWithSecretsOrLargeFilesKeepsThem() async {
+        let world = World(.make("/w/a") {
+            $0.checkouts[0].count = 1
+            $0.checkouts[0].files = ["src/a.swift"]
+            $0.checkouts[0].secrets = [".env"]
+            $0.checkouts[0].large = [LargeFile(path: "bin/big", size: LargeFile.limit + 1)]
+        }) { $0.undoSeconds = 0 }
+        await world.start()
+        _ = await world.finish(.commit(main, Commission(message: "With secrets", pushes: false, includesSecrets: true)))
+        #expect(world.git.commissions.last?.paths == ["src/a.swift", ".env"])
+        _ = await world.finish(.commit(main, Commission(message: "With large", pushes: false, includesLarge: true)))
+        #expect(world.git.commissions.last?.paths == ["src/a.swift", "bin/big"])
+    }
+
     @Test func beforeTheFirstCommitThereIsNoStyle() async {
         let world = World(.make("/w/a") { $0.checkouts[0].count = 1; $0.checkouts[0].head = .unborn("main"); $0.branches = [] }) { $0.message = .ai; $0.undoSeconds = 0 }
         await world.start()
