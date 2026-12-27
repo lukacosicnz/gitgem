@@ -637,6 +637,20 @@ struct RunTests {
             #expect(try await lab.find("refs/tags/v3") == nil, "\(command)")
         }
 
+        // Malformed tag shorthand like `tag v3:foo` must be rejected without creating or moving local branch `foo`.
+        try await lab.fails("Not allowed") { try await lab.git.run(["git", "pull", "origin", "tag", "v3:foo"], in: lab.repo) }
+        #expect(try await lab.find("refs/heads/foo") == nil)
+        #expect(try await lab.find("refs/tags/v3") == nil)
+
+        // When FETCH_HEAD has only not-for-merge entries (e.g. pulling origin on a branch with no upstream),
+        // overwritten(by:) must not falsely report "Local changes in the way" from an unrelated not-for-merge branch.
+        try await lab.pushFromElsewhere(["ignored.local": "from-main\n"], to: "main")
+        try await lab.run("switch", "-q", "-c", "untracked-local")
+        let failure = try await lab.fails { try await run("git pull origin", in: lab) }
+        #expect(failure.title != "Local changes in the way")
+        #expect(lab.text("ignored.local") == "keep me\n")
+        try await lab.run("switch", "-q", "main")
+
         // Once the ignored file is out of the way, pulling the tag works and creates the local tag.
         try lab.delete("ignored.local")
         try await run("git pull --no-edit origin tag v2", in: lab)

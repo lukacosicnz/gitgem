@@ -332,7 +332,11 @@ extension Workbench {
             var sources = Array(plan.operands.prefix(1)), rest = plan.operands.dropFirst()[...]
             while let spec = rest.popFirst() {
                 if spec == "tag", let name = rest.popFirst() {
-                    sources.append("refs/tags/" + name)
+                    if !name.contains(":"), !name.contains("*"), !name.hasPrefix("+"), !name.hasPrefix("^") {
+                        sources.append("refs/tags/" + name)
+                    } else {
+                        sources += ["tag", name]
+                    }
                 } else if spec.contains("*") {
                     sources.append(spec)
                 } else if let colon = spec.firstIndex(of: ":") {
@@ -437,7 +441,7 @@ extension Workbench {
         case "pull":
             let lines = ((try? String(contentsOfFile: (try place.own) + "/FETCH_HEAD", encoding: .utf8)) ?? "").split(whereSeparator: \.isNewline)
             let targets = lines.filter { !$0.contains("\tnot-for-merge\t") }.compactMap { $0.split(separator: "\t", maxSplits: 1).first.map(String.init) }.filter(\.isHash)
-            for target in targets.isEmpty ? ["FETCH_HEAD"] : targets { if let tree = await files(target) { changes.append((nothing, tree, [])) } }
+            for target in lines.isEmpty ? ["FETCH_HEAD"] : targets { if let tree = await files(target) { changes.append((nothing, tree, [])) } }
         case "rebase":
             let names = [plan.values("onto").last ?? plan.operands.first ?? "@{upstream}"] + plan.operands.dropFirst()
             for name in names { if let tree = await files(name) { changes.append((nothing, tree, [])) } }
