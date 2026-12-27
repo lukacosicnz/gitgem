@@ -79,10 +79,10 @@ struct CommitPlan {
         self.model = model
         self.draft = draft
         self.checkout = checkout.id
-        let repo = model.repo(of: checkout.id), hasRemote = repo?.remote != nil, isUnfinished = checkout.operation != nil
+        let repo = model.repo(of: checkout.id), hasRemote = repo?.remote != nil, canPush = hasRemote && checkout.head.branch != nil, isUnfinished = checkout.operation != nil
         let chosen = isUnfinished ? files.usual : files.usual.filter(draft.includes), others = isUnfinished ? [] : files.leftOut.filter(draft.includes), count = chosen.count + others.count
         guard checkout.count > 0 || count > 0 || isUnfinished, checkout.operation?.takesCommits != false else {
-            let isAhead = !isUnfinished && hasRemote && checkout.unpushed > 0, hasLeftOut = !isUnfinished && !checkout.leftOut.isEmpty
+            let isAhead = !isUnfinished && canPush && checkout.unpushed > 0, hasLeftOut = !isUnfinished && !checkout.leftOut.isEmpty
             (kind, title, bareAction) = hasLeftOut ? (.ignore, "Ignore", .ignore(checkout.id, paths: checkout.leftOut)) : (isAhead ? .push : .nothing, checkout.pushing.title, checkout.pushing.action)
             bareCommission = Commission(pushes: false)
             isPossible = isAhead || hasLeftOut
@@ -93,7 +93,7 @@ struct CommitPlan {
         asksForBranch = !isUnfinished && model.settings.commitButton == .newBranch && checkout.head.branch == repo?.trunk
         let includesLarge = others.contains { $0.largeSize != nil }
         // GitHub wouldn't take it.
-        let pushes = hasRemote && !isUnfinished && !includesLarge && model.settings.commitButton != .commit
+        let pushes = canPush && !isUnfinished && !includesLarge && model.settings.commitButton != .commit
         let isAll = isUnfinished || (others.isEmpty && chosen.allSatisfy(\.isUsual) && chosen.count == files.usual.count(where: \.isUsual))
         // A file that was moved has to leave its old place in the same commit.
         let paths = isAll ? nil : (chosen + others).flatMap { [$0.path] + ($0.oldPath.map { [$0] } ?? []) }

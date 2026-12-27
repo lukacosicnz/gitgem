@@ -112,4 +112,22 @@ import Testing
         #expect(titles.first == "main")
         #expect(Set(titles.prefix(3)) == ["main", "staging", "prod"])
     }
+
+    @Test func detachedHeadMenusDoNotOfferPush() {
+        let model = AppModel()
+        model.repos[RepoID("/p/api")] = repo {
+            $0.checkouts[0].head = .detached("1234567")
+            $0.checkouts[0].unpushed = 2
+        }
+        let checkout = model.checkout(id)!
+        let commitTitles = Menus(model).commit(checkout).map(\.title)
+        #expect(!commitTitles.contains("Commit & Push") && !commitTitles.contains("Push"))
+        #expect(commitTitles.contains("Commit") && commitTitles.contains("Commit to New Branch…"))
+
+        let fetchMenu = Menus(model).fetch(checkout)
+        #expect(fetchMenu.first { $0.title == "Fetch" }?.isEnabled == true)
+        #expect(fetchMenu.first { $0.title == "Push" }?.isEnabled == false)
+        #expect(fetchMenu.first { $0.title == "Push" }?.badge == nil)
+        #expect(fetchMenu.first { $0.title == "Force Push…" }?.isEnabled == false)
+    }
 }

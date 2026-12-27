@@ -72,7 +72,8 @@ struct AllDone: View {
 extension AllDone {
     /// Without changes there can still be something to push or pull.
     init(_ checkout: Checkout, hasRemote: Bool) {
-        let unpushed = hasRemote ? checkout.unpushed : 0, behind = checkout.upstream.map { $0.isGone || $0.isRewritten ? 0 : $0.behind } ?? 0
+        let onBranch = checkout.head.branch != nil
+        let unpushed = hasRemote && onBranch ? checkout.unpushed : 0, behind = onBranch ? checkout.upstream.map { $0.isGone || $0.isRewritten ? 0 : $0.behind } ?? 0 : 0
         func commits(_ count: Int, _ what: String) -> String? { count == 0 ? nil : "\(count.grouped) commit\(count == 1 ? "" : "s") to \(what)" }
         text = ["Nothing to commit", commits(unpushed, "push"), commits(behind, "pull")].compactMap(\.self).joined(separator: ", ")
     }

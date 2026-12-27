@@ -109,7 +109,9 @@ struct NeedsPage: View {
         guard let row else { return PageCommands() }
         let isReady = isReady(row)
         var commands = PageCommands(primary: Command(title: row.need.solving(in: model) == .solved ? "Merge Back" : row.need.title, isEnabled: isReady) { row.need.run(in: model, isShown: true) }, checkout: row.need.checkout(in: model), diff: shown)
-        if case .commit = row.need.action { commands.secondary = Command(title: "Commit", isEnabled: isReady) { model.request(row.need.action(in: model, isShown: true, pushes: false)) } }
+        if case .commit(_, let commission) = row.need.action {
+            commands.secondary = Command(title: "Commit", isEnabled: isReady && (commission.pushes || row.need.prompt != nil)) { model.request(row.need.action(in: model, isShown: true, pushes: false)) }
+        }
         return commands
     }
     private func expand(_ row: NeedList.Row?) -> KeyPress.Result {

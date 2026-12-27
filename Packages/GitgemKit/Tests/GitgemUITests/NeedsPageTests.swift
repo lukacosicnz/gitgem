@@ -464,6 +464,16 @@ private extension Bench {
         await bench.settle()
         #expect(bench.model.fullDiff == FullDiff(source: .range(RepoID(a.path), from: "p0", to: "c2"), path: "shared.swift"))
     }
+
+    @Test func localOnlyCommitNeedsDisableSecondaryCommitCommand() async {
+        let (_, _, localCommands) = await page([work(local, 1, hasRemote: false)])
+        #expect(localCommands.primary?.title == "Commit" && localCommands.primary?.isEnabled == true)
+        #expect(localCommands.secondary?.isEnabled == false)
+
+        let (_, _, detachedCommands) = await page([work(a, 1) { $0.checkouts[0].head = .detached("1234567") }])
+        #expect(detachedCommands.primary?.title == "Commit" && detachedCommands.primary?.isEnabled == true)
+        #expect(detachedCommands.secondary?.isEnabled == false)
+    }
 }
 
 @Suite struct NeedColumnsTests {

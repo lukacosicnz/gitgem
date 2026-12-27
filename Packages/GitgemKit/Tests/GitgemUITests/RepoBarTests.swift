@@ -110,4 +110,13 @@ import Testing
         let bench = await bench { $0.checkouts[0].isMain = false; $0.checkouts[0].name = "v3-price" }
         #expect(bench.item("shop/api, worktree v3-price") != nil)
     }
+
+    @Test func detachedHeadDoesNotOfferPush() async {
+        let bench = await bench {
+            $0.checkouts[0].head = .detached("1234567")
+            $0.checkouts[0].upstream = nil
+            $0.checkouts[0].unpushed = 3
+        }
+        #expect(!bench.buttons.contains("Push 3") && bench.buttons.contains("Fetch"))
+    }
 }

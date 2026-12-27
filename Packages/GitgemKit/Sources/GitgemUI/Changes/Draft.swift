@@ -44,6 +44,8 @@ final class Desk {
             guard let model else { return }
             jobs = model.jobs
             self.later = later
+            // Read repos even before any draft exists so Observations tracks later repo updates.
+            _ = model.repos
             empty = drafts.filter { model.checkout($0).map { $0.isClean && $0.operation == nil } ?? false }
         }
     }
