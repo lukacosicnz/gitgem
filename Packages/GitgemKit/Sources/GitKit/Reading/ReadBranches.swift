@@ -34,7 +34,16 @@ extension GitClient {
         let path = folder.common + "/logs/refs/heads/" + branch, day: TimeInterval = 86_400
         // The log was written to when the branch was made, so an old one can be left alone.
         guard let facts = FileFacts(at: path), facts.modified.timeIntervalSinceNow > -day, let text = GitFolder.text(path) else { return false }
-        let lines = text.split(whereSeparator: \.isNewline).compactMap(ReflogLine.init)
+        return Self.isNew(text.split(whereSeparator: \.isNewline).compactMap(ReflogLine.init), branch: branch, home: home)
+    }
+
+    func isNew(_ branch: String, in folder: GitFolder, home: Remote?, repo: String) async -> Bool {
+        guard folder.isReftable else { return isNew(branch, in: folder, home: home) }
+        return Self.isNew(Array(await reflog("refs/heads/" + branch, in: repo).reversed()), branch: branch, home: home)
+    }
+
+    private static func isNew(_ lines: [ReflogLine], branch: String, home: Remote?) -> Bool {
+        let day: TimeInterval = 86_400
         guard let first = lines.first, let last = lines.last, first.isFirst, first.date.timeIntervalSinceNow > -day else { return false }
         // Checked out from the remote, where it has been for longer.
         if let home, first.message.hasSuffix(" \(home.name)/\(branch)") || first.message.hasSuffix("refs/remotes/\(home.name)/\(branch)") { return false }
@@ -55,8 +64,12 @@ extension GitClient {
     }
 
     /// When the remote last said something: a fetch, a pull or a push.
-    func lastContact(_ folder: GitFolder, _ trees: [WorkingTree], home: Remote, trunk: String) -> Date? {
-        let pushed = GitFolder.text(folder.common + "/logs/refs/remotes/\(home.name)/\(trunk)")?.split(whereSeparator: \.isNewline).last.flatMap(ReflogLine.init)?.date
+    func lastContact(_ folder: GitFolder, _ trees: [WorkingTree], home: Remote, trunk: String, repo: String) async -> Date? {
+        let pushed: Date? = if folder.isReftable {
+            await reflog("refs/remotes/\(home.name)/\(trunk)", in: repo, limit: 1).first?.date
+        } else {
+            GitFolder.text(folder.common + "/logs/refs/remotes/\(home.name)/\(trunk)")?.split(whereSeparator: \.isNewline).last.flatMap(ReflogLine.init)?.date
+        }
         return (trees.map { FileFacts(at: $0.folder.own + "/FETCH_HEAD")?.modified } + [pushed]).compactMap(\.self).max()
     }
 }

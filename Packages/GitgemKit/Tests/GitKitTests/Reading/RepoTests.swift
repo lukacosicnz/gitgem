@@ -142,7 +142,7 @@ import Testing
             #expect(RemoteList.slug(url) == "owner/my.repo", "\(url)")
         }
         #expect(RemoteList.withoutPassword("HTTPS://user:secret@github.com/owner/my.repo.git") == "HTTPS://github.com/owner/my.repo.git")
-        for url in ["https://gitlab.com/owner/name.git", "/Users/me/github.com/name.git", "../name.git", "https://github.com/owner", "git@example.com:github.com/owner/name", "https://github.com/12345/owner/repo", "git@github.com:12345/owner/repo", "https://github.com/owner/.git", "file://github.com/owner/repo.git"] {
+        for url in ["https://gitlab.com/owner/name.git", "/Users/me/github.com/name.git", "../name.git", "github.com/owner/repo.git", "github.com-work/owner/repo", "local/git@github.com:owner/repo.git", "@github.com:owner/repo.git", "https://github.com/owner", "git@example.com:github.com/owner/name", "https://github.com/12345/owner/repo", "git@github.com:12345/owner/repo", "https://github.com/owner/.git", "file://github.com/owner/repo.git"] {
             #expect(RemoteList.slug(url) == nil, "\(url)")
         }
 
@@ -409,6 +409,90 @@ import Testing
 
         let repo = try await sandbox.read(path, settings: .rule(RepoRule(stages: ["main(v2)", "prod(eu)"]), for: path))
         #expect(repo.trunk == "main(v2)" && repo.stages.map(\.name) == ["main(v2)", "prod(eu)"] && repo.stages.last?.waiting == 1)
+    }
+
+    @Test func reftableRepositoryReading() async throws {
+        let path = sandbox.path("reftable")
+        try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
+        try await sandbox.run("init", "-q", "--ref-format=reftable", "-b", "trunk", in: path)
+
+        // Unborn non-main trunk branch is still recognized.
+        let unborn = try await sandbox.read(path)
+        #expect(unborn.trunk == "trunk" && unborn.main?.head == .unborn("trunk"))
+
+        let server = try await sandbox.addRemote(to: path)
+        try await sandbox.run("symbolic-ref", "HEAD", "refs/heads/trunk", in: server)
+        let oldDate = Date.now - 40 * 86_400
+        try await sandbox.commit("One", ["a": "1\n"], in: path, at: oldDate)
+        try await sandbox.run("push", "-q", "-u", "origin", "trunk", in: path)
+        try await sandbox.run("remote", "set-head", "origin", "-a", in: path)
+
+        // Fresh branch with no commits of its own is .clean (not .merged).
+        try await sandbox.run("branch", "fresh", in: path)
+
+        // Fast-forwarded branch keeps its beginning across multiple commits.
+        try await sandbox.run("switch", "-qc", "ff", in: path)
+        try await sandbox.commit("FF 1", ["ff1": "1\n"], in: path)
+        try await sandbox.commit("FF 2", ["ff2": "1\n"], in: path)
+        try await sandbox.run("switch", "-q", "trunk", in: path)
+        try await sandbox.run("merge", "-q", "--ff-only", "ff", in: path)
+        try await sandbox.run("push", "-q", "origin", "trunk", in: path)
+
+        // Amended branch detects upstream.isRewritten.
+        try await sandbox.run("switch", "-qc", "rewritten", in: path)
+        try await sandbox.commit("Original", ["r": "1\n"], in: path)
+        try await sandbox.run("push", "-q", "-u", "origin", "rewritten", in: path)
+        try await sandbox.run("commit", "-q", "--amend", "-m", "Amended", in: path)
+
+        // Stash with untracked file is read including ^3.
+        try sandbox.write("2\n", to: "r", in: path)
+        try sandbox.write("untracked\n", to: "new.txt", in: path)
+        try await sandbox.run("stash", "push", "--include-untracked", "-m", "work in progress", in: path)
+
+        // Fresh linked worktree on an old commit isn't idle, and keeps moves after removal.
+        let wt = sandbox.path("reftable-wt")
+        try await sandbox.run("worktree", "add", "-q", "-b", "wt", wt, "HEAD~1", in: path)
+        let wtCommit = try await sandbox.commit("WT work", ["w": "1\n"], in: wt)
+
+        func snapshot() throws -> [String: Date] {
+            let folder = path + "/.git"
+            return try Dictionary(uniqueKeysWithValues: FileManager.default.subpathsOfDirectory(atPath: folder).map { ($0, try FileManager.default.attributesOfItem(atPath: folder + "/" + $0)[.modificationDate] as? Date ?? .distantPast) })
+        }
+        for file in try FileManager.default.subpathsOfDirectory(atPath: path + "/.git") {
+            try FileManager.default.setAttributes([.modificationDate: Date.now - 100], ofItemAtPath: path + "/.git/" + file)
+        }
+        let before = try snapshot()
+
+        let repo = try await sandbox.read(path)
+        #expect(repo.trunk == "trunk" && repo.fetched != nil)
+        #expect(repo.branch("fresh")?.merge == .clean)
+        #expect(repo.main?.upstream?.isRewritten == true)
+        let stash = try #require(repo.stashes.first)
+        #expect(repo.stashes.count == 1 && stash.branch == "rewritten" && stash.title == "work in progress")
+        #expect(repo.idleWorktrees().isEmpty)
+
+        let stashFiles = try await sandbox.git.changes(in: .commit(repo.id, stash.id), of: repo, neverCommit: []).files
+        #expect(Set(stashFiles.map(\.path)) == ["r", "new.txt"])
+
+        let ffFiles = try await sandbox.git.changes(in: .branch(repo.id, "ff"), of: repo, neverCommit: []).files
+        #expect(ffFiles.map(\.path) == ["ff1", "ff2"])
+
+        let moves = await sandbox.git.moves(in: repo, since: .distantPast)
+        #expect(moves.contains { $0.checkout == CheckoutID(path) && $0.branch == "rewritten" })
+        #expect(moves.contains { $0.checkout == CheckoutID(wt) && $0.commit == wtCommit && $0.branch == "wt" })
+
+        // Reading a reftable repo never modifies `.git`.
+        #expect(try snapshot() == before)
+
+        // Moves of a deleted linked worktree remain readable.
+        try FileManager.default.removeItem(atPath: wt)
+        #expect(await sandbox.git.moves(in: repo, since: .distantPast).contains { $0.checkout == CheckoutID(wt) && $0.commit == wtCommit })
+
+        // An unreadable reftable checkout does not expose the `.invalid` stub as a detached hash.
+        let tree = try await sandbox.run("rev-parse", "HEAD^{tree}", in: path)
+        try FileManager.default.removeItem(atPath: "\(path)/.git/objects/\(tree.prefix(2))/\(tree.dropFirst(2))")
+        let broken = try await sandbox.read(path)
+        #expect(broken.main?.head == .detached(""))
     }
 
     private func ref(_ name: String, age: Int = 0, target: String? = nil) -> BranchRef {

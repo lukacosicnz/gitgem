@@ -128,20 +128,26 @@ extension GitClient {
     /// once more would lead to conflicts then, although nothing of it is missing. nil: git couldn't say.
     private func compare(_ tip: String, with trunk: String, in folder: String, _ scratch: Scratch) async -> Bool? {
         // A commit that has the same changes as one in the trunk gets a "=".
-        func marks(_ commit: String) async -> [Character]? {
-            guard let output = try? await read(["rev-list", "--no-merges", "--cherry-mark", "--right-only", trunk + "..." + commit], in: folder, environment: scratch.environment) else { return nil }
-            return output.lines.compactMap(\.first)
+        func marks(_ commit: String) async -> (marks: [Character], hasMerge: Bool)? {
+            guard let output = try? await read(["rev-list", "--cherry-mark", "--right-only", "--parents", trunk + "..." + commit], in: folder, environment: scratch.environment) else { return nil }
+            var marks: [Character] = [], hasMerge = false
+            for line in output.lines {
+                guard let mark = line.first else { continue }
+                if line.split(separator: " ").count > 2 { hasMerge = true } else { marks.append(mark) }
+            }
+            return (marks, hasMerge)
         }
         guard let each = await marks(tip) else { return nil }
-        if !each.isEmpty, each.allSatisfy({ $0 == "=" }) { return true }
-        guard each.count > 1 else { return false }
+        if !each.marks.isEmpty, each.marks.allSatisfy({ $0 == "=" }) { return true }
+        // A single non-merge commit without merges already has the same diff as squashing against the merge-base.
+        guard each.marks.count > 1 || each.hasMerge else { return false }
         // All of it as one commit, the way GitHub would squash it.
         let name = ["GIT_AUTHOR_NAME": "Gitgem", "GIT_AUTHOR_EMAIL": "gitgem", "GIT_COMMITTER_NAME": "Gitgem", "GIT_COMMITTER_EMAIL": "gitgem"]
         // Not `false` when one of these fails. Whoever asks is stopped when the trunk moves on, and the answer is remembered.
         guard let base = try? await read(["merge-base", trunk, tip], in: folder).text,
               let squashed = try? await attempt(["commit-tree", tip + "^{tree}", "-p", base, "-m", "Squashed"], in: folder, environment: name, scratch),
               squashed.succeeded, let all = await marks(squashed.text) else { return nil }
-        return all == ["="]
+        return all.marks == ["="]
     }
 }
 

@@ -255,4 +255,49 @@ import Testing
         normal.add(facts)
         #expect(future.number != past.number && future.number != normal.number && past.number != normal.number)
     }
+
+    @Test func sequencerTodoDetectsMultiCommitCherryPickAndRevert() async throws {
+        let path = try await sandbox.makeRepo()
+        try await sandbox.commit("Base", ["a": "1\n"], in: path)
+        try await sandbox.run("switch", "-qc", "feat", in: path)
+        let first = try await sandbox.commit("Feat 1", ["a": "2\n"], in: path)
+        let second = try await sandbox.commit("Feat 2", ["b": "1\n"], in: path)
+        try await sandbox.run("switch", "-q", "main", in: path)
+        try await sandbox.commit("Main", ["a": "3\n"], in: path)
+
+        try await sandbox.run("cherry-pick", first, second, in: path, isAllowedToFail: true)
+        try sandbox.write("resolved\n", to: "a", in: path)
+        try await sandbox.run("add", "a", in: path)
+        try await sandbox.run("commit", "-q", "-m", "Resolved first", in: path)
+        #expect(try await sandbox.git.checkout(at: path, of: RepoID(path), neverCommit: []).operation == .cherryPick)
+        try await sandbox.run("cherry-pick", "--abort", in: path)
+        #expect(try await sandbox.git.checkout(at: path, of: RepoID(path), neverCommit: []).operation == nil)
+
+        try await sandbox.run("switch", "-q", "feat", in: path)
+        try await sandbox.commit("Feat 3", ["a": "4\n"], in: path)
+        try await sandbox.run("revert", "--no-edit", first, second, in: path, isAllowedToFail: true)
+        try sandbox.write("reverted\n", to: "a", in: path)
+        try await sandbox.run("add", "a", in: path)
+        try await sandbox.run("commit", "-q", "-m", "Reverted first", in: path)
+        #expect(try await sandbox.git.checkout(at: path, of: RepoID(path), neverCommit: []).operation == .revert)
+        try await sandbox.run("revert", "--abort", in: path)
+        #expect(try await sandbox.git.checkout(at: path, of: RepoID(path), neverCommit: []).operation == nil)
+    }
+
+    @Test func relativeWorktreePreservesRealPathPrefix() async throws {
+        let path = try await sandbox.makeRepo("real-rel"), real = Spelling.real(path), worktree = real + "-wt"
+        try await sandbox.commit("One", ["a": "1\n"], in: real)
+        try await sandbox.run("worktree", "add", "-q", "--relative-paths", "-b", "wt", worktree, in: real)
+        try await sandbox.commit("Worktree commit", ["b": "1\n"], in: worktree)
+
+        let repo = try await sandbox.read(real)
+        #expect(repo.checkouts.map(\.id.path) == [real, worktree])
+        #expect(await sandbox.git.contents(of: worktree) == .part(of: RepoID(real), checkout: CheckoutID(worktree)))
+        let moves = await sandbox.git.moves(in: repo, since: .distantPast)
+        #expect(moves.contains { $0.checkout == CheckoutID(worktree) })
+
+        let shortcut = sandbox.path("wt-shortcut")
+        try FileManager.default.createSymbolicLink(atPath: shortcut, withDestinationPath: worktree)
+        #expect(GitFolder(of: shortcut) != nil)
+    }
 }
