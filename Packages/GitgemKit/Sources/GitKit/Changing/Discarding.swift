@@ -56,7 +56,7 @@ extension GitClient {
                 // Staged as well: then it goes there too, and what else is staged stays.
                 var staged: [String: FileEntry?] = [:]
                 if let there = try await bench.staged()[path], there.object != old.object {
-                    staged[path] = FileEntry(mode: there.mode, object: there.object == new.object ? clean : try await bench.combine(there.object, clean, base: new.object))
+                    staged[path] = FileEntry(mode: there.mode, object: there.object == new.object ? clean : try await bench.combine(clean, there.object, base: new.object))
                 }
                 let before = try await bench.staged(of: staged.keys), tree = try await bench.withIndex(of: status.commit) { try await bench.capture([piece.entry], index: $0) }
                 let ref = try await bench.keep(try await bench.pack([piece.entry], tree, from: status), as: "discarded/\(Workbench.now)")

@@ -502,4 +502,59 @@ struct RunTests {
         #expect(lab.text("a.txt") == "one\nours\nthree\nagent\n")
         #expect(!lab.exists("new.txt"))
     }
+
+    @Test func mvForceDoesNotOverwriteIgnoredOrUntrackedSecret() async throws {
+        let lab = try await ChangingLab(["a.txt": "a\n", "sub/x.txt": "x\n"])
+        try lab.write("local.conf\ndir/a.txt\n", to: ".git/info/exclude")
+        try lab.write("KEEP_IGNORED\n", to: "local.conf")
+        try lab.write("KEEP_DIR_IGNORED\n", to: "dir/a.txt")
+        try lab.write("SECRET=1\n", to: ".env")
+        for command in ["git mv -f a.txt local.conf", "git mv -f a.txt .env", "git mv -f a.txt dir"] {
+            try await fails(command, "Local changes in the way", in: lab)
+        }
+        #expect(lab.text("local.conf") == "KEEP_IGNORED\n")
+        #expect(lab.text("dir/a.txt") == "KEEP_DIR_IGNORED\n")
+        #expect(lab.text(".env") == "SECRET=1\n")
+        // Case-only self-rename with -f still works on APFS.
+        try await run("git mv -f a.txt A.txt", in: lab)
+        #expect(try await lab.lines("ls-files").contains("A.txt"))
+    }
+
+    @Test func addRefusesHiddenLargeFileAndAbsoluteSecretPath() async throws {
+        let lab = try await ChangingLab()
+        try await lab.moveToGitHub()
+        try lab.write("KEY=1\n", to: ".env")
+        try lab.write(size: LargeFile.limit + 1, to: "bin/chrome")
+        try await fails("git add \(lab.repo)/.env", "1 file may be secret", in: lab)
+        try await fails("git add \(lab.repo)/bin/chrome", "1 file is too large", in: lab)
+        // With status.showUntrackedFiles=no, an explicitly named >100 MB file must still be refused.
+        try await lab.run("config", "status.showUntrackedFiles", "no")
+        try await fails("git add bin/chrome", "1 file is too large", in: lab)
+        #expect(try await lab.lines("diff", "--cached", "--name-only").isEmpty)
+    }
+
+    @Test func forcePushResolvesAtSignAndHeadLease() async throws {
+        let lab = try await fork()
+        try await lab.run("switch", "-q", "feat")
+        try await lab.run("reset", "-q", "--hard", "HEAD~1")
+        // Up-to-date remote tracking ref: force-pushing via @ or HEAD lease must succeed.
+        try await run("git push --force origin @", in: lab)
+        #expect(try await lab.onServer("feat") == lab.hash("feat"))
+        try await lab.commit("Second", ["second.txt": "2\n"])
+        try await lab.run("push", "-q", "origin", "feat")
+        try await lab.run("reset", "-q", "--hard", "HEAD~1")
+        try await run("git push --force-with-lease=HEAD:0000000000000000000000000000000000000000 origin HEAD", in: lab)
+        #expect(try await lab.onServer("feat") == lab.hash("feat"))
+        // Once the server has unseen commits, both @ and HEAD lease must be rejected.
+        let theirs = try await lab.pushFromElsewhere(["theirs.txt": "theirs\n"], to: "feat")
+        for command in [
+            "git push --force origin @",
+            "git push origin +@",
+            "git push --force-with-lease=HEAD:\(theirs) origin HEAD",
+            "git push --force-with-lease=@:\(theirs) origin @",
+        ] {
+            try await fails(command, "Remote has moved on", in: lab)
+            #expect(try await lab.onServer("feat") == theirs, "\(command)")
+        }
+    }
 }

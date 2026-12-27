@@ -304,4 +304,27 @@ struct HunkTests {
         try lab.write("one\ntwo\nTHREE", to: "a.txt")
         try await lab.fails("File has changed") { try await commit(hunk, in: lab) }
     }
+
+    /// A hunk that was staged and then edited again on disk must be removed from both disk and index when discarded, while other staged hunks stay.
+    @Test func discardingStagedAndReeditedHunkClearsIndexToo() async throws {
+        let lab = try await ChangingLab(["a.txt": Self.twenty.joined()])
+        var staged = Self.twenty
+        staged[0] = "staged first\n"
+        staged[19] = "staged last\n"
+        try lab.write(staged.joined(), to: "a.txt")
+        try await lab.run("add", "a.txt")
+        var disk = staged
+        disk[0] = "re-edited first\n"
+        try lab.write(disk.joined(), to: "a.txt")
+
+        let all = try await hunks("a.txt", in: lab)
+        #expect(all.count == 2)
+        try await discard(all[0], in: lab)
+
+        var expected = Self.twenty
+        expected[19] = "staged last\n"
+        #expect(lab.text("a.txt") == expected.joined())
+        #expect(try await lab.text("a.txt", at: "") == expected.joined())
+        #expect(try await lab.status() == ["M  a.txt"])
+    }
 }

@@ -96,6 +96,11 @@ extension PlanCommand {
 
     fileprivate mutating func drop(_ options: String...) { parts.removeAll { if case .option(let name, _) = $0 { options.contains(name) } else { false } } }
     fileprivate mutating func add(_ option: String, _ value: String = "") { parts.insert(.option(option, value), at: 0) }
+    fileprivate mutating func addAfterOptions(_ option: String, _ value: String = "") {
+        let limit = parts.firstIndex(of: .divider) ?? parts.endIndex
+        let index = parts[..<limit].lastIndex { if case .option = $0 { true } else { false } }.map { $0 + 1 } ?? 0
+        parts.insert(.option(option, value), at: index)
+    }
     fileprivate mutating func add(paths: [String]) { parts += paths.map { .operand($0) } }
     /// Gives each operand another value, by its place.
     fileprivate mutating func change(_ new: (Int, String) -> String) {
@@ -225,24 +230,33 @@ extension Workbench {
         note.traces.add(new)
         note.kept += kept
 
-        var commits = Set(new.sent.compactMap(\.old)), files: [String] = []
+        var commits: Set<String> = [], trees = new.files.flatMap { [$0.old, $0.new] }, files: [String] = []
+        func keepObject(_ oid: String) async throws {
+            switch try await text(["cat-file", "-t", oid]) {
+            case "tag":
+                note.tags.append(try await data(["cat-file", "tag", oid]))
+                try await keepObject(try await text(["rev-parse", "--verify", "--end-of-options", oid + "^{}"]))
+            case "commit": commits.insert(oid)
+            case "tree": trees.append(oid)
+            case "blob": files.append(oid)
+            default: break
+            }
+        }
+        for oid in new.sent.compactMap(\.old) { try? await keepObject(oid) }
         for (thing, move) in new.moves {
             guard let old = move.old else { continue }
             switch thing {
             case .stash(let commit): if move.new == nil { commits.insert(commit) }
             case .head: if let commit = old.first, commit.isHash { commits.insert(commit) }
             case .ref(let ref) where ref.hasPrefix("refs/tags/"):
-                if let tag = old.first, try await text(["cat-file", "-t", tag]) == "tag" {
-                    note.tags.append(try await data(["cat-file", "tag", tag]))
-                    commits.insert(try await text(["rev-parse", "--verify", tag + "^{commit}"]))
-                }
+                if let tag = old.first { try await keepObject(tag) }
             case .ref: if let commit = old.first { commits.insert(commit) }
             // "100644 <object> 0". A submodule is a commit of another repo.
             case .staged: files += old.compactMap { line in let words = line.split(separator: " "); return words.count == 3 && words[0] != "160000" ? String(words[1]) : nil }
             case .setting, .progress, .worktree: break
             }
         }
-        try await save(note, commits: Array(try await lost(commits, without: [])), trees: new.files.flatMap { [$0.old, $0.new] }, files: files, replacing: found.commit, at: found.ref)
+        try await save(note, commits: Array(try await lost(commits, without: [])), trees: trees, files: files, replacing: found.commit, at: found.ref)
     }
 
     // MARK: Before it's run
@@ -257,20 +271,16 @@ extension Workbench {
         func refuse(_ paths: [String]) throws { if !paths.isEmpty { throw Failure(paths.count == 1 ? "1 file may be secret" : "\(paths.count) files may be secret", detail: paths.joined(separator: "\n")) } }
 
         let large = ["add", "commit"].contains(plan.name) ? try await refused(entries) : []
-        func refuseLarge(_ isChosen: (String) -> Bool) throws { if case let files = large.filter({ isChosen($0.path) }), !files.isEmpty { throw Failure.tooLarge(files) } }
 
         switch plan.name {
         case "add":
-            let root = URL(fileURLWithPath: folder, isDirectory: true).standardizedFileURL, prefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
-            func clean(_ operand: String) -> String {
-                guard !operand.isEmpty, !operand.hasPrefix(":("), !operand.hasPrefix("/") else { return operand }
-                let full = URL(fileURLWithPath: operand, relativeTo: root).standardizedFileURL.path
-                return full.hasPrefix(prefix) ? String(full.dropFirst(prefix.count)) : operand
-            }
-            let named = plan.operands.map(clean)
+            let named = plan.operands.map(repoRelative)
             var seen: Set<String> = []
             try refuse(named.filter { rule.matches($0) && exists($0) && seen.insert($0).inserted })
-            try refuseLarge(Set(named).contains)
+            let knownPaths = Set(entries.map(\.path))
+            let hidden = Set(named.filter { !$0.isEmpty && !knownPaths.contains($0) && exists($0) })
+            let allLarge = hidden.isEmpty ? large : large + (try await git.refused(hidden.sorted(), in: folder))
+            if case let files = allLarge.filter({ Set(named).contains($0.path) }), !files.isEmpty { throw Failure.tooLarge(files) }
             guard !plan.operands.isEmpty || plan.has("A", "all", "u", "update") else { break }
             // Where git was told not to mention new files, nobody knows what "everything" is. New ones have to be named then.
             if !plan.operands.allSatisfy({ isOnDisk($0) }) || plan.operands.isEmpty, await hidesNewFiles() {
@@ -307,7 +317,7 @@ extension Workbench {
             if await hidesNewFiles() { plan.drop("u", "include-untracked") } else { plan.add(paths: others) }
         case "clean":
             guard await !hidesNewFiles() else { throw Failure("Git hides new files here") }
-            for path in secrets.map(\.path) + now.status.arriving { plan.add("e", "/" + path.map { "\\*?[ #!".contains($0) ? "\\\($0)" : String($0) }.joined()) }
+            for path in secrets.map(\.path) + now.status.arriving { plan.addAfterOptions("e", "/" + path.map { "\\*?[ #!".contains($0) ? "\\\($0)" : String($0) }.joined()) }
         case "checkout", "switch", "merge":
             if !plan.has("no-overwrite-ignore"), !plan.has("abort", "continue", "quit") { plan.add("no-overwrite-ignore") }
         case "push": settings += try await prepare(push: &plan, now)
@@ -345,6 +355,23 @@ extension Workbench {
         return large
     }
 
+    /// Normalizes a relative or repo-internal absolute operand to a path relative to `folder`.
+    private func repoRelative(_ operand: String) -> String {
+        guard !operand.isEmpty, !operand.hasPrefix(":(") else { return operand }
+        let root = URL(fileURLWithPath: folder, isDirectory: true).standardizedFileURL
+        let prefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
+        let full = operand.hasPrefix("/")
+            ? URL(fileURLWithPath: operand).standardizedFileURL.path
+            : URL(fileURLWithPath: operand, relativeTo: root).standardizedFileURL.path
+        if full == root.path { return "" }
+        if full.hasPrefix(prefix) { return String(full.dropFirst(prefix.count)) }
+        let realRoot = Spelling.real(folder), realPrefix = realRoot.hasSuffix("/") ? realRoot : realRoot + "/"
+        let realFull = Spelling.real(full)
+        if realFull == realRoot { return "" }
+        if realFull.hasPrefix(realPrefix) { return String(realFull.dropFirst(realPrefix.count)) }
+        return operand
+    }
+
     /// Files that exist only here, which a command would write over without a word. For git, ignored files aren't worth anything.
     private func overwritten(by plan: PlanCommand, _ now: Facts) async throws -> [String] {
         guard plan.changesFiles else { return [] }
@@ -365,11 +392,32 @@ extension Workbench {
                 let base = if let commit = now.status.commit { try await ask(["merge-base", commit, theirs]).text } else { "" }
                 changes.append((base.isEmpty ? nothing : try await self.tree(of: base), tree, []))
             }
-        case "restore": if let source = plan.values("s", "source").first, let tree = await files(source) { changes = [(nothing, tree, plan.operands)] }
+        case "mv":
+            guard plan.has("f", "force"), !plan.has("n", "dry-run"), plan.operands.count >= 2 else { break }
+            let sources = plan.operands.dropLast().map(repoRelative), dest = repoRelative(plan.operands.last!)
+            let intoFolder = dest.isEmpty || FileFacts(at: folder + "/" + dest)?.isFolder == true || sources.count > 1
+            let staged = now.things.keys.compactMap { if case .staged(let path) = $0 { path } else { nil } }
+            var targets: [String] = []
+            for source in sources where !source.isEmpty {
+                let name = (source as NSString).lastPathComponent
+                if FileFacts(at: folder + "/" + source)?.isFolder == true {
+                    let prefix = source + "/", base = intoFolder ? (dest.isEmpty ? name : dest + "/" + name) : dest
+                    for path in staged where path.hasPrefix(prefix) {
+                        let target = (base.isEmpty ? "" : base + "/") + path.dropFirst(prefix.count)
+                        if path.lowercased() != target.lowercased() { targets.append(target) }
+                    }
+                } else {
+                    let target = intoFolder ? (dest.isEmpty ? name : dest + "/" + name) : dest
+                    if !target.isEmpty, source.lowercased() != target.lowercased() { targets.append(target) }
+                }
+            }
+            let listed = Set(now.status.entries.filter { $0.isUntracked && isKept($0) }.map(\.path))
+            return Set(targets.filter { FileFacts(at: folder + "/" + $0)?.isFolder == false && now.things[.staged($0)] == nil && !listed.contains($0) }).sorted()
+        case "restore": if let source = plan.values("s", "source").last, let tree = await files(source) { changes = [(nothing, tree, plan.operands)] }
         case "reset": if plan.has("hard", "merge", "keep"), let tree = await files(first) { changes = [(nothing, tree, [])] }
         case "pull": if let tree = await files("FETCH_HEAD") { changes = [(nothing, tree, [])] }
         case "rebase":
-            let names = [plan.values("onto").first ?? plan.operands.first ?? "@{upstream}"] + plan.operands.dropFirst()
+            let names = [plan.values("onto").last ?? plan.operands.first ?? "@{upstream}"] + plan.operands.dropFirst()
             for name in names { if let tree = await files(name) { changes.append((nothing, tree, [])) } }
         case "cherry-pick", "revert":
             guard !plan.operands.isEmpty, let commits = try? await text(["rev-list", "--no-walk"] + plan.operands).split(separator: "\n").map(String.init) else { break }
@@ -398,10 +446,11 @@ extension Workbench {
 
     /// Branches on a server only lose commits that somebody here has seen. All of them move or none, and git says exactly what it did.
     private func prepare(push plan: inout PlanCommand, _ now: Facts) async throws -> [String] {
+        func resolve(_ ref: String) -> String { ["HEAD", "@"].contains(ref) ? now.things[.head]?.first ?? ref : ref }
         var leaseAll = false, leased: [String] = []
         for part in plan.parts {
             switch part {
-            case .option("force-with-lease", let value): if value.isEmpty { leaseAll = true } else { leased.append(String(value.prefix { $0 != ":" })) }
+            case .option("force-with-lease", let value): if value.isEmpty { leaseAll = true } else { leased.append(resolve(String(value.prefix { $0 != ":" }))) }
             case .option("no-force-with-lease", _): (leaseAll, leased) = (false, [])
             default: break
             }
@@ -415,7 +464,7 @@ extension Workbench {
         var leases: [String] = []
         for name in plan.operands.dropFirst() {
             let target = name.drop { $0 == "+" }.split(separator: ":", omittingEmptySubsequences: false).last.map(String.init) ?? ""
-            let resolved = target == "HEAD" ? now.things[.head]?.first ?? target : target
+            let resolved = resolve(target)
             let isLeased = leased.contains { $0 == resolved || short($0) == short(resolved) }
             guard isForced || deletes || name.hasPrefix("+") || name.hasPrefix(":") || isLeased, let remote else { continue }
             leases.append(try await lease(for: resolved, on: remote, now))
@@ -445,6 +494,11 @@ extension Workbench {
 
     /// Gives back what it has done. When it was stopped or cut off, that can be everything it should.
     private func push(_ plan: PlanCommand, _ settings: [String], _ before: Facts) async throws -> [Traces.Sent] {
+        if plan.has("n", "dry-run") {
+            let output = try await execute(plan, settings)
+            guard output.succeeded else { throw Failure(output, of: plan) }
+            return []
+        }
         let log = PushLog(), obstacle: any Error
         defer { log.remove() }
         var isCertain = false

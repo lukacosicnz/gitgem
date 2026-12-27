@@ -204,8 +204,8 @@ struct PlanCommand: Sendable {
         case "worktree add": return operands.first.map(Self.isNear) == true
         // Two files that aren't both in the repo are compared as they are, wherever they are.
         case "diff": return operands.allSatisfy { !$0.hasPrefix("/") && !$0.split(separator: "/").contains("..") }
-        // Twice, it would delete other repos as well.
-        case "clean": return values("f", "force").count <= 1
+        // Twice, it would delete other repos as well. A negated exclude would override .gitignore and delete ignored files.
+        case "clean": return values("f", "force").count <= 1 && values("e", "exclude").allSatisfy { !$0.hasPrefix("!") }
         // Nobody is there to edit the list. This way it's put in order without that.
         case "rebase": return !has("i", "interactive") || has("autosquash")
         case _ where name.hasPrefix("config"): return isReading || isHarmlessSetting
@@ -235,9 +235,13 @@ struct PlanCommand: Sendable {
     /// "main", "+HEAD:refs/heads/x", ":x". What this app keeps for itself doesn't go anywhere, and only branches and tags are changed.
     private static func isRefspec(_ text: String, writes: Bool) -> Bool {
         let parts = text.drop { $0 == "+" }.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false).map(String.init), target = parts.last ?? ""
-        guard !target.isEmpty, !parts.contains(where: { $0.contains(":") || $0.contains("refs/gitgem") || $0 == "stash" || $0.hasPrefix("stash@") || $0.contains("refs/stash") }) else { return false }
+        guard !target.isEmpty, !parts.contains(where: { $0.contains(":") || isInternalRef($0) }) else { return false }
         let isKnown = !target.hasPrefix("refs/") || ["refs/heads/", "refs/tags/"].contains(where: target.hasPrefix) || (!writes && (parts.count == 1 || target.hasPrefix("refs/remotes/")))
         return isKnown && !(writes && text.contains("*"))
+    }
+    private static func isInternalRef(_ part: String) -> Bool {
+        let base = part.drop { $0 == "^" }.prefix { !"^~@".contains($0) }
+        return base == "stash" || base == "refs/stash" || base == "gitgem" || base.hasPrefix("gitgem/") || base == "refs/gitgem" || base.hasPrefix("refs/gitgem/") || part.contains("refs/gitgem") || part.contains("refs/stash")
     }
 
     /// Settings can start programs and lead elsewhere. These can't.
@@ -278,7 +282,8 @@ struct PlanCommand: Sendable {
             words.removeFirst()
             let isReading = form == "get" || form == "list"
             return ("config " + form, "local all" + (isReading ? " global show-origin show-scope name-only regexp" : ""), isReading)
-        case "--get", "--get-all", "--get-regexp", "--list", "-l": return ("config", "local global show-origin show-scope name-only get get-all get-regexp list l", true)
+        case _ where form.hasPrefix("-") && words.contains(where: { ["--get", "--get-all", "--get-regexp", "--list", "-l"].contains($0) }):
+            return ("config", "local global show-origin show-scope name-only get get-all get-regexp list l", true)
         default:
             // "edit", "rename-section" and whatever else there may be one day. A setting has a dot in its name.
             guard let key = words.first(where: { !$0.hasPrefix("-") }), key.contains(".") else { return nil }

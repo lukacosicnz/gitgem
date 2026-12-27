@@ -215,4 +215,21 @@ struct DeleteTests {
         await #expect(throws: Failure.self) { try await delete("feat", in: lab) }
         #expect(try await lab.find("refs/heads/feat") == whole.branch("feat")?.tip)
     }
+
+    /// On case-insensitive APFS, keeping refs/gitgem/deleted/Feat must not block later deleting feat or feat/x.
+    @Test func caseInsensitiveKeptRefCollisions() async throws {
+        let lab = try await ChangingLab()
+        let first = try await branch("Feat", in: lab)
+        try await delete("Feat", in: lab)
+        let second = try await branch("feat", in: lab)
+        try await delete("feat", in: lab)
+        let third = try await branch("feat/x", in: lab)
+        try await delete("feat/x", in: lab)
+        let fourth = try await branch("nested/leaf", in: lab)
+        try await delete("nested/leaf", in: lab)
+        let fifth = try await branch("Nested", in: lab)
+        try await delete("Nested", in: lab)
+        let all = Set(try await lab.lines("for-each-ref", "--format=%(objectname)", "refs/gitgem/deleted"))
+        #expect(all == [first, second, third, fourth, fifth])
+    }
 }
