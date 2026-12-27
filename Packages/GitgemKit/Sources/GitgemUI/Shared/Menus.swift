@@ -151,15 +151,15 @@ struct Menus {
             if branch.merge != .merged { entries.append(.run("Open Pull Request…", .openPull(key), in: model, isEnabled: model.isGitHubReady)) }
             if branch.remote.isPresent { entries.append(MenuEntry("Open on GitHub") { model.engine?.openOnGitHub(key.repo, .branch(branch.name)) }) }
         }
-        entries += [MenuEntry("Copy Name") { copy(branch.name) }, .divider, .run("Delete…", .delete(key.repo, branches: [branch.name], branch.remote.isPresent ? .localAndRemote : .local), in: model, isEnabled: !isHere)]
+        entries += [MenuEntry("Copy Name") { copy(branch.name) }, .divider, .run("Delete…", .delete(key.repo, branches: [branch.name], branch.remote.isPresent ? .localAndRemote : .local), in: model, isEnabled: !isHere && !model.isDeleteBusy(for: [branch.name], in: key.repo))]
         return entries
     }
 
     /// Next to Delete, for one merged branch.
     func delete(_ key: BranchKey) -> [MenuEntry] {
-        let branch = model.branch(key)
-        return [.run("Delete Local", .delete(key.repo, branches: [key.branch], .local), in: model, isEnabled: branch?.isLocal == true),
-                .run("Delete Local & GitHub", .delete(key.repo, branches: [key.branch], .localAndRemote), in: model, isEnabled: branch?.remote.isPresent == true)]
+        let branch = model.branch(key), isFree = !model.isDeleteBusy(for: [key.branch], in: key.repo)
+        return [.run("Delete Local", .delete(key.repo, branches: [key.branch], .local), in: model, isEnabled: branch?.isLocal == true && isFree),
+                .run("Delete Local & GitHub", .delete(key.repo, branches: [key.branch], .localAndRemote), in: model, isEnabled: branch?.remote.isPresent == true && isFree)]
     }
 
     /// Next to Delete All, for the merged branches of one repo or of many.

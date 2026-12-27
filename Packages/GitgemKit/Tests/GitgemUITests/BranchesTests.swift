@@ -322,6 +322,86 @@ struct NextStepTests {
         #expect(await bench.choose("Delete Local & GitHub"))
         #expect(bench.model.confirming == .delete(repo.id, branches: ["feat/shared", "feat/remote-only"], .localAndRemote))
     }
+
+    @Test func multiSelectDeleteTracksJobsAcrossSingleAndBatchJobIDs() async throws {
+        // Case 1: [local+remote, remote-only] -> primary action is 1-branch (.branch), dropdown "Delete Local & GitHub" is 2-branch (.merged).
+        do {
+            let commands = Commands(), found = WindowReader.Found()
+            let repoID = RepoID("/tmp/jobid-mixed-repo"), mainID = CheckoutID("/tmp/jobid-mixed-repo")
+            let localAndRemote = Branch(name: "feat/shared", tip: "s1", date: .now, isLocal: true, ahead: 1, remote: .present(ahead: 0, behind: 0), merge: .clean)
+            let remoteOnly = Branch(name: "feat/remote-only", tip: "r1", date: .now, isLocal: false, ahead: 1, remote: .present(ahead: 0, behind: 0), merge: .clean)
+            let repo = Repo(id: repoID, name: "repo", group: "", remote: Remote(name: "origin", url: "https://github.com/a/b", slug: "a/b"), trunkRef: "origin/main",
+                            checkouts: [Checkout(id: mainID, repo: repoID, name: "repo", head: .branch("main"))], branches: [localAndRemote, remoteOnly], stages: [], fetched: nil, revision: 1)
+            let bench = Bench(repo, size: CGSize(width: 1000, height: 600)) { model in
+                model.open(mainID)
+                return BranchesTab(checkout: repo.checkouts[0]).environment(commands).background(WindowReader(found: found))
+            }
+            await bench.until { commands.primary != nil && found.window != nil }
+            bench.model.isSearching = true
+            #expect(await bench.until { bench.buttons.contains("End Search") })
+            #expect(await bench.press("End Search"))
+            let window = try #require(found.window)
+            _ = window.firstResponder?.tryToPerform(#selector(NSResponder.selectAll(_:)), with: nil)
+            #expect(await bench.until { bench.buttons.contains("Delete 1 Local") && commands.primary?.isEnabled == true })
+
+            let batchDelete = Action.delete(repo.id, branches: ["feat/shared", "feat/remote-only"], .localAndRemote)
+            bench.model.jobs[batchDelete.job] = Job(action: batchDelete, phase: .waiting(until: .distantFuture))
+            #expect(await bench.until(3) { bench.buttons.contains("Undo") && !bench.buttons.contains("Delete 1 Local") })
+            #expect(commands.primary?.isEnabled == false)
+            #expect(Menus(bench.model).delete(["feat/shared", "feat/remote-only"], in: repo).allSatisfy { !$0.isEnabled })
+            window.type(String(UnicodeScalar(NSBackspaceCharacter)!))
+            await bench.settle()
+            #expect(bench.model.confirming == nil)
+
+            bench.model.jobs[batchDelete.job] = Job(action: batchDelete, phase: .running(nil))
+            #expect(await bench.until(3) { bench.item("In progress") != nil && !bench.buttons.contains("Delete 1 Local") })
+            #expect(commands.primary?.isEnabled == false)
+            #expect(Menus(bench.model).delete(["feat/shared", "feat/remote-only"], in: repo).allSatisfy { !$0.isEnabled })
+
+            bench.model.jobs[batchDelete.job] = Job(action: batchDelete, phase: .failed(Failure("Push rejected")))
+            #expect(await bench.until(3) { bench.buttons.contains("Push rejected") && !bench.buttons.contains("Delete 1 Local") })
+            #expect(commands.primary?.isEnabled == false)
+        }
+
+        // Case 2: [remote-only, local-only] -> primary action is 2-branch (.merged), dropdown "Delete Local" is 1-branch (.branch).
+        do {
+            let commands = Commands(), found = WindowReader.Found()
+            let repoID = RepoID("/tmp/jobid-mirror-repo"), mainID = CheckoutID("/tmp/jobid-mirror-repo")
+            let remoteOnly = Branch(name: "feat/remote-only", tip: "r1", date: .now, isLocal: false, ahead: 1, remote: .present(ahead: 0, behind: 0), merge: .clean)
+            let localOnly = Branch(name: "feat/local-only", tip: "l1", date: .now, isLocal: true, ahead: 1, remote: .none, merge: .clean)
+            let repo = Repo(id: repoID, name: "repo", group: "", remote: Remote(name: "origin", url: "https://github.com/a/b", slug: "a/b"), trunkRef: "origin/main",
+                            checkouts: [Checkout(id: mainID, repo: repoID, name: "repo", head: .branch("main"))], branches: [remoteOnly, localOnly], stages: [], fetched: nil, revision: 1)
+            let bench = Bench(repo, size: CGSize(width: 1000, height: 600)) { model in
+                model.open(mainID)
+                return BranchesTab(checkout: repo.checkouts[0]).environment(commands).background(WindowReader(found: found))
+            }
+            await bench.until { commands.primary != nil && found.window != nil }
+            bench.model.isSearching = true
+            #expect(await bench.until { bench.buttons.contains("End Search") })
+            #expect(await bench.press("End Search"))
+            let window = try #require(found.window)
+            _ = window.firstResponder?.tryToPerform(#selector(NSResponder.selectAll(_:)), with: nil)
+            #expect(await bench.until { bench.buttons.contains("Delete 2") && commands.primary?.isEnabled == true })
+
+            let localDelete = Action.delete(repo.id, branches: ["feat/local-only"], .local)
+            bench.model.jobs[localDelete.job] = Job(action: localDelete, phase: .waiting(until: .distantFuture))
+            #expect(await bench.until(3) { bench.buttons.contains("Undo") && !bench.buttons.contains("Delete 2") })
+            #expect(commands.primary?.isEnabled == false)
+            #expect(Menus(bench.model).delete(["feat/remote-only", "feat/local-only"], in: repo).allSatisfy { !$0.isEnabled })
+            window.type(String(UnicodeScalar(NSBackspaceCharacter)!))
+            await bench.settle()
+            #expect(bench.model.confirming == nil)
+
+            bench.model.jobs[localDelete.job] = Job(action: localDelete, phase: .running(nil))
+            #expect(await bench.until(3) { bench.item("In progress") != nil && !bench.buttons.contains("Delete 2") })
+            #expect(commands.primary?.isEnabled == false)
+            #expect(Menus(bench.model).delete(["feat/remote-only", "feat/local-only"], in: repo).allSatisfy { !$0.isEnabled })
+
+            bench.model.jobs[localDelete.job] = Job(action: localDelete, phase: .failed(Failure("Branch moved")))
+            #expect(await bench.until(3) { bench.buttons.contains("Branch moved") && !bench.buttons.contains("Delete 2") })
+            #expect(commands.primary?.isEnabled == false)
+        }
+    }
 }
 
 struct ConflictSideTests {

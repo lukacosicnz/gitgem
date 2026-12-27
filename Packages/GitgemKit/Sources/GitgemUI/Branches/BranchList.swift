@@ -57,7 +57,8 @@ struct BranchList: View {
 
     private func delete() {
         let free = Menus.free(rows.names.filter(selection.ids.contains), in: repo)
-        if !free.isEmpty { model.request(Menus.defaultDelete(free, in: repo).action) }
+        guard !free.isEmpty, model.deleteJob(for: free, in: repo.id) == nil, !model.isDeleteBusy(for: free, in: repo.id) else { return }
+        model.request(Menus.defaultDelete(free, in: repo).action)
     }
 }
 
