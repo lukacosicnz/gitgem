@@ -410,4 +410,52 @@ import Testing
         await bench.until { commands.primary?.title == "Promote 6" }
         #expect(commands.primary?.isEnabled == true && commands.secondary?.isEnabled == false)
     }
+
+    @Test func commitLineRespectsNewBranchSettingAndTypedMessage() async {
+        let staged = repo(Self.api, waiting: [1], changes: 3)
+        let checkoutID = CheckoutID(Self.api.path)
+        let bench = Bench(staged) { model in
+            model.engine = engine
+            model.settings.commitButton = .newBranch
+            Desk.of(model)[checkoutID].type("Fix timeout")
+            return PromoteTab(checkout: staged.checkouts[0])
+        }
+        await isRead(bench)
+        #expect(bench.buttons.contains("Commit to Branch…"))
+        #expect(await bench.press("Commit to Branch…"))
+        #expect(engine.ran.isEmpty)
+        #expect(bench.model.prompt == .commitToBranch(checkoutID, Commission(message: "Fix timeout", pushes: true)))
+    }
+
+    @Test func hiddenMatesAreNotPromotedOrOffered() async {
+        let apiRepo = repo(Self.api, waiting: [2, 6]), webRepo = repo(Self.web, waiting: [0, 3])
+        let bench = Bench([apiRepo, webRepo]) { model in
+            model.engine = engine
+            model.settings.rules[Self.api] = RepoRule(mates: [Self.web])
+            model.settings.rules[Self.web] = RepoRule(mates: [Self.api], isHidden: true)
+            PromoteDesk.of[model].takesMates = true
+            return PromoteTab(checkout: apiRepo.checkouts[0])
+        }
+        await isRead(bench)
+        // Promote menu must not offer a hidden mate.
+        #expect(await bench.press("More for Promote 6"))
+        #expect(!bench.choices.contains { $0.hasPrefix("With ") })
+        // Promoting with takesMates enabled must not silently promote the hidden mate.
+        let apiAction = Action.promote(Promotion(Self.api, from: "dev", to: "production"))
+        #expect(await bench.press("Promote 6"))
+        #expect(engine.ran == [apiAction])
+
+        // NeedsPage promotion with mates enabled must not silently promote the hidden mate either.
+        Desk.of(bench.model).needs.set(mates: true, of: Self.api)
+        let promoteNeed = Need.all(in: [apiRepo, webRepo], settings: bench.model.settings).first { $0.subject == .stage(Self.api, "production") }
+        #expect(promoteNeed != nil)
+        promoteNeed?.run(in: bench.model, isShown: false)
+        #expect(engine.ran == [apiAction, apiAction])
+
+        // PromoteGroup must not treat repos as belonging together based solely on hidden mates.
+        let other = RepoID("/p/team/docs"), docsRepo = repo(other, waiting: [0, 2])
+        var settings = bench.model.settings
+        settings.rules[other] = RepoRule(mates: [Self.web])
+        #expect(PromoteGroup.all(in: [apiRepo, docsRepo], settings: settings)[0].together.isEmpty)
+    }
 }

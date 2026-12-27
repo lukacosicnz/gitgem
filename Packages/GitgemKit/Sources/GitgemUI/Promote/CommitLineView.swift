@@ -31,19 +31,20 @@ struct CommitLineView: View {
                 .padding(.bottom, 8)
             }
             .onGeometryChange(for: CGFloat.self, of: \.size.height) { height = $0 }
-            .focusable(interactions: .edit)
+            .focusable(model.fullDiff == nil, interactions: .edit)
             .focusEffectDisabled()
             .focused($isFocused)
-            .takesFreeKeys { if takesFocus { isFocused = true } }
+            .takesFreeKeys { if takesFocus, model.fullDiff == nil { isFocused = true } }
             .onKeyPress(keys: KeyPress.walking) { key in
+                guard model.fullDiff == nil else { return .ignored }
                 guard let next = line.step(key.steps(page: Int(height / Metrics.row)), in: rows, from: desk.pick(in: repo.id)) else { return .handled }
                 desk.pick(next.pick, in: repo.id)
                 reader.scrollTo(next.row)
                 return .handled
             }
         }
-        .onChange(of: takesFocus, initial: true) { _, takesFocus in if takesFocus { isFocused = true } }
-        .onChange(of: model.fullDiff) { _, full in if full == nil, takesFocus { isFocused = true } }
+        .onChange(of: takesFocus, initial: true) { _, takesFocus in if takesFocus, model.fullDiff == nil { isFocused = true } }
+        .onChange(of: model.fullDiff) { _, full in if full != nil { isFocused = false } else if takesFocus { isFocused = true } }
     }
 
     /// Shows through while rows trade places.
@@ -114,7 +115,7 @@ private struct LineRowView: View {
         if let checkout = repo.trunkCheckout {
             Button { model.open(checkout.id, .changes) } label: { part { Text("\(Text(count.grouped).fontWeight(.semibold)) uncommitted").font(.row).monospacedDigit().lineLimit(1) } }.buttonStyle(.plain)
             if let need = Need.all(in: [repo], settings: model.settings).first(where: { $0.subject == .checkout(checkout.id) }) {
-                ActionButton(title: need.title, action: need.action, menu: { Menus(model).commit(checkout) }).layoutPriority(1)
+                ActionButton(title: need.title, action: need.action, menu: { Menus(model).need(need, isShown: false) }) { need.run(in: model, isShown: false) }.layoutPriority(1)
             }
         }
     }

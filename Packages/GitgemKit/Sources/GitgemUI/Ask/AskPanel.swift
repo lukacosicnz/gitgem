@@ -39,9 +39,9 @@ struct AskPanel: View {
                     .padding(.vertical, 3)
                     .focused($isTyping)
                     .onSubmit(send)
-                    .disabled(ask.phase == .running)
+                    .disabled(ask.phase == .running || model.fullDiff != nil)
                     .accessibilityLabel("Ask \(agent.agent)")
-                PopupButton(agent.agent, label: "AI", menu: tools).disabled(ask.phase == .running)
+                PopupButton(agent.agent, label: "AI", menu: tools).disabled(ask.phase == .running || model.fullDiff != nil)
             }
             .padding(.leading, 12)
             .padding(.trailing, 8)
@@ -63,7 +63,7 @@ struct AskPanel: View {
         .frame(width: 560)
         // Always there, or ⌘↩ / ⇧⌘↩ would reach the menu bar and commit while the user looks at this.
         .background { Button("") { proceed() }.keyboardShortcut(.return, modifiers: .command).opacity(0).accessibilityHidden(true) }
-        .pageCommands { PageCommands(primary: Command(title: mainTitle, isEnabled: ask.phase != .thinking && ask.phase != .running, run: proceed), secondary: Command(title: "Commit", isEnabled: false) {}) }
+        .pageCommands { PageCommands(primary: Command(title: mainTitle, isEnabled: model.fullDiff == nil && ask.phase != .thinking && ask.phase != .running, run: proceed), secondary: Command(title: "Commit", isEnabled: false) {}) }
         .task {
             isTyping = true
             await moveCursorToEnd()
@@ -76,7 +76,8 @@ struct AskPanel: View {
             // Nothing was typed: next time it starts with what the settings say then.
             if self.ask.phase == .idle, question.prompt.isEmpty { model.asks[checkout.id] = nil }
         }
-        .onExitCommand { close() }
+        .onExitCommand { if model.fullDiff == nil { close() } }
+        .onChange(of: model.fullDiff) { _, full in if full == nil { isTyping = true } }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Ask")
         .accessibilityAction(.escape) { close() }
@@ -115,6 +116,7 @@ struct AskPanel: View {
         }
     }
     private func proceed() {
+        guard model.fullDiff == nil else { return }
         switch ask.phase {
         case .ready where isCurrent && !ask.steps.isEmpty: run()
         case .idle, .ready, .thinking: send()
@@ -133,6 +135,7 @@ struct AskPanel: View {
 
     /// Return asks, but not the same thing twice while the answer is there.
     private func send() {
+        guard model.fullDiff == nil else { return }
         Task { await moveCursorToEnd() }
         guard !question.prompt.isEmpty, ask.phase != .running, !(isCurrent && [.thinking, .ready].contains(ask.phase)) else { return }
         if ask.phase == .thinking { model.engine?.stopPlan(in: checkout.id) }

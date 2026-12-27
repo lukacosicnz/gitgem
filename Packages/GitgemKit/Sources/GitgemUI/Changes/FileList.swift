@@ -48,23 +48,24 @@ struct FileList: View {
         .focusEffectDisabled()
         .onGeometryChange(for: Int.self) { Int($0.size.height / Metrics.row) } action: { page = $0 }
         .onKeyPress(keys: KeyPress.walking) { press in
+            guard model.fullDiff == nil else { return .ignored }
             draft.selection.move(by: press.steps(page: page), extending: press.modifiers.contains(.shift), in: lines.filter { $0.isSelectable }.map(\.id))
             showCursor(in: lines)
             return .handled
         }
-        .onKeyPress(keys: [.leftArrow, .rightArrow]) { fold($0.key == .leftArrow, lines) }
-        .onKeyPress(.space) { toggle(lines) }
+        .onKeyPress(keys: [.leftArrow, .rightArrow]) { model.fullDiff == nil ? fold($0.key == .leftArrow, lines) : .ignored }
+        .onKeyPress(.space) { model.fullDiff == nil ? toggle(lines) : .ignored }
         .onKeyPress(.return) {
-            guard let path = draft.path else { return .ignored }
+            guard model.fullDiff == nil, let path = draft.path else { return .ignored }
             model.fullDiff = FullDiff(source: .working(checkout.id), path: path)
             return .handled
         }
         .onKeyPress(keys: ["a"]) { press in
-            guard press.modifiers == .command else { return .ignored }
+            guard model.fullDiff == nil, press.modifiers == .command else { return .ignored }
             pickAll(lines)
             return .handled
         }
-        .onCommand(#selector(NSResponder.selectAll(_:))) { pickAll(lines) }
+        .onCommand(#selector(NSResponder.selectAll(_:))) { if model.fullDiff == nil { pickAll(lines) } }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Changed Files")
     }

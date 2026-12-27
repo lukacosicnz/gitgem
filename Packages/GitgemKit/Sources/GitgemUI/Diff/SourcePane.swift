@@ -126,20 +126,26 @@ private struct SourceFiles: View {
             }
             if isFolded { MoreRow(count: files.count - shown.count) { showsAll = true; isFocused = true }.padding(.bottom, Self.margin) }
         }
-        .focusable(interactions: .edit)
+        .focusable(model.fullDiff == nil, interactions: .edit)
         .focused($isFocused)
         .focusEffectDisabled()
         .onKeyPress(keys: KeyPress.walking) { press in
+            guard model.fullDiff == nil else { return .ignored }
             walk(press.steps(page: Int(rows)))
             return .handled
         }
         .onKeyPress(keys: [.return, .space]) { press in
+            guard model.fullDiff == nil else { return .ignored }
             // What the system has for a right click.
             if press.key == .return, press.modifiers.contains(.control) { files.first { $0.path == path }.map { showMenu(of: $0, in: shown) } } else { expand() }
             return .handled
         }
         .onChange(of: model.fullDiff) { _, full in
-            guard full == nil, isLending else { return }
+            if full != nil {
+                isFocused = false
+                return
+            }
+            guard isLending else { return }
             isLending = false
             // At the same moment the page takes the keys for its own list. They were here before, so they come back after that.
             Task { isFocused = true }

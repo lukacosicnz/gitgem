@@ -1,3 +1,4 @@
+import AppKit
 import GitgemModel
 import SwiftUI
 import Testing
@@ -118,5 +119,62 @@ import Testing
             $0.checkouts[0].unpushed = 3
         }
         #expect(!bench.buttons.contains("Push 3") && bench.buttons.contains("Fetch"))
+    }
+
+    @Test func fullScreenDiffBlocksAskCommandsAndEscapeClosesDiff() async throws {
+        let commands = Commands(), found = WindowReader.Found(), id = id, repo = repo
+        struct Host: View {
+            @Environment(AppModel.self) private var model
+            let id: CheckoutID
+            let found: WindowReader.Found
+            var body: some View {
+                ZStack(alignment: .top) {
+                    if let checkout = model.checkout(id) { RepoBar(checkout: checkout) }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .overlay { if let full = model.fullDiff { FullDiffView(full: full) } }
+                .background(WindowReader(found: found))
+            }
+        }
+        let item = Repo(id: repo, name: "api", group: "shop", remote: Remote(name: "origin", url: "", slug: "me/api"),
+                        checkouts: [Checkout(id: id, repo: repo, name: "api", head: .branch("main"), count: 1)])
+        let bench = Bench(item, size: CGSize(width: 1000, height: 400)) { _ in
+            Host(id: id, found: found).environment(commands)
+        }
+        bench.model.open(id)
+        bench.model.asks[id] = Ask(prompt: "squash last two", choice: AIChoice(cli: .claude), phase: .ready,
+                                   steps: [Ask.Step(id: 0, command: "git reset --soft HEAD~2")])
+        commands.asking = id
+        #expect(await bench.until { commands.primary?.title == "Run 1" && commands.primary?.isEnabled == true && found.window != nil })
+        let window = try #require(found.window)
+
+        // Open a full-screen diff while the Ask panel stays open in .ready phase underneath.
+        bench.model.fullDiff = FullDiff(source: .working(id), path: "src/a.cs")
+        #expect(await bench.until { bench.item("Full-Screen Diff") != nil })
+
+        // Hidden Ask panel must disable ⌘↩ in pageCommands and ignore ⌘↩ shortcuts while fullDiff is shown.
+        #expect(commands.primary?.isEnabled == false)
+        window.type("\r", .command)
+        await bench.settle()
+        #expect(bench.engine.asked.isEmpty)
+
+        // Pressing Escape must not be swallowed by OutsideWatcher while FullDiffView covers the window, and must exit FullDiffView.
+        func findWatcher(in view: NSView) -> OutsideWatcher.Watcher? {
+            if let watcher = view as? OutsideWatcher.Watcher { return watcher }
+            for subview in view.subviews { if let found = findWatcher(in: subview) { return found } }
+            return nil
+        }
+        let watcher = try #require(window.contentView.flatMap(findWatcher))
+        let escape = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: 53))
+        #expect(!watcher.handle(escape))
+        #expect(commands.asking == id)
+        window.type("\u{1B}")
+        await bench.settle()
+        #expect(bench.model.fullDiff == nil)
+        #expect(commands.asking == id)
+
+        // Once FullDiffView is dismissed, Escape closes the Ask panel as usual.
+        #expect(watcher.handle(escape))
+        #expect(commands.asking == nil)
     }
 }

@@ -428,6 +428,42 @@ struct NextStepTests {
         #expect(Menus(bench.model).delete(BranchKey(repo.id, "old")).allSatisfy { !$0.isEnabled })
         #expect(!rowActions().contains("Delete"))
     }
+
+    @Test func fullScreenDiffBlocksBranchListDeleteAndFocus() async throws {
+        let found = WindowReader.Found(), engine = DiffEngine()
+        engine.changes = { _ in DiffEngine.files("logo.png") }
+        engine.diffs = { path, _ in FileDiff(path: path, kind: .modified, note: .binary(old: 100, new: 200)) }
+        let repoID = RepoID("/tmp/full-diff-branch-repo"), mainID = CheckoutID("/tmp/full-diff-branch-repo")
+        let merged = Branch(name: "old", tip: "m1", date: .now, isLocal: true, ahead: 0, merge: .merged)
+        let repo = Repo(id: repoID, name: "repo", group: "", checkouts: [Checkout(id: mainID, repo: repoID, name: "repo", head: .branch("main"))], branches: [merged], revision: 1)
+        struct Host: View {
+            @Environment(AppModel.self) private var model
+            let checkout: Checkout
+            let found: WindowReader.Found
+            var body: some View {
+                BranchesTab(checkout: checkout)
+                    .overlay { if let full = model.fullDiff { FullDiffView(full: full) } }
+                    .background(WindowReader(found: found))
+            }
+        }
+        let bench = Bench(repo, size: CGSize(width: 1000, height: 600)) { model in
+            model.engine = engine
+            model.open(mainID, .branches)
+            return Host(checkout: repo.checkouts[0], found: found)
+        }
+        #expect(await bench.until { found.window != nil && bench.selected.contains("old") })
+        let window = try #require(found.window)
+        // Focus the branch list explicitly, then open FullDiffView on a binary file (no DiffDocument to steal focus).
+        bench.model.isSearching = true
+        #expect(await bench.until { bench.buttons.contains("End Search") })
+        #expect(await bench.press("End Search"))
+        bench.model.fullDiff = FullDiff(source: .branch(repo.id, "old"), path: "logo.png")
+        #expect(await bench.until { bench.shows("Binary, 100 bytes → 200 bytes") })
+        // Pressing Delete while viewing full-screen diff must never delete the branch behind it.
+        window.type(String(UnicodeScalar(NSBackspaceCharacter)!))
+        await bench.settle()
+        #expect(engine.actions.isEmpty && bench.model.confirming == nil)
+    }
 }
 
 struct ConflictSideTests {

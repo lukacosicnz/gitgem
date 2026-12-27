@@ -52,12 +52,13 @@ struct StageTableView: View {
                 }
                 .scrollBounceBehavior(.basedOnSize)
                 .onGeometryChange(for: CGFloat.self, of: \.size.height) { height = $0 }
-                .focusable(interactions: .edit)
+                .focusable(model.fullDiff == nil, interactions: .edit)
                 .focusEffectDisabled()
                 .focused(isFocused)
-                .takesFreeKeys { isFocused.wrappedValue = true }
+                .takesFreeKeys { if model.fullDiff == nil { isFocused.wrappedValue = true } }
                 .endsSearch(in: model)
                 .onKeyPress(keys: KeyPress.walking) { key in
+                    guard model.fullDiff == nil else { return .ignored }
                     let repos = groups.flatMap(\.repos), current = repos.firstIndex { $0.id == selected } ?? 0
                     guard !repos.isEmpty else { return .ignored }
                     let next = repos[min(max(current + key.steps(page: Int(height / TrackRow.height)), 0), repos.count - 1)].id
@@ -66,9 +67,11 @@ struct StageTableView: View {
                     return .handled
                 }
                 .onKeyPress(.return) {
+                    guard model.fullDiff == nil else { return .ignored }
                     if let repo = groups.flatMap(\.repos).first(where: { $0.id == selected }) { open(repo) }
                     return .handled
                 }
+                .onChange(of: model.fullDiff != nil) { _, isFull in if isFull { isFocused.wrappedValue = false } }
             }
         }
         .accessibilityElement(children: .contain)
