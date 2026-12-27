@@ -20,7 +20,7 @@ extension GitClient {
         let ends = Dictionary(refs.map { ($0.tip, $0) }) { first, _ in first }, published = Set(refs.filter { !$0.isLocal }.map(\.tip))
         let known = KnownCommits(home: home, remotes: remotes.remotes.map(\.name), branches: ends, published: published)
         let readings = try await looks.concurrentMap { look in
-            if let status = look.status { await reading(of: look.tree, status, repo: id, secrets: secrets, known: known) } else { unreadable(look.tree, repo: id, branches: refs) }
+            if let status = look.status { await reading(of: look.tree, status, repo: id, secrets: secrets, known: known) } else { await unreadable(look.tree, repo: id, branches: refs) }
         }
         let checkouts = readings.map(\.checkout), places = Dictionary(checkouts.compactMap { checkout in checkout.head.branch.map { ($0, checkout.id) } }) { first, _ in first }
 
@@ -77,13 +77,13 @@ extension GitClient {
 
     /// What can still be said about a working tree that git can't make sense of right now. That happens when a repo is synced: branches arrive before
     /// their commits do. It has no date, so it never seems to be lying around unused.
-    private func unreadable(_ tree: WorkingTree, repo: RepoID, branches: [BranchRef]) -> CheckoutReading {
+    private func unreadable(_ tree: WorkingTree, repo: RepoID, branches: [BranchRef]) async -> CheckoutReading {
         let head: Checkout.Head = if let name = tree.folder.branch ?? tree.folder.suspended {
             branches.contains { $0.localName == name } ? .branch(name) : .unborn(name)
         } else {
             .detached(GitFolder.line(tree.folder.own + "/HEAD").flatMap { $0.hasPrefix("ref: ") ? nil : $0 } ?? "")
         }
-        let checkout = Checkout(id: CheckoutID(tree.path), repo: repo, isMain: tree.isMain, name: tree.name(in: repo), head: head, operation: tree.folder.operation, isLocked: tree.folder.isLocked)
+        let checkout = Checkout(id: CheckoutID(tree.path), repo: repo, isMain: tree.isMain, name: tree.name(in: repo), head: head, operation: await operation(of: tree), isLocked: tree.folder.isLocked)
         return CheckoutReading(checkout: checkout, fingerprint: 0)
     }
 
