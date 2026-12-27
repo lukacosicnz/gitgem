@@ -193,7 +193,7 @@ extension Workbench {
         guard let there = await self.remote(branch, on: route.remote) else { return (route, nil) }
         if try await isAncestor(there, of: tip) { return (route, there) }
         // Or it is what this branch was before somebody made its commits anew.
-        guard await local(branch) != nil, try had(there, on: branch) else { throw Failure.movedOn("\(route.remote)/\(branch)") }
+        guard await local(branch) != nil, try await had(there, on: branch) else { throw Failure.movedOn("\(route.remote)/\(branch)") }
         return (route, there)
     }
 }

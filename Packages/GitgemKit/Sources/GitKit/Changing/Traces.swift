@@ -130,9 +130,9 @@ extension Workbench {
             let halves = line.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
             facts.things[.setting(halves[0]), default: []].append(halves.count > 1 ? halves[1] : "true")
         }
-        for (name, contents) in try progress() { facts.things[.progress(name)] = [contents.base64EncodedString()] }
+        for (name, contents) in try await progress() { facts.things[.progress(name)] = [contents.base64EncodedString()] }
         var older = ""
-        for stash in try stashed().reversed() {
+        for stash in try await stashed().reversed() {
             facts.things[.stash(stash.commit)] = [stash.date, stash.message, older]
             older = stash.commit
         }
@@ -227,14 +227,23 @@ extension Workbench {
         return output.succeeded ? output.text : await hash("HEAD")
     }
 
+    /// Pseudorefs that git keeps in the reftable instead of loose files when the repo uses reftables.
+    private static let pseudorefs: Set<String> = ["MERGE_AUTOSTASH", "AUTO_MERGE", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD", "BISECT_EXPECTED_REV", "BISECT_HEAD"]
+
     /// All that git remembers while it is in the middle of something, by the name of the file.
-    private func progress() throws -> [String: Data] {
-        let own = try place.own, files = FileManager.default
-        return ["MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "MERGE_RR", "MERGE_AUTOSTASH", "AUTO_MERGE", "SQUASH_MSG", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD", "BISECT_ANCESTORS_OK", "BISECT_EXPECTED_REV", "BISECT_FIRST_PARENT",
-                "BISECT_HEAD", "BISECT_LOG", "BISECT_NAMES", "BISECT_RUN", "BISECT_START", "BISECT_TERMS", "rebase-merge", "rebase-apply", "sequencer"].reduce(into: [:]) { all, name in
+    private func progress() async throws -> [String: Data] {
+        let place = try place, own = place.own, files = FileManager.default
+        var all = ["MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "MERGE_RR", "MERGE_AUTOSTASH", "AUTO_MERGE", "SQUASH_MSG", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD", "BISECT_ANCESTORS_OK", "BISECT_EXPECTED_REV", "BISECT_FIRST_PARENT",
+                   "BISECT_HEAD", "BISECT_LOG", "BISECT_NAMES", "BISECT_RUN", "BISECT_START", "BISECT_TERMS", "rebase-merge", "rebase-apply", "sequencer"].reduce(into: [String: Data]()) { all, name in
             guard let facts = FileFacts(at: own + "/" + name) else { return }
             for part in facts.isFolder ? ((try? files.subpathsOfDirectory(atPath: own + "/" + name)) ?? []).map({ name + "/" + $0 }) : [name] { all[part] = files.contents(atPath: own + "/" + part) }
         }
+        if place.isReftable {
+            for name in Self.pseudorefs where all[name] == nil {
+                if let oid = try await pseudoref(name) { all[name] = Data((oid + "\n").utf8) }
+            }
+        }
+        return all
     }
 
     // MARK: Taking it back
@@ -380,8 +389,8 @@ extension Workbench {
         back.append { await restore(before) }
         try await put(staged)
 
-        back.append { [progress] in for (name, move) in progress { try? setProgress(name, move.new) } }
-        for (name, move) in progress { try setProgress(name, move.old) }
+        back.append { [progress] in for (name, move) in progress { try? await setProgress(name, move.new) } }
+        for (name, move) in progress { try await setProgress(name, move.old) }
 
         for (key, move) in settings.sorted(by: { $0.key < $1.key }) {
             back.append { try? await set(key, move.new) }
@@ -389,13 +398,22 @@ extension Workbench {
         }
 
         guard !stashes.isEmpty else { return }
-        let there = try stashed()
+        let there = try await stashed()
         back.append { try? await arrange(there) }
         try await arrange(Self.arranged(there, stashes))
     }
 
-    private func setProgress(_ name: String, _ value: [String]?) throws {
-        let own = try place.own, path = own + "/" + name
+    private func setProgress(_ name: String, _ value: [String]?) async throws {
+        let place = try place, own = place.own, path = own + "/" + name
+        if place.isReftable, Self.pseudorefs.contains(name) {
+            let oid = value?.first.flatMap { Data(base64Encoded: $0) }.map { String(decoding: $0, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) }
+            if let oid, oid.isHash {
+                try await write(["update-ref", "--no-deref", name, oid])
+            } else {
+                _ = try? await write(["update-ref", "--no-deref", "-d", name])
+            }
+            return
+        }
         if let contents = value?.first.flatMap({ Data(base64Encoded: $0) }) {
             try FileManager.default.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
             return try contents.write(to: URL(filePath: path), options: .atomic)

@@ -16,7 +16,7 @@ extension GitClient {
                 guard lost == 0 || (seen == nil ? lost <= checkout.commitsBehind(place, in: repo) : last == seen) else { throw Failure.movedOn(place) }
                 // What was here before is in the branch's log. What somebody else has made isn't.
                 var kept: String?
-                if lost > 0, let last, let folder = GitFolder(of: checkout.id.path), !Self.had(last, on: branch, in: folder) { kept = try await bench.keep(last, as: "replaced/" + branch) }
+                if lost > 0, let last, let folder = GitFolder(of: checkout.id.path), await !had(last, on: branch, in: folder, repo: checkout.id.path) { kept = try await bench.keep(last, as: "replaced/" + branch) }
                 do {
                     guard try await bench.send([Shipment(branch, commit, lease: last ?? "")], to: route.remote) else { throw Failure.movedOn(place) }
                 } catch {
@@ -127,11 +127,11 @@ extension Workbench {
             guard let there = await remote(branch, on: route.remote) else { continue }
             // Somebody has amended or rebased what was on the server. On top of the old commits theirs would be there twice, or what they changed would be gone.
             // The old ones can also be below what somebody else has pushed since. One that was only moved to another branch, and came back with that, is fine.
-            let before = try past(of: "refs/heads/" + branch), pushed = try past(of: "refs/remotes/\(route.remote)/\(branch)").union([there])
+            let before = try await past(of: "refs/heads/" + branch), pushed = try await past(of: "refs/remotes/\(route.remote)/\(branch)").union([there])
             var old = Set(try await text(["rev-list", commit + ".." + there]).split(separator: "\n").map(String.init)).intersection(before).intersection(pushed)
             if let last, before.contains(last), try await !isAncestor(last, of: commit) { old.insert(last) }
             guard old.isEmpty else {
-                let lost = try await text(["log", "--max-count=100", "--format=%h %s", commit + ".." + there])
+                let lost = try await text(["log", "--max-count=100", "--no-show-signature", "--format=%h %s", commit + ".." + there])
                 throw Failure(Failure.title(branch, " was rewritten"), detail: "Only on the server:\n" + lost, remedy: before.contains(there) ? remedy : nil)
             }
             // It may as well be another branch that only has the same name.
@@ -190,10 +190,14 @@ extension Workbench {
     }
 
     /// The branch was at this commit once.
-    func had(_ commit: String, on branch: String) throws -> Bool { GitClient.had(commit, on: branch, in: try place) }
+    func had(_ commit: String, on branch: String) async throws -> Bool { await git.had(commit, on: branch, in: try place, repo: folder) }
     /// All the commits it was at, as far as its log goes back.
-    private func past(of ref: String) throws -> Set<String> {
-        let log = (try? String(contentsOfFile: try place.common + "/logs/" + ref, encoding: .utf8)) ?? ""
+    private func past(of ref: String) async throws -> Set<String> {
+        let place = try place
+        if place.isReftable {
+            return Set(await git.reflog(ref, in: folder).flatMap { [String($0.old), String($0.new)] })
+        }
+        let log = (try? String(contentsOfFile: place.common + "/logs/" + ref, encoding: .utf8)) ?? ""
         return Set(log.split(whereSeparator: \.isNewline).flatMap { $0.split(separator: " ", maxSplits: 2).prefix(2) }.map(String.init))
     }
 
