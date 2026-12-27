@@ -38,10 +38,12 @@ struct StashList: View {
         .focused($isFocused)
         .focusEffectDisabled()
         .onKeyPress(keys: KeyPress.walking) { press in
+            guard model.fullDiff == nil else { return .ignored }
             let index = stashes.firstIndex { $0.id == draft.stash }, next = (index ?? -1) + press.steps(page: Self.most)
             draft.show(stashes[min(max(next, 0), stashes.count - 1)])
             return .handled
         }
+        .onChange(of: model.fullDiff != nil) { _, isFull in if isFull { isFocused = false } }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Stashes")
     }

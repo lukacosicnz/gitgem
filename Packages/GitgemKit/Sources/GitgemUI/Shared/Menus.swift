@@ -67,7 +67,7 @@ struct Menus {
         if checkout.count > 0 {
             if canPush { entries.append(.run("Commit & Push", .commit(checkout.id, with { $0.pushes = true }), in: model, key: .init("\r"))) }
             entries.append(.run("Commit", .commit(checkout.id, with { $0.pushes = false }), in: model, key: .init("\r", [.command, .shift])))
-            entries.append(MenuEntry("Commit to New Branch…") { model.prompt = .commitToBranch(checkout.id, with { $0.pushes = hasRemote }) })
+            entries.append(MenuEntry("Commit to New Branch…", isEnabled: model.jobs[.checkout(checkout.id)]?.isBusy != true) { model.prompt = .commitToBranch(checkout.id, with { $0.pushes = hasRemote }) })
             if case .branch = checkout.head { entries.append(.run("Amend Last Commit", .commit(checkout.id, with { $0.pushes = false; $0.amends = true }), in: model)) }
         }
         if canPush, checkout.unpushed > 0 { entries.append(.run("Push", .push(checkout.id), in: model, badge: "\(checkout.unpushed)", key: .init("p", [.command, .shift]))) }
@@ -174,7 +174,7 @@ struct Menus {
     /// Next to Promote. `commit` nil: all that waits.
     func promote(_ repo: Repo, to stage: String, commit: String? = nil, count: Int, mates: Bool, setMates: @escaping (Bool) -> Void, rollBack: @escaping () -> Void) -> [MenuEntry] {
         guard let index = repo.stages.firstIndex(where: { $0.name == stage }), index > 0 else { return [] }
-        let before = repo.stages[index - 1].name, others = model.settings.rule(for: repo.id).mates.compactMap { model.repos[$0] }.filter { $0.stages.first { $0.name == stage }.map { $0.waiting > 0 && $0.extra == 0 } == true }
+        let before = repo.stages[index - 1].name, others = model.mates(of: repo.id).filter { $0.stages.first { $0.name == stage }.map { $0.waiting > 0 && $0.extra == 0 } == true }
         let marks = !others.isEmpty
         var entries: [MenuEntry] = [.run("\(before) → \(stage)", .promote(Promotion(repo.id, from: before, to: stage, commit: commit)), in: model, badge: "\(count)", isOn: marks ? false : nil)]
         let earlier = repo.stages[1..<index].reduce(0) { $0 + $1.waiting }
@@ -241,11 +241,13 @@ struct Menus {
     }
 
     /// The ⋯ in a hunk's header. Only uncommitted hunks can be changed.
-    func hunk(_ hunk: Hunk, path: String, in source: DiffSource) -> [MenuEntry] {
+    func hunk(_ hunk: Hunk, path: String, kind: FileChange.Kind = .modified, in source: DiffSource) -> [MenuEntry] {
         let opening = [MenuEntry("Copy") { copy(hunk.lines.map { ($0.kind == .added ? "+" : $0.kind == .removed ? "-" : " ") + $0.text }.joined(separator: "\n")) },
-                       MenuEntry("Open in \(model.editor?.name ?? "Editor")", isEnabled: model.editor != nil) { model.checkout(of: source).map { model.engine?.open(path, line: hunk.newStart, in: $0, with: nil) } }]
-        guard case .working(let id) = source else { return opening }
-        return [.run("Discard Hunk…", .discardHunk(id, path: path, hunk), in: model), .run("Commit Only This Hunk", .commitHunk(id, path: path, hunk), in: model), .divider] + opening
+                       MenuEntry("Open in \(model.editor?.name ?? "Editor")", isEnabled: model.editor != nil && kind != .deleted) { model.checkout(of: source).map { model.engine?.open(path, line: hunk.newStart, in: $0, with: nil) } }]
+        guard case .working(let id) = source, kind != .conflicted else { return opening }
+        var actions = [MenuEntry.run("Discard Hunk…", .discardHunk(id, path: path, hunk), in: model)]
+        if model.checkout(id)?.operation == nil { actions.append(.run("Commit Only This Hunk", .commitHunk(id, path: path, hunk), in: model)) }
+        return actions + [.divider] + opening
     }
 
     /// What git can do about files that a merge or rebase stopped at. All else is up to an editor.

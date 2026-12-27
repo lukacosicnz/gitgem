@@ -474,6 +474,25 @@ private extension Bench {
         #expect(detachedCommands.primary?.title == "Commit" && detachedCommands.primary?.isEnabled == true)
         #expect(detachedCommands.secondary?.isEnabled == false)
     }
+
+    @Test func messageFieldReturnRespectsBusyJobAndFullScreenDiff() async throws {
+        let (bench, _, _) = await page([work(a, 1)]) { $0.settings.commitButton = .newBranch }
+        let field = try #require(bench.field)
+        // While a checkout job is already busy, Return in MessageField must not open the Commit to New Branch prompt.
+        bench.model.jobs[.checkout(a)] = Job(action: .commit(a, Commission()), phase: .running(nil))
+        await bench.settle()
+        field.doCommand(by: #selector(NSResponder.insertNewline))
+        await bench.settle()
+        #expect(bench.model.prompt == nil)
+
+        // While a full-screen diff covers the window, Return in MessageField must not open the prompt either.
+        bench.model.jobs = [:]
+        bench.model.fullDiff = FullDiff(source: .working(a), path: "a.swift")
+        await bench.settle()
+        field.doCommand(by: #selector(NSResponder.insertNewline))
+        await bench.settle()
+        #expect(bench.model.prompt == nil)
+    }
 }
 
 @Suite struct NeedColumnsTests {

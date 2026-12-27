@@ -138,7 +138,10 @@ private struct ChangesPane: View {
             }
         }
     }
-    private func commit() { need.run(in: model, isShown: true) }
+    private func commit() {
+        guard model.fullDiff == nil, model.jobs[need.action.job]?.isBusy != true else { return }
+        need.run(in: model, isShown: true)
+    }
 }
 
 /// Commits, and below them what they changed: all together, or only the one that was clicked.

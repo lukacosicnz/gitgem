@@ -67,7 +67,26 @@ import Testing
         let model = AppModel()
         model.repos[RepoID("/p/api")] = repo()
         model.jobs[.checkout(id)] = Job(action: .push(id), phase: .running(nil))
-        #expect(Menus(model).commit(model.checkout(id)!).first?.isEnabled == false)
+        let entries = Menus(model).commit(model.checkout(id)!)
+        #expect(entries.first?.isEnabled == false)
+        #expect(entries.first { $0.title == "Commit to New Branch…" }?.isEnabled == false)
+    }
+
+    @Test func hunkMenuGuardsOperationsConflictsAndDeletedFiles() {
+        let model = AppModel()
+        model.editors = [InstalledApp(id: "zed", name: "Zed", path: "/Applications/Zed.app")]
+        let hunk = Hunk(id: 0, oldStart: 1, oldCount: 1, newStart: 1, newCount: 1, lines: [DiffLine(kind: .removed, old: 1, new: nil, text: "a"), DiffLine(kind: .added, old: nil, new: 1, text: "b")])
+        for operation in [Checkout.Operation.bisect, .merge, .rebase, .cherryPick, .revert] {
+            model.repos[RepoID("/p/api")] = repo { $0.checkouts[0].operation = operation }
+            let titles = Menus(model).hunk(hunk, path: "a.swift", kind: .modified, in: .working(id)).map(\.title)
+            #expect(titles.contains("Discard Hunk…") && !titles.contains("Commit Only This Hunk"), "\(operation)")
+        }
+        model.repos[RepoID("/p/api")] = repo()
+        let conflicted = Menus(model).hunk(hunk, path: "a.swift", kind: .conflicted, in: .working(id)).map(\.title)
+        #expect(!conflicted.contains("Discard Hunk…") && !conflicted.contains("Commit Only This Hunk"))
+
+        let deleted = Menus(model).hunk(hunk, path: "a.swift", kind: .deleted, in: .working(id))
+        #expect(deleted.first { $0.title == "Open in Zed" }?.isEnabled == false)
     }
 
     @Test func promotingThroughAllStages() {

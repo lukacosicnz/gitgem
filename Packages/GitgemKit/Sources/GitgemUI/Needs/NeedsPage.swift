@@ -28,7 +28,7 @@ struct NeedsPage: View {
                         .focusEffectDisabled()
                         .focused($isListFocused)
                         .getsKeys($isListFocused, afterClicks: true)
-                        .takesFreeKeys { isListFocused = true }
+                        .takesFreeKeys { if model.fullDiff == nil { isListFocused = true } }
                         .onGeometryChange(for: Int.self) { Int($0.size.height / NeedRow.height) } action: { page = $0 }
                         .onKeyPress(keys: KeyPress.walking) { move($0.steps(page: page), in: rows, from: current) }
                         .onKeyPress(.return) { press(current) }
@@ -47,7 +47,10 @@ struct NeedsPage: View {
         .onChange(of: model.jobs) { follow() }
         .onChange(of: model.fullDiff) { _, full in
             // Whoever walks through the files on the whole window comes back to the last one.
-            if let full { if full.source == shown?.source { shown = full } } else { isListFocused = true }
+            if let full {
+                isListFocused = false
+                if full.source == shown?.source { shown = full }
+            } else { isListFocused = true }
         }
         .task(id: held) {
             guard held > 0, (try? await Task.sleep(for: .seconds(NeedList.rest))) != nil else { return }
@@ -87,11 +90,13 @@ struct NeedsPage: View {
         isListFocused = true
     }
     private func move(_ step: Int, in rows: [NeedList.Row], from current: NeedList.Row?) -> KeyPress.Result {
+        guard model.fullDiff == nil else { return .ignored }
         guard let index = rows.firstIndex(where: { $0.id == current?.id }) else { return .handled }
         Desk.of(model).needs.selection = rows[min(max(index + step, 0), rows.count - 1)].id
         return .handled
     }
     private func press(_ row: NeedList.Row?) -> KeyPress.Result {
+        guard model.fullDiff == nil else { return .ignored }
         if let row, isReady(row) { row.need.run(in: model, isShown: true) }
         return .handled
     }
@@ -115,11 +120,12 @@ struct NeedsPage: View {
         return commands
     }
     private func expand(_ row: NeedList.Row?) -> KeyPress.Result {
+        guard model.fullDiff == nil else { return .ignored }
         if row != nil, let shown { model.fullDiff = shown }
         return .handled
     }
     private func endSearch() -> KeyPress.Result {
-        guard model.isSearching else { return .ignored }
+        guard model.fullDiff == nil, model.isSearching else { return .ignored }
         model.search = ""
         model.isSearching = false
         return .handled

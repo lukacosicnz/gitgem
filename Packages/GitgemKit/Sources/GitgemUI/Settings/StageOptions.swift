@@ -24,6 +24,11 @@ extension AppModel {
     /// As the user chose them just now, or else as they were found.
     func stageNames(of repo: Repo) -> [String] { settings.rule(for: repo.id).stages ?? repo.stages.map(\.name) }
 
+    /// Visible repos that promote together with this one.
+    func mates(of repo: RepoID) -> [Repo] {
+        settings.rule(for: repo).mates.compactMap { settings.rule(for: $0).isHidden ? nil : repos[$0] }
+    }
+
     /// Repos that could be promoted together with this one, and those that are.
     func possibleMates(of repo: Repo) -> [Repo] {
         let stages = stageNames(of: repo), mates = settings.rule(for: repo.id).mates

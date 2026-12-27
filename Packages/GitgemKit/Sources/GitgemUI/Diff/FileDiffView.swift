@@ -23,7 +23,7 @@ struct FileDiffView: View {
         Group {
             if let shown = reading.key, let diff = reading.value {
                 DiffCanvas(diff, mode: isFull ? model.settings.fullDiffMode : model.settings.diffMode, showsMap: isFull, takesFocus: isFull, identity: shown,
-                           hunkMenu: { Menus(model).hunk($0, path: shown.path, in: shown.source) }, open: diff.kind == .deleted ? nil : { open(shown, $0) }, reveal: { revealed = shown })
+                           hunkMenu: { Menus(model).hunk($0, path: shown.path, kind: diff.kind, in: shown.source) }, open: diff.kind == .deleted ? nil : { open(shown, $0) }, reveal: { revealed = shown })
                     .overlay(alignment: .top) { if diff.hunks.isEmpty { Hairline() } }
             } else {
                 ReadingLine(reading: reading).overlay(alignment: .top) { Hairline() }

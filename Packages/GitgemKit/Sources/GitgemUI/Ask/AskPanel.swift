@@ -10,6 +10,7 @@ struct AskPanel: View {
     @Environment(\.closeAsk) private var close
     let checkout: Checkout
     @FocusState private var isTyping: Bool
+    @State private var spot = ViewSpot()
 
     /// What the plan is an answer to. After a change it is out of date.
     private struct Question: Equatable { var prompt: String, choice: AIChoice }
@@ -39,9 +40,10 @@ struct AskPanel: View {
                     .padding(.vertical, 3)
                     .focused($isTyping)
                     .onSubmit(send)
-                    .disabled(ask.phase == .running)
+                    .disabled(ask.phase == .running || model.fullDiff != nil)
+                    .viewSpot(spot)
                     .accessibilityLabel("Ask \(agent.agent)")
-                PopupButton(agent.agent, label: "AI", menu: tools).disabled(ask.phase == .running)
+                PopupButton(agent.agent, label: "AI", menu: tools).disabled(ask.phase == .running || model.fullDiff != nil)
             }
             .padding(.leading, 12)
             .padding(.trailing, 8)
@@ -63,7 +65,7 @@ struct AskPanel: View {
         .frame(width: 560)
         // Always there, or ⌘↩ / ⇧⌘↩ would reach the menu bar and commit while the user looks at this.
         .background { Button("") { proceed() }.keyboardShortcut(.return, modifiers: .command).opacity(0).accessibilityHidden(true) }
-        .pageCommands { PageCommands(primary: Command(title: mainTitle, isEnabled: ask.phase != .thinking && ask.phase != .running, run: proceed), secondary: Command(title: "Commit", isEnabled: false) {}) }
+        .pageCommands { PageCommands(primary: Command(title: mainTitle, isEnabled: model.fullDiff == nil && ask.phase != .thinking && ask.phase != .running, run: proceed), secondary: Command(title: "Commit", isEnabled: false) {}) }
         .task {
             isTyping = true
             await moveCursorToEnd()
@@ -76,7 +78,18 @@ struct AskPanel: View {
             // Nothing was typed: next time it starts with what the settings say then.
             if self.ask.phase == .idle, question.prompt.isEmpty { model.asks[checkout.id] = nil }
         }
-        .onExitCommand { close() }
+        .onExitCommand { if model.fullDiff == nil { close() } }
+        .onChange(of: model.fullDiff != nil) { _, isFull in
+            if isFull {
+                isTyping = false
+            } else {
+                Task {
+                    guard model.fullDiff == nil, ask.phase != .running else { return }
+                    isTyping = true
+                    await moveCursorToEnd()
+                }
+            }
+        }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Ask")
         .accessibilityAction(.escape) { close() }
@@ -115,6 +128,7 @@ struct AskPanel: View {
         }
     }
     private func proceed() {
+        guard model.fullDiff == nil else { return }
         switch ask.phase {
         case .ready where isCurrent && !ask.steps.isEmpty: run()
         case .idle, .ready, .thinking: send()
@@ -126,13 +140,16 @@ struct AskPanel: View {
     private func moveCursorToEnd() async {
         for _ in 0..<8 {
             try? await Task.sleep(for: .milliseconds(30))
-            let editor = NSApp.windows.lazy.filter(\.isKeyWindow).compactMap { $0.firstResponder as? NSTextView }.first { $0.string == ask.prompt }
+            guard model.fullDiff == nil else { return }
+            let editor = (spot.view?.window?.firstResponder as? NSTextView).flatMap { $0.string == ask.prompt ? $0 : nil }
+                ?? NSApp.windows.lazy.filter(\.isKeyWindow).compactMap { $0.firstResponder as? NSTextView }.first { $0.string == ask.prompt }
             if let editor { return editor.moveToEndOfDocument(nil) }
         }
     }
 
     /// Return asks, but not the same thing twice while the answer is there.
     private func send() {
+        guard model.fullDiff == nil else { return }
         Task { await moveCursorToEnd() }
         guard !question.prompt.isEmpty, ask.phase != .running, !(isCurrent && [.thinking, .ready].contains(ask.phase)) else { return }
         if ask.phase == .thinking { model.engine?.stopPlan(in: checkout.id) }

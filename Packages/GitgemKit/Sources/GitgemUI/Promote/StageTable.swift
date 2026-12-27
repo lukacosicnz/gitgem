@@ -60,7 +60,8 @@ nonisolated struct PromoteGroup: Identifiable, Hashable {
         return (names.filter(\.isEmpty) + names.filter { !$0.isEmpty }).compactMap { name in
             let all = repos.filter { $0.group == name }, found = all.filter { repo in words.allSatisfy { repo.fullName.localizedStandardContains($0) } }
             guard !found.isEmpty else { return nil }
-            let belong = !name.isEmpty && all.count > 1 && all.allSatisfy { !settings.rule(for: $0.id).mates.isEmpty }
+            let visible = Set(all.map(\.id))
+            let belong = !name.isEmpty && all.count > 1 && all.allSatisfy { settings.rule(for: $0.id).mates.contains { visible.contains($0) && !settings.rule(for: $0).isHidden } }
             return PromoteGroup(name: name, repos: found.filter(\.wantsPromotion) + found.filter { !$0.wantsPromotion }, together: belong ? found.compactMap(\.finalPromotion) : [])
         }
     }

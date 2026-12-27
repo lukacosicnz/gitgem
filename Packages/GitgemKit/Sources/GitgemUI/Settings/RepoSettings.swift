@@ -50,7 +50,7 @@ private struct RepoRow: View {
     let customize: () -> Void
 
     var body: some View {
-        let stages = model.stageNames(of: repo), mates = model.settings.rule(for: repo.id).mates.compactMap { model.repos[$0] }
+        let stages = model.stageNames(of: repo), mates = model.mates(of: repo.id)
         Columns {
             RepoName(folder: repo.group.isEmpty ? "" : repo.group + "/", name: repo.name).truncationMode(.middle)
         } trunk: {

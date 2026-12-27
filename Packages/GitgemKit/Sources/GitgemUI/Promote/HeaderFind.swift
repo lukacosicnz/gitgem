@@ -46,7 +46,7 @@ extension View {
     /// Escape shows all rows again, also when the keyboard is already back in the list.
     func endsSearch(in model: AppModel) -> some View {
         onKeyPress(.escape) {
-            guard model.isSearching else { return .ignored }
+            guard model.fullDiff == nil, model.isSearching else { return .ignored }
             model.endSearch()
             return .handled
         }

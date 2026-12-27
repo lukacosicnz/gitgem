@@ -54,12 +54,13 @@ struct SidebarView: View {
                 .scrollBounceBehavior(.basedOnSize)
             }
             .contentShape(.rect)
-            .focusable(interactions: .edit)
+            .focusable(model.fullDiff == nil, interactions: .edit)
             .focusEffectDisabled()
             .focused($isFocused)
-            .onChange(of: isFocused) { if !isFocused, keepsKeyboard > .now { isFocused = true } }
-            .onKeyPress(keys: [.upArrow, .downArrow, .leftArrow, .rightArrow, .space, .return]) { press in press.modifiers.isDisjoint(with: [.command, .option, .control]) ? handle(press.key, sections, scroller) : .ignored }
-            .onKeyPress(characters: .alphanumerics.union(CharacterSet(charactersIn: "-_.")), phases: .down) { press in press.modifiers.isDisjoint(with: [.command, .control]) ? type(press.characters, sections, scroller) : .ignored }
+            .onChange(of: isFocused) { if !isFocused, keepsKeyboard > .now, model.fullDiff == nil { isFocused = true } }
+            .onChange(of: model.fullDiff != nil) { _, isFull in if isFull { isFocused = false } }
+            .onKeyPress(keys: [.upArrow, .downArrow, .leftArrow, .rightArrow, .space, .return]) { press in model.fullDiff == nil && press.modifiers.isDisjoint(with: [.command, .option, .control]) ? handle(press.key, sections, scroller) : .ignored }
+            .onKeyPress(characters: .alphanumerics.union(CharacterSet(charactersIn: "-_.")), phases: .down) { press in model.fullDiff == nil && press.modifiers.isDisjoint(with: [.command, .control]) ? type(press.characters, sections, scroller) : .ignored }
             .onChange(of: model.place) {
                 cursor = nil
                 if let line = sections.flatMap(\.lines).first(where: matches) { scroller.scrollTo(line.id) }
