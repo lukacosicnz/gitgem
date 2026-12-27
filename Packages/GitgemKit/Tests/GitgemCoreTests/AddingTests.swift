@@ -122,4 +122,12 @@ import Testing
         await added(world)
         #expect(world.model.question?.folders == ["/x/tool"])
     }
+
+    @Test func addingEmptyFolderDoesNotDuplicateExistingTrailingSlashFolder() async {
+        let world = World(folders: ["/empty/"])
+        await world.start()
+        world.engine.add(["/empty"], makingRepos: false)
+        await added(world)
+        #expect(world.model.settings.folders == ["/empty/"])
+    }
 }

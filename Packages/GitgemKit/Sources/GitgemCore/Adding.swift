@@ -71,7 +71,7 @@ extension LiveEngine {
         }
         model.settings.add(folder)
         var repos = await scan()
-        if repos.isEmpty, !settings.folders.contains(folder) {
+        if repos.isEmpty, !settings.folders.contains(where: { Tree.clean($0) == folder }) {
             // From further out it isn't looked at: hidden folders, and those named like build products.
             model.settings.folders.append(folder)
             repos = await scan()

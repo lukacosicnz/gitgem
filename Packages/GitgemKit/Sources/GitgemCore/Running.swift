@@ -111,7 +111,7 @@ extension LiveEngine {
     }
 
     /// The row's new state and the end of the job have to come together, or it would flash.
-    private func end(_ run: Run) {
+    func end(_ run: Run) {
         run.task?.cancel()
         release(run)
         guard runs[run.action.job] === run else { return }

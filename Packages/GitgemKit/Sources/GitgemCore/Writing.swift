@@ -6,8 +6,10 @@ import ProcessKit
 @MainActor
 final class Writer {
     @MainActor private final class Draft {
+        let version: Int
         var task: Task<String?, Never>?
         var readers = 0
+        init(version: Int) { self.version = version }
     }
     private let agents: any AgentService
     private let surroundings: Surroundings
@@ -17,6 +19,7 @@ final class Writer {
     /// In the order they were written.
     private var order: [String] = []
     private var drafts: [String: Draft] = [:]
+    private var versions: [String: Int] = [:]
     /// Committing thirteen repos at once must not start thirteen AIs.
     private let gate = Gate(3)
 
@@ -28,10 +31,17 @@ final class Writer {
 
     /// nil when the AI doesn't answer in time, or can't. `recent` are titles whose style it should have.
     func message(for digest: Digest, recent: [String], in folder: String, fresh: Bool) async -> String? {
+        guard !Task.isCancelled else { return nil }
         let key = digest.fingerprint
         if !fresh, let message = known[key] { return message }
-        let draft = !fresh ? drafts[key] ?? Draft() : Draft()
-        drafts[key] = draft
+        let draft: Draft
+        if !fresh, let current = drafts[key] {
+            draft = current
+        } else {
+            versions[key, default: 0] += 1
+            draft = Draft(version: versions[key, default: 0])
+            drafts[key] = draft
+        }
         draft.readers += 1
         if draft.task == nil {
             // It would write the same again otherwise.
@@ -54,13 +64,17 @@ final class Writer {
             }
         }
         if drafts[key] === draft { drafts[key] = nil }
-        if let message { remember(message, for: key) }
+        if let message, !Task.isCancelled, versions[key] == draft.version { remember(message, for: key) }
         return message
     }
 
     private func remember(_ message: String, for key: String) {
         if known.updateValue(message, forKey: key) == nil { order.append(key) }
-        if order.count > 300 { known[order.removeFirst()] = nil }
+        if order.count > 300 {
+            let oldest = order.removeFirst()
+            known[oldest] = nil
+            if drafts[oldest] == nil { versions[oldest] = nil }
+        }
     }
 }
 

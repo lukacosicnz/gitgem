@@ -72,4 +72,16 @@ import Testing
         let deepPath = (0..<25).map { "d\($0)" }.joined(separator: "/") + "/other"
         #expect(!SecretRule([deepPattern]).matches(deepPath))
     }
+
+    @Test func invertedAndLeadingBracketClassesTokenizeCleanly() {
+        let invertedFollowed = SecretRule(["[z-a][0-9]"])
+        for path in ["5", "]", "[", "a5", "[z-a]5"] { #expect(!invertedFollowed.matches(path), "\(path)") }
+        let invertedOnly = SecretRule(["[z-a]"])
+        for path in ["a", "z", "[z-a]"] { #expect(!invertedOnly.matches(path), "\(path)") }
+        let negatedInverted = SecretRule(["[!z-a]"])
+        #expect(negatedInverted.matches("x") && !negatedInverted.matches("[!z-a]"))
+        let leadingClose = SecretRule(["[]a]", "[!]a]", "[]", "[z-a"])
+        #expect(leadingClose.matches("]") && leadingClose.matches("a") && leadingClose.matches("[]") && leadingClose.matches("[z-a"))
+        #expect(SecretRule(["[!]a]"]).matches("x") && !SecretRule(["[!]a]"]).matches("]") && !SecretRule(["[!]a]"]).matches("a"))
+    }
 }
