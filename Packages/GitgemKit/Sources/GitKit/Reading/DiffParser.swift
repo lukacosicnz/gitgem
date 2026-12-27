@@ -9,33 +9,77 @@ struct DiffParser {
     private(set) var changed = 0
     private(set) var longestLine = 0
 
-    init(_ data: Data) {
+    init(_ data: Data, headers allowed: Set<String>? = nil) {
         data.withUnsafeBytes { bytes in
             // How many lines of each side the current hunk still has. Counting is the only way to tell a removed "-- x" from a header.
-            var old = (line: 0, left: 0), new = (line: 0, left: 0), hunk: Hunk?
+            var old = (line: 0, left: 0), new = (line: 0, left: 0), hunk: Hunk?, included = true
             for piece in bytes.pieces(endingWith: 0x0A) {
                 let mark = piece.first
                 // "\ No newline at end of file"
                 if mark == UInt8(ascii: "\\"), hunk != nil {
-                    if let last = hunk?.lines.indices.last { hunk?.lines[last].endsWithoutNewline = true }
+                    if included, let last = hunk?.lines.indices.last { hunk?.lines[last].endsWithoutNewline = true }
                     continue
                 }
                 guard old.left > 0 || new.left > 0 else {
-                    if let hunk { hunks.append(hunk) }
+                    if included, let hunk { hunks.append(hunk) }
+                    hunk = nil
+                    if let allowed, piece.starts(with: "diff --git ".utf8) {
+                        included = allowed.contains(Self.text(piece))
+                        continue
+                    }
                     hunk = piece.starts(with: "@@ ".utf8) ? Self.header(Self.text(piece), id: hunks.count) : nil
-                    if let hunk { (old, new) = ((hunk.oldStart, hunk.oldCount), (hunk.newStart, hunk.newCount)) } else if piece.starts(with: "Binary files ".utf8) { isBinary = true }
+                    if let hunk {
+                        (old, new) = ((hunk.oldStart, hunk.oldCount), (hunk.newStart, hunk.newCount))
+                    } else if included, piece.starts(with: "Binary files ".utf8) {
+                        isBinary = true
+                    }
                     continue
                 }
                 let kind: DiffLine.Kind = mark == UInt8(ascii: "+") ? .added : mark == UInt8(ascii: "-") ? .removed : .context
-                longestLine = max(longestLine, piece.count)
-                let text = Self.text(UnsafeRawBufferPointer(rebasing: piece.dropFirst()))
-                hunk?.lines.append(DiffLine(kind: kind, old: kind == .added ? nil : old.line, new: kind == .removed ? nil : new.line, text: text))
+                if included {
+                    longestLine = max(longestLine, piece.count)
+                    let text = Self.text(UnsafeRawBufferPointer(rebasing: piece.dropFirst()))
+                    hunk?.lines.append(DiffLine(kind: kind, old: kind == .added ? nil : old.line, new: kind == .removed ? nil : new.line, text: text))
+                    if kind != .context { changed += 1 }
+                }
                 if kind != .added { old = (old.line &+ 1, max(0, old.left - 1)) }
                 if kind != .removed { new = (new.line &+ 1, max(0, new.left - 1)) }
-                if kind != .context { changed += 1 }
             }
-            if let hunk { hunks.append(hunk) }
+            if included, let hunk { hunks.append(hunk) }
         }
+    }
+
+    /// The `diff --git` headers git can emit for `path` (and `oldPath`, if renamed) under `--src-prefix=a/ --dst-prefix=b/`.
+    static func headers(for path: String, oldPath: String?) -> Set<String> {
+        var result: Set<String> = ["diff --git \(quote("a/" + path)) \(quote("b/" + path))"]
+        if let oldPath {
+            result.insert("diff --git \(quote("a/" + oldPath)) \(quote("b/" + path))")
+            result.insert("diff --git \(quote("a/" + oldPath)) \(quote("b/" + oldPath))")
+        }
+        return result
+    }
+
+    /// Matches git's C-style quoting of paths in `diff --git` headers when `core.quotepath=false`.
+    private static func quote(_ path: String) -> String {
+        guard path.utf8.contains(where: { $0 < 0x20 || $0 == 0x7F || $0 == UInt8(ascii: "\"") || $0 == UInt8(ascii: "\\") }) else { return path }
+        var bytes: [UInt8] = [UInt8(ascii: "\"")]
+        for byte in path.utf8 {
+            switch byte {
+            case 0x07: bytes += [UInt8(ascii: "\\"), UInt8(ascii: "a")]
+            case 0x08: bytes += [UInt8(ascii: "\\"), UInt8(ascii: "b")]
+            case 0x09: bytes += [UInt8(ascii: "\\"), UInt8(ascii: "t")]
+            case 0x0A: bytes += [UInt8(ascii: "\\"), UInt8(ascii: "n")]
+            case 0x0B: bytes += [UInt8(ascii: "\\"), UInt8(ascii: "v")]
+            case 0x0C: bytes += [UInt8(ascii: "\\"), UInt8(ascii: "f")]
+            case 0x0D: bytes += [UInt8(ascii: "\\"), UInt8(ascii: "r")]
+            case UInt8(ascii: "\""): bytes += [UInt8(ascii: "\\"), UInt8(ascii: "\"")]
+            case UInt8(ascii: "\\"): bytes += [UInt8(ascii: "\\"), UInt8(ascii: "\\")]
+            case 0x00..<0x20, 0x7F: bytes += String(format: "\\%03o", byte).utf8
+            default: bytes.append(byte)
+            }
+        }
+        bytes.append(UInt8(ascii: "\""))
+        return String(decoding: bytes, as: UTF8.self)
     }
 
     /// "@@ -1,25 +1,26 @@ func total()"

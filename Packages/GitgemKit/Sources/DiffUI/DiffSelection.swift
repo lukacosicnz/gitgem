@@ -95,8 +95,11 @@ extension DiffDocument {
     func spot(at point: NSPoint) -> Spot {
         guard let layout, layout.rowCount > 0, point.y >= 0, point.y < layout.height else { return .nothing }
         let view = viewport, x = point.x - view.minX
-        // The header that stays at the top hides the lines below it.
-        if point.y >= view.minY, point.y < view.minY + DiffLayout.headerHeight, view.minY >= 0 { return .header(hunk: layout.hunk(at: view.minY)) }
+        // The header that stays at the top hides the lines below it, until the next hunk pushes it up.
+        if view.minY >= 0, point.y >= view.minY {
+            let top = layout.hunk(at: view.minY), next = top + 1 < layout.diff.hunks.count ? layout.top(ofHunk: top + 1) : layout.height
+            if point.y < min(view.minY + DiffLayout.headerHeight, next) { return .header(hunk: top) }
+        }
         let row = layout.row(at: point.y)
         if case .header(let hunk) = layout.row(row) { return .header(hunk: hunk) }
         let columns = columns, index = columns.lastIndex { x >= $0.left } ?? 0
@@ -268,7 +271,11 @@ extension DiffDocument: NSMenuItemValidation {
         pasteboard.clearContents()
         pasteboard.setString(layout.text(of: selection), forType: .string)
     }
-    override func selectAll(_ sender: Any?) { selection = layout?.everything(column: selection?.column ?? (layout?.mode == .split ? 1 : 0)) }
+    override func selectAll(_ sender: Any?) {
+        guard let layout else { return }
+        let column = selection?.column ?? (layout.mode == .split ? 1 : 0)
+        selection = layout.everything(column: column) ?? (layout.mode == .split ? layout.everything(column: 1 - column) : nil)
+    }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {

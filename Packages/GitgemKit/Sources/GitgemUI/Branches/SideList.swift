@@ -53,6 +53,7 @@ struct SideList<Rows: View, Detail: View>: View {
 /// The rows of a list that keys can walk through. Opening its tab, clicking into it or coming back from the search field gives it the keys.
 struct KeyList<Content: View>: View {
     @Environment(AppModel.self) private var model
+    @Environment(Commands.self) private var commands: Commands?
     /// What the list is called for VoiceOver.
     let label: String
     /// The row to keep in sight.
@@ -83,26 +84,30 @@ struct KeyList<Content: View>: View {
             }
             .onGeometryChange(for: CGFloat.self, of: \.size.height) { height = $0 }
             .contentShape(.rect)
-            .focusable(interactions: .edit)
+            .focusable(model.fullDiff == nil, interactions: .edit)
             .focused($isFocused)
             .focusEffectDisabled()
             .simultaneousGesture(TapGesture().onEnded { isFocused = true })
             .allowsWindowActivationEvents()
             .onKeyPress(keys: [.upArrow, .downArrow, .pageUp, .pageDown, .home, .end], phases: [.down, .repeat], action: press)
-            .onCommand(#selector(NSResponder.selectAll(_:)), perform: selectAll)
-            .onDeleteCommand(perform: delete)
-            .onExitCommand(perform: model.isSearching ? { model.endSearch() } : nil)
-            .takesFreeKeys { isFocused = true }
+            .onCommand(#selector(NSResponder.selectAll(_:)), perform: selectAll.map { action in { if model.fullDiff == nil { action() } } })
+            .onDeleteCommand(perform: delete.map { action in { if model.fullDiff == nil { action() } } })
+            .onExitCommand(perform: model.isSearching ? { if model.fullDiff == nil { model.endSearch() } } : nil)
+            .takesFreeKeys { if model.fullDiff == nil, commands?.isAsking(in: model) != true { isFocused = true } }
             .accessibilityElement(children: .contain)
             .accessibilityLabel(label)
-            .onAppear { if KeyOwner.listAppears(in: model.tab), !model.isSearching { isFocused = true } }
+            .onAppear { if KeyOwner.listAppears(in: model.tab), !model.isSearching, model.fullDiff == nil, commands?.isAsking(in: model) != true { isFocused = true } }
             .onDisappear { KeyOwner.listDisappears(for: model.tab) }
+            .onChange(of: model.fullDiff != nil) { _, isFull in
+                if isFull { isFocused = false } else if !model.isSearching, commands?.isAsking(in: model) != true { isFocused = true }
+            }
         }
     }
 
     private func show(in scroll: ScrollViewProxy) { if lead == first { scroll.scrollTo(Edge.top) } else if let lead { scroll.scrollTo(lead) } }
 
     private func press(_ press: KeyPress) -> KeyPress.Result {
+        guard model.fullDiff == nil else { return .ignored }
         let page = max(1, Int(height / Metrics.row) - 1)
         let step: Int? = switch press.key {
         case .upArrow: press.modifiers.contains(.command) ? -.max : -1

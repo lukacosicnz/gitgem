@@ -60,19 +60,30 @@ extension LiveEngine {
 
     private func forget(_ repos: [RepoID]) {
         guard !repos.isEmpty else { return }
-        let gone = Set(repos)
-        let checkouts = Set(repos.flatMap { library.repos[$0]?.checkouts.map(\.id) ?? [] })
+        let gone = Set(repos), snapshot = library.repos
+        let checkouts = Set(repos.flatMap { snapshot[$0]?.checkouts.map(\.id) ?? [] })
         library.remove(repos)
         for id in repos {
             merging.removeValue(forKey: id)?.cancel()
             mergeMarks[id] = nil
             retries.removeValue(forKey: id)?.task?.cancel()
             quiet.removeValue(forKey: id)?.cancel()
+            hubVersions[id, default: 0] += 1
             pulls[id] = nil
             histories[id] = nil
             attentive[id] = nil
             tried[id] = nil
             notes[id] = nil
+        }
+        for (jobID, job) in model.jobs {
+            let target = job.action.repos(runs[jobID]?.seen ?? snapshot)
+            guard target.contains(where: gone.contains), target.allSatisfy({ library.repos[$0] == nil }) else { continue }
+            switch job.phase {
+            case .waiting: undo(jobID)
+            case .done: if let run = runs[jobID] { end(run) } else { model.jobs[jobID] = nil }
+            case .failed: model.jobs[jobID] = nil
+            case .running: break
+            }
         }
         let keys = Set(model.resolutions.keys).union(loadingConflicts.keys).union(model.mergeRuns.keys).union(resolutionMarks.keys).filter { gone.contains($0.repo) }
         for key in keys {
@@ -124,7 +135,13 @@ extension LiveEngine {
             let isNew = library.repos[id] == nil
             var repo = try await git.repo(at: id.path, group: library.tree?.group(of: id) ?? "", settings: settings)
             guard library.tree?.repos.contains(id) == true else { return }
-            repo.assign(knownPulls(of: id))
+            let oldSlug = library.repos[id]?.remote?.slug
+            if oldSlug != nil, oldSlug != repo.remote?.slug {
+                pulls[id] = nil
+                hubVersions[id, default: 0] += 1
+            } else if repo.remote?.slug != nil {
+                repo.assign(knownPulls(of: id))
+            }
             if repo.problem == nil { retries.removeValue(forKey: id)?.task?.cancel() } else {
                 repo.fillGaps(from: library.repos[id])
                 retry(id)
@@ -142,6 +159,7 @@ extension LiveEngine {
             if let merging = merging[id] { try? await surroundings.within(1.5) { await merging.value } }
             library.release(id)
         } catch {
+            guard library.tree?.repos.contains(id) == true else { return }
             guard surroundings.isFolder(id.path) else {
                 found = found.mapValues { $0.filter { $0 != id.path } }
                 return arrange()
@@ -216,6 +234,7 @@ extension LiveEngine {
                 for stage in seen.apart { if let index = repo.stages.firstIndex(where: { $0.name == stage.name && $0.tip == stage.tip }) { repo.stages[index].conflicts = clashes[stage.name] } }
             }
             merging[id] = nil
+            if let repo = library.repos[id] { checkResolutions(of: repo) }
         }
     }
 

@@ -6,7 +6,7 @@ extension GitClient {
     public func unstash(_ stash: Stash, in checkout: Checkout, drops: Bool) async throws {
         try await Failure.translating {
             let bench = Workbench(self, checkout.id.path), status = try await bench.status(of: checkout)
-            guard try bench.stashed().contains(where: { $0.commit == stash.id }) else { throw Failure.stashIsGone }
+            guard try await bench.stashed().contains(where: { $0.commit == stash.id }) else { throw Failure.stashIsGone }
             let head = try await bench.base(of: status), contents = try await bench.contents(ofStash: stash.id, on: head)
             let touched = Set(contents.files.keys), known = try await bench.files(of: head)
             let local = status.entries.filter { touched.contains($0.path) || $0.oldPath.map(touched.contains) == true }, changed = Set(local.flatMap { [$0.path, $0.oldPath].compactMap(\.self) })
@@ -50,7 +50,7 @@ extension GitClient {
         try await Failure.translating {
             try repo.checkWhole()
             let bench = Workbench(self, repo.id.path)
-            guard try bench.stashed().contains(where: { $0.commit == stash.id }) else { throw Failure.stashIsGone }
+            guard try await bench.stashed().contains(where: { $0.commit == stash.id }) else { throw Failure.stashIsGone }
             let kept = try await bench.keep(stash.id, as: "discarded/\(Workbench.now)")
             try await Workbench.finishing {
                 do { guard try await bench.drop(stash.id) else { throw Failure.stashIsGone } } catch {
@@ -90,7 +90,24 @@ extension Workbench {
         contents.added = Set(changes.filter { $0.old == nil && contents.files[$0.path] != nil }.map(\.path))
         if let staged = await hash(stash + "^2") { contents.hasMore = try await steps(from: base, to: try await tree(of: staged)).contains { step in there[step.path].map { $0 != step.new } ?? true } }
         if let new = await hash(stash + "^3") {
-            let known = try await files(of: merged.tree), files = try await files(of: try await tree(of: new)), clashes = files.filter { known[$0.key] != nil && known[$0.key] != $0.value }.keys
+            let known = try await files(of: merged.tree), files = try await files(of: try await tree(of: new))
+            let folders = Set(known.keys.flatMap { path -> [String] in
+                var parts = path.split(separator: "/").dropLast(), all: [String] = [], current = ""
+                while let part = parts.popFirst() {
+                    current += current.isEmpty ? String(part) : "/" + part
+                    all.append(current)
+                }
+                return all
+            })
+            func hasKnownAncestor(_ path: String) -> Bool {
+                var parent = (path as NSString).deletingLastPathComponent
+                while !parent.isEmpty {
+                    if known[parent] != nil { return true }
+                    parent = (parent as NSString).deletingLastPathComponent
+                }
+                return false
+            }
+            let clashes = files.filter { (known[$0.key] != nil && known[$0.key] != $0.value) || folders.contains($0.key) || hasKnownAncestor($0.key) }.keys
             guard clashes.isEmpty else { throw Failure.conflict(Array(clashes)) }
             for (path, entry) in files where known[path] == nil { contents.files[path] = entry }
         }
@@ -126,7 +143,21 @@ extension Workbench {
         var message: String
     }
     /// The newest first, so that the place in it is git's number.
-    func stashed() throws -> [Stashed] {
+    func stashed() async throws -> [Stashed] {
+        let place = try place
+        if place.isReftable {
+            let output = try await ask(["log", "-g", "-z", "--no-show-signature", "--date=raw", "--format=tformat:%H%x00%gd%x00%gs", "--end-of-options", "refs/stash", "--"])
+            guard output.succeeded else { return [] }
+            let fields = output.stdout.texts()
+            var all: [Stashed] = []
+            for start in stride(from: 0, to: fields.count - 2, by: 3) {
+                let commit = fields[start], selector = fields[start + 1]
+                guard commit.isHash, let open = selector.lastIndex(of: "{"), selector.hasSuffix("}") else { continue }
+                let date = String(selector[selector.index(after: open)..<selector.index(before: selector.endIndex)])
+                all.append(Stashed(commit: commit, date: date, message: fields[start + 2]))
+            }
+            return all
+        }
         guard let log = try? String(contentsOfFile: place.common + "/logs/refs/stash", encoding: .utf8) else { return [] }
         return log.split(separator: "\n").reversed().compactMap { line in
             // <old> <new> Name <address> 1766720000 +1300, a tab, and the message
@@ -138,7 +169,7 @@ extension Workbench {
 
     /// Brings the list of stashes into this state. Git only adds to the top, so everything above the first difference has to come off for a moment.
     func arrange(_ target: [Stashed]) async throws {
-        let there = try stashed(), same = zip(there.reversed(), target.reversed()).prefix { $0 == $1 }.count
+        let there = try await stashed(), same = zip(there.reversed(), target.reversed()).prefix { $0 == $1 }.count
         for stash in there.dropLast(same) { try await drop(stash.commit) }
         for stash in target.dropLast(same).reversed() { try await store(stash) }
     }
@@ -147,13 +178,13 @@ extension Workbench {
     /// Takes a stash off the list. Others may come and go at the same time, so its number is only good for this moment. false: it isn't there anymore.
     @discardableResult func drop(_ commit: String) async throws -> Bool {
         for _ in 0..<5 {
-            let there = try stashed()
+            let there = try await stashed()
             guard let number = there.firstIndex(where: { $0.commit == commit }) else { return false }
             // It says which one it was: "Dropped stash@{0} (<hash>)"
             let words = try await write(["stash", "drop", "stash@{\(number)}"]).text
             guard let dropped = words.firstMatch(of: /\(([0-9a-f]{40,64})\)\s*$/).map({ String($0.1) }), dropped != commit else { return true }
             // Somebody has added one in this very moment. That one goes back.
-            let title = try await text(["log", "--max-count=1", "--format=%s", dropped])
+            let title = try await text(["log", "--max-count=1", "--no-show-signature", "--format=%s", dropped])
             try await store(there.first { $0.commit == dropped } ?? Stashed(commit: dropped, date: "\(Self.now) +0000", message: title))
         }
         throw Failure("Another git is busy here")

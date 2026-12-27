@@ -69,7 +69,11 @@ struct PlanCommand: Sendable {
         guard let (name, rule, isReading) = tool == "git" ? Self.git(&rest) : Self.hub(&rest) else { return nil }
         (self.name, self.isReading, kinds) = (name, isReading, Self.kinds(rule))
         guard read(rest) else { return nil }
-        if name == "config" { self.isReading = has("get", "get-all", "get-regexp", "list", "l") || (operands.count == 1 && !has("add", "replace-all", "unset", "unset-all")) }
+        if name == "config" {
+            let leading = parts.prefix { if case .option = $0 { true } else { false } }
+            func leads(_ options: String...) -> Bool { leading.contains { if case .option(let name, _) = $0 { options.contains(name) } else { false } } }
+            self.isReading = leads("get", "get-all", "get-regexp", "list", "l") || (operands.count == 1 && !leads("add", "replace-all", "unset", "unset-all"))
+        }
         guard isHarmless else { return nil }
     }
 
@@ -197,18 +201,25 @@ struct PlanCommand: Sendable {
         if ["merge", "pull", "rebase", "cherry-pick", "revert"].contains(name), !values("s", "strategy").allSatisfy({ ["", "ort", "recursive", "resolve", "octopus", "ours", "subtree"].contains($0) }) { return false }
         switch name {
         case "push": return operands.first.map(Self.isRemote) != false && operands.dropFirst().allSatisfy { Self.isRefspec($0, writes: true) }
-        case "fetch", "pull": return operands.first.map { $0 == "." || Self.isRemote($0) } != false && operands.dropFirst().allSatisfy { Self.isRefspec($0, writes: false) }
+        case "fetch": return operands.first.map { $0 == "." || Self.isRemote($0) } != false && Self.areFetchRefspecs(operands.dropFirst(), isPull: false)
+        case "pull": return operands.first.map { $0 == "." || Self.isRemote($0) } != false && Self.areFetchRefspecs(operands.dropFirst(), isPull: true)
         case "ls-remote", "remote show", "remote get-url", "remote prune", "remote remove", "remote rm", "remote set-head": return operands.first.map(Self.isRemote) != false
         case "remote update", "remote rename": return operands.allSatisfy(Self.isRemote)
         case "remote add", "remote set-url": return operands.count == 2 && Self.isRemote(operands[0]) && Self.isOnGitHub(operands[1])
         case "worktree add": return operands.first.map(Self.isNear) == true
         // Two files that aren't both in the repo are compared as they are, wherever they are.
         case "diff": return operands.allSatisfy { !$0.hasPrefix("/") && !$0.split(separator: "/").contains("..") }
-        // Twice, it would delete other repos as well.
-        case "clean": return values("f", "force").count <= 1
+        // Twice, it would delete other repos as well. A negated exclude would override .gitignore and delete ignored files.
+        case "clean": return values("f", "force").count <= 1 && values("e", "exclude").allSatisfy { !$0.hasPrefix("!") }
         // Nobody is there to edit the list. This way it's put in order without that.
         case "rebase": return !has("i", "interactive") || has("autosquash")
-        case _ where name.hasPrefix("config"): return isReading || isHarmlessSetting
+        case _ where name.hasPrefix("config"):
+            // git config stops parsing options at the first non-option, so trailing flags or "--" become values.
+            let rest = parts.drop { if case .option = $0 { true } else { false } }
+            let trailing = rest.first == .divider ? rest.dropFirst() : rest
+            guard trailing.allSatisfy({ if case .operand = $0 { true } else { false } }) else { return false }
+            if has("list", "l") || name == "config list" { guard operands.isEmpty else { return false } }
+            return isReading || isHarmlessSetting
         case _ where !isGit && !isReading: return operands.allSatisfy { !$0.contains("/") || !$0.contains(":") }
         default: return true
         }
@@ -235,9 +246,39 @@ struct PlanCommand: Sendable {
     /// "main", "+HEAD:refs/heads/x", ":x". What this app keeps for itself doesn't go anywhere, and only branches and tags are changed.
     private static func isRefspec(_ text: String, writes: Bool) -> Bool {
         let parts = text.drop { $0 == "+" }.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false).map(String.init), target = parts.last ?? ""
-        guard !target.isEmpty, !parts.contains(where: { $0.contains(":") || $0.contains("refs/gitgem") || $0 == "stash" || $0.hasPrefix("stash@") || $0.contains("refs/stash") }) else { return false }
+        guard !target.isEmpty, !parts.contains(where: { $0.contains(":") || $0.drop { $0 == "^" }.hasPrefix("-") || isInternalRef($0) }) else { return false }
         let isKnown = !target.hasPrefix("refs/") || ["refs/heads/", "refs/tags/"].contains(where: target.hasPrefix) || (!writes && (parts.count == 1 || target.hasPrefix("refs/remotes/")))
         return isKnown && !(writes && text.contains("*"))
+    }
+    /// Validates fetch/pull operands pair-aware so `tag <name>` only accepts a plain tag name.
+    private static func areFetchRefspecs(_ specs: ArraySlice<String>, isPull: Bool) -> Bool {
+        var rest = specs
+        while let spec = rest.popFirst() {
+            if spec == "tag", let name = rest.popFirst() {
+                guard isTagOperand(name) else { return false }
+            } else {
+                guard isPull ? isPullRefspec(spec) : isRefspec(spec, writes: false) else { return false }
+            }
+        }
+        return true
+    }
+    /// The name following the `tag` shorthand in `git fetch`/`git pull`: a plain tag name, never a refspec with `:`, `*`, `+`, or `^`.
+    private static func isTagOperand(_ name: String) -> Bool {
+        !name.isEmpty && !name.hasPrefix("+") && !name.hasPrefix("^") && !name.hasPrefix("-")
+            && !name.contains(":") && !name.contains("*") && !name.contains("..") && !isInternalRef(name)
+    }
+    /// Wildcards on a pull are only kept when they exclude refs or target remote-tracking refs, never local branches or tags.
+    private static func isPullRefspec(_ text: String) -> Bool {
+        guard isRefspec(text, writes: false) else { return false }
+        guard text.contains("*") else { return true }
+        if text.hasPrefix("^") { return !text.contains(":") }
+        let parts = text.drop { $0 == "+" }.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+        return parts.count == 2 && parts[1].hasPrefix("refs/remotes/") && !parts[1].contains("..")
+    }
+    private static func isInternalRef(_ part: String) -> Bool {
+        let lowered = part.lowercased()
+        let base = lowered.drop { $0 == "^" }.prefix { !"^~@".contains($0) }
+        return base == "stash" || base == "refs/stash" || base == "gitgem" || base.hasPrefix("gitgem/") || base == "refs/gitgem" || base.hasPrefix("refs/gitgem/") || lowered.contains("refs/gitgem") || lowered.contains("refs/stash")
     }
 
     /// Settings can start programs and lead elsewhere. These can't.
@@ -278,8 +319,11 @@ struct PlanCommand: Sendable {
             words.removeFirst()
             let isReading = form == "get" || form == "list"
             return ("config " + form, "local all" + (isReading ? " global show-origin show-scope name-only regexp" : ""), isReading)
-        case "--get", "--get-all", "--get-regexp", "--list", "-l": return ("config", "local global show-origin show-scope name-only get get-all get-regexp list l", true)
         default:
+            let leading = words.prefix { $0.hasPrefix("-") && $0 != "--" }
+            if leading.contains(where: { ["--get", "--get-all", "--get-regexp", "--list", "-l"].contains($0) }) {
+                return ("config", "local global show-origin show-scope name-only get get-all get-regexp list l", true)
+            }
             // "edit", "rename-section" and whatever else there may be one day. A setting has a dot in its name.
             guard let key = words.first(where: { !$0.hasPrefix("-") }), key.contains(".") else { return nil }
             // Only a name: it wants to know the value.

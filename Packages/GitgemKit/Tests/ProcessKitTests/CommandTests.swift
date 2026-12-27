@@ -103,6 +103,8 @@ import Testing
         #expect(try Tools.find(tool) == second.path + "/" + tool)
         Tools.override(path: ["/usr/bin", "/bin", "/usr/sbin"], environment: ["GITGEM_TEST": "1"])
         #expect(!Tools.has(tool) && Tools.environment["GITGEM_TEST"] == "1")
+        Tools.override(environment: ["HOME": ""])
+        #expect(Tools.home == NSHomeDirectory())
     }
 
     @Test func missingToolsAndFailuresSaySo() async {
@@ -140,6 +142,56 @@ import Testing
         defer { try? FileManager.default.removeItem(at: folder) }
         #expect(!Tools.has(folder.path))
         #expect(throws: CommandError.notFound(folder.lastPathComponent)) { try Tools.find(folder.path) }
+    }
+
+    @Test func overriddenHomeControlsUsualToolPaths() async throws {
+        let home = FileManager.default.temporaryDirectory.appending(path: "gitgem-home-\(UUID().uuidString)")
+        let localBin = home.appending(path: ".local/bin")
+        let fakeShell = home.appending(path: "fake-shell")
+        try FileManager.default.createDirectory(at: localBin, withIntermediateDirectories: true)
+        try Data("#!/bin/sh\nprintf '\\n<<gitgem:%s:/custom/bin>>\\n' \"$PWD\"\n".utf8).write(to: fakeShell)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakeShell.path)
+        defer { try? FileManager.default.removeItem(at: home) }
+
+        // Isolated process environment (like GUI launch with minimal PATH or scenario with overridden HOME).
+        let state = Tools.State { ["HOME": home.path, "PATH": "/usr/bin:/bin", "SHELL": fakeShell.path] }
+        #expect(state.home == home.path)
+        #expect(state.path.contains(localBin.path))
+        #expect(state.path.contains("/opt/homebrew/bin"))
+        #expect(!state.path.contains(NSHomeDirectory() + "/.local/bin"))
+
+        await state.prepare()
+        let realHome = realpath(home.path, nil).map { pointer in defer { free(pointer) }; return String(cString: pointer) } ?? home.path
+        #expect(state.path.first == realHome && state.path.contains("/custom/bin"))
+
+        // Explicit override takes precedence, and empty HOME falls back to NSHomeDirectory().
+        let otherHome = home.appending(path: "other")
+        state.override(path: nil, environment: ["HOME": otherHome.path + "/"])
+        #expect(state.home == otherHome.path + "/")
+        #expect(state.path.contains(otherHome.path + "/.local/bin") && !state.path.contains(localBin.path))
+        state.override(path: nil, environment: ["HOME": ""])
+        #expect(state.home == NSHomeDirectory() && state.path.contains(NSHomeDirectory() + "/.local/bin"))
+    }
+
+    @Test(arguments: ["/bin/tcsh", "/bin/csh"]) func preparesPathUnderCshAndTcsh(shell: String) async throws {
+        let home = FileManager.default.temporaryDirectory.appending(path: "gitgem-csh-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        try Data("""
+            echo "banner"
+            set ignoreeof
+            alias printf 'echo wrong'
+            set path = (/custom/rc-bin $path)
+            if (! $?prompt) exit
+            set path = (/custom/interactive-bin $path)
+            """.utf8).write(to: home.appending(path: ".cshrc"))
+        try Data("setenv PATH \"/custom/login-bin:$PATH\"\n".utf8).write(to: home.appending(path: ".login"))
+
+        let state = Tools.State { ["HOME": home.path, "PATH": "/usr/bin:/bin", "SHELL": shell] }
+        await state.prepare()
+        #expect(state.path.contains("/custom/login-bin"))
+        #expect(state.path.contains("/custom/interactive-bin"))
+        #expect(state.path.contains("/custom/rc-bin"))
     }
 }
 

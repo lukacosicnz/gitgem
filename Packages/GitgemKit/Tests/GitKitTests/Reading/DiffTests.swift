@@ -330,4 +330,127 @@ import Testing
         let after = try FileManager.default.attributesOfItem(atPath: object)[.modificationDate] as? Date
         #expect(output.succeeded && output.text == existing && after == before)
     }
+
+    @Test func fileAndFolderNameCollisionInDiff() async throws {
+        let path = try await sandbox.makeRepo()
+        try await sandbox.commit("One", [
+            "dir/secret.pem": "DIR_SECRET\n",
+            "dir/other.txt": "other\n",
+            "old": "1\n2\n3\n4\n5\n",
+            "foo": "a\nb\nc\nd\ne\n",
+        ], in: path)
+
+        // 1. Replace directory `dir/` with regular file `dir`.
+        try FileManager.default.removeItem(atPath: path + "/dir")
+        try sandbox.write("plain\n", to: "dir", in: path)
+        // 2. Rename `old` -> `new` and put secret + binary files inside new folder `old/`.
+        try await sandbox.run("mv", "old", "new", in: path)
+        try sandbox.write("1\n2\n3\n4\n5\n6\n", to: "new", in: path)
+        try sandbox.write("OLD_SECRET\n", to: "old/secret.pem", in: path)
+        try sandbox.write(Data([0x00, 0x01, 0x02]), to: "old/bin.dat", in: path)
+        // 3. Move `foo` inside newly created folder `foo/index.js` alongside secret + binary files.
+        try FileManager.default.removeItem(atPath: path + "/foo")
+        try sandbox.write("a\nb\nc\nd\ne\nf\n", to: "foo/index.js", in: path)
+        try sandbox.write("FOO_SECRET\n", to: "foo/secret.pem", in: path)
+        try sandbox.write(Data([0x00, 0x01, 0x02]), to: "foo/bin.dat", in: path)
+        try await sandbox.run("add", "-A", in: path)
+
+        func check(_ source: DiffSource, _ repo: Repo) async throws {
+            let dirDiff = try await sandbox.git.diff(of: "dir", in: source, of: repo, neverCommit: Settings.usualSecrets, force: false)
+            #expect(dirDiff.note == nil && lines(dirDiff) == ["+plain"])
+
+            let newDiff = try await sandbox.git.diff(of: "new", in: source, of: repo, neverCommit: Settings.usualSecrets, force: false)
+            #expect(newDiff.note == nil && lines(newDiff) == [" 3", " 4", " 5", "+6"])
+
+            let fooDiff = try await sandbox.git.diff(of: "foo/index.js", in: source, of: repo, neverCommit: Settings.usualSecrets, force: false)
+            #expect(fooDiff.note == nil && lines(fooDiff) == [" c", " d", " e", "+f"])
+        }
+
+        let workingRepo = try await sandbox.read(path)
+        try await check(.working(CheckoutID(path)), workingRepo)
+
+        try await sandbox.commit("Two", in: path)
+        let committedRepo = try await sandbox.read(path)
+        try await check(.commit(committedRepo.id, "HEAD"), committedRepo)
+    }
+
+    @Test func forgottenSubmoduleReplacedByFile() async throws {
+        let path = try await sandbox.makeRepo(), library = try await sandbox.makeRepo("library")
+        try await sandbox.commit("Library", ["a": "1\n"], in: library)
+        try await sandbox.run("submodule", "--quiet", "add", library, "sub", in: path)
+        try await sandbox.commit("One", in: path)
+
+        try await sandbox.run("rm", "-q", "--cached", "sub", in: path)
+        try FileManager.default.removeItem(atPath: path + "/sub")
+        try sandbox.write("replacement\nline2\n", to: "sub", in: path)
+
+        let repo = try await sandbox.read(path)
+        let files = try await sandbox.git.changes(in: .working(CheckoutID(path)), of: repo, neverCommit: []).files
+        let sub = try #require(files.first { $0.path == "sub" })
+        #expect(sub.additions == 2 && sub.deletions == 1)
+
+        let subDiff = try await diff("sub", in: path)
+        #expect(lines(subDiff) == ["+replacement", "+line2"])
+
+        let digest = try await sandbox.git.digest(of: CheckoutID(path), paths: nil, neverCommit: [], limit: 4000).text
+        #expect(digest.contains("+replacement"))
+    }
+
+    @Test func prefixCollisionWithLargeSiblingDoesNotTruncateDiff() async throws {
+        let path = try await sandbox.makeRepo()
+        let huge = String(repeating: String(repeating: "x", count: 100) + "\n", count: 12_000)
+        let bigOld = (0..<12_000).map { "line-\($0)-\(String(repeating: "a", count: 80))\n" }.joined()
+        let bigNew = (0..<7_000).map { "line-\($0)-\(String(repeating: "a", count: 80))\n" }.joined()
+            + (7_000..<12_000).map { "changed-\($0)-\(String(repeating: "b", count: 80))\n" }.joined()
+
+        try await sandbox.commit("One", [
+            "foo": "a\nb\nc\nd\ne\n",
+            "pure": "1\n2\n3\n4\n5\n",
+            "big": bigOld,
+            "bar/index.js": "p\nq\nr\ns\nt\n",
+            "bar/bundle.txt": huge,
+            "bar/secret.pem": "BAR_SECRET\n",
+        ], in: path)
+
+        // 1. File -> folder rename alongside a >1 MB sibling and a secret sibling.
+        try FileManager.default.removeItem(atPath: path + "/foo")
+        try sandbox.write("a\nb\nc\nd\ne\nf\n", to: "foo/index.js", in: path)
+        try sandbox.write(huge, to: "foo/bundle.txt", in: path)
+        try sandbox.write("FOO_SECRET\n", to: "foo/secret.pem", in: path)
+
+        // 2. Pure 100% rename across prefix collision alongside a >1 MB sibling.
+        try FileManager.default.removeItem(atPath: path + "/pure")
+        try sandbox.write("1\n2\n3\n4\n5\n", to: "pure/index.js", in: path)
+        try sandbox.write(huge, to: "pure/bundle.txt", in: path)
+
+        // 3. Actually large (>1 MB diff) renamed file across prefix collision.
+        try FileManager.default.removeItem(atPath: path + "/big")
+        try sandbox.write(bigNew, to: "big/index.js", in: path)
+
+        // 4. Reverse: folder -> file rename where a >1 MB sibling in the old folder was deleted.
+        try FileManager.default.removeItem(atPath: path + "/bar")
+        try sandbox.write("p\nq\nr\ns\nt\nu\n", to: "bar", in: path)
+        try await sandbox.run("add", "-A", in: path)
+
+        func check(_ source: DiffSource, _ repo: Repo) async throws {
+            let fooDiff = try await sandbox.git.diff(of: "foo/index.js", in: source, of: repo, neverCommit: Settings.usualSecrets, force: false)
+            #expect(fooDiff.note == nil && lines(fooDiff) == [" c", " d", " e", "+f"])
+
+            let pureDiff = try await sandbox.git.diff(of: "pure/index.js", in: source, of: repo, neverCommit: Settings.usualSecrets, force: false)
+            #expect(pureDiff.note == .noContent)
+
+            let bigDiff = try await sandbox.git.diff(of: "big/index.js", in: source, of: repo, neverCommit: Settings.usualSecrets, force: false)
+            #expect(bigDiff.note == .tooLarge(lines: 10_000))
+
+            let barDiff = try await sandbox.git.diff(of: "bar", in: source, of: repo, neverCommit: Settings.usualSecrets, force: false)
+            #expect(barDiff.note == nil && lines(barDiff) == [" r", " s", " t", "+u"])
+        }
+
+        let workingRepo = try await sandbox.read(path)
+        try await check(.working(CheckoutID(path)), workingRepo)
+
+        try await sandbox.commit("Two", in: path)
+        let committedRepo = try await sandbox.read(path)
+        try await check(.commit(committedRepo.id, "HEAD"), committedRepo)
+    }
 }

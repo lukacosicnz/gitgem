@@ -5,6 +5,7 @@ import SwiftUI
 /// What isn't committed in a working tree: the files at the left with the commit below them, the diff at the right.
 struct ChangesTab: View {
     @Environment(AppModel.self) private var model
+    @Environment(Commands.self) private var commands: Commands?
     let checkout: Checkout
     @FocusState private var isListFocused: Bool
     @State private var reading = Reading<CheckoutID, ChangeSet>()
@@ -16,7 +17,7 @@ struct ChangesTab: View {
         TwoColumns("changes.list", "List Width", usual: 292, range: 220...460, rest: 420) { _ in
             VStack(spacing: 0) {
                 if let operation = checkout.operation { OperationBar(checkout: checkout, title: operation.title) }
-                FileList(checkout: checkout, files: files, draft: draft, hasBoxes: checkout.operation == nil) { isListFocused = true }.focused($isListFocused).takesFreeKeys { isListFocused = true }
+                FileList(checkout: checkout, files: files, draft: draft, hasBoxes: checkout.operation == nil) { isListFocused = true }.focused($isListFocused).takesFreeKeys { if model.fullDiff == nil, commands?.isAsking(in: model) != true { isListFocused = true } }
                 if !stashes.isEmpty { StashList(checkout: checkout, stashes: stashes, draft: draft) }
                 if plan.kind != .nothing || model.commitJob(in: checkout) != nil { CommitBox(checkout: checkout, plan: plan, draft: draft) { isListFocused = true } }
             }
@@ -49,7 +50,10 @@ struct ChangesTab: View {
         .onChange(of: stash == nil) { if stash == nil { draft.leaveStash() } }
         .onChange(of: model.fullDiff) { _, full in
             // Whoever walks through the files on the whole window finds the last one selected here.
-            if let full { if full.source == source { draft.reveal(full.path) } } else { isListFocused = true }
+            if let full {
+                isListFocused = false
+                if full.source == source { draft.reveal(full.path) }
+            } else if commands?.isAsking(in: model) != true { isListFocused = true }
         }
         .task(id: repo?.revision) {
             guard let engine = model.engine else { return }

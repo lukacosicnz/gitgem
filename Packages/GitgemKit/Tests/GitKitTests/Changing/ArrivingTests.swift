@@ -132,4 +132,37 @@ struct ArrivingTests {
         try FileManager.default.copyItem(atPath: old, toPath: draft)
         #expect(rename(draft, new) == 0)
     }
+
+    @Test func stillComingWorksWithShowSignatureAndReftable() async throws {
+        // 1. Signed commit with log.showSignature=true must not break raw diff parsing.
+        let lab = try await ChangingLab(["a.txt": "old\n"], hasServer: false)
+        try lab.write("new\n", to: "a.txt")
+        try await lab.run(Self.elsewhere + ["commit", "-qam", "Theirs"])
+        let raw = try await lab.run("cat-file", "commit", "HEAD")
+        let parts = raw.split(separator: "\n\n", maxSplits: 1, omittingEmptySubsequences: false)
+        let signedRaw = "\(parts[0])\ngpgsig -----BEGIN PGP SIGNATURE-----\n fake\n -----END PGP SIGNATURE-----\n\n\(parts[1])\n"
+        let signed = try await lab.run("hash-object", "-t", "commit", "-w", "--stdin", input: signedRaw)
+        try await lab.run(Self.elsewhere + ["reset", "-q", "--hard", signed])
+        let gpg = lab.root + "/fake-gpg.sh"
+        try "#!/bin/sh\necho 'gpg: Signature made Sun Dec 27' >&2\nexit 0\n".write(toFile: gpg, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: gpg)
+        try await lab.run("config", "gpg.program", gpg)
+        try await lab.run("config", "log.showSignature", "true")
+        try lab.write("old\n", to: "a.txt")
+        try await lab.fails("1 file is still syncing") { try await commit(in: lab) }
+
+        // 2. Reftable repo without .git/logs/HEAD must still detect arriving commits.
+        let reftable = lab.root + "/reftable"
+        try FileManager.default.createDirectory(atPath: reftable, withIntermediateDirectories: true)
+        try await lab.run("init", "-q", "--ref-format=reftable", "-b", "main", in: reftable)
+        try await lab.run("config", "user.name", "Tester", in: reftable)
+        try await lab.run("config", "user.email", "tester@example.com", in: reftable)
+        try await lab.commit("First", ["a.txt": "old\n"], in: reftable)
+        try lab.write("new\n", to: "a.txt", in: reftable)
+        try await lab.run(Self.elsewhere + ["commit", "-qam", "Theirs"], in: reftable)
+        try lab.write("old\n", to: "a.txt", in: reftable)
+        try await lab.fails("1 file is still syncing", in: reftable) {
+            _ = try await lab.git.commit(Commission(), message: "Mine", in: try await lab.checkout(in: reftable), neverCommit: [])
+        }
+    }
 }

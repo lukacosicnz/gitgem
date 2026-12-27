@@ -126,6 +126,13 @@ import Testing
         // The next one pushes it away.
         bench.document.scroll(to: CGPoint(x: 0, y: layout.top(ofHunk: 1) - 10))
         #expect(header?.frame.minY == layout.top(ofHunk: 1) - 26)
+        // Hit testing and hunk menus match the visible headers while hunk 1 pushes hunk 0 upward.
+        bench.document.hunkMenu = { hunk in [MenuEntry("Discard \(hunk.id)") {}] }
+        let above = CGPoint(x: 100, y: layout.top(ofHunk: 1) - 5), below = CGPoint(x: 100, y: layout.top(ofHunk: 1) + 5)
+        #expect(bench.document.spot(at: above) == .header(hunk: 0))
+        #expect(bench.document.spot(at: below) == .header(hunk: 1))
+        #expect(bench.document.hunk(at: below) == 1)
+        #expect(NSMenu(bench.document.menuEntries(at: below)).items.map(\.title) == ["Discard 1"])
     }
 
     @Test func menuOfAHunk() {
@@ -366,5 +373,18 @@ import Testing
         let bench = Bench(long(50)), document = bench.document
         let tail = document.accessibilityArrayAttributeValues(.children, index: 5, maxCount: .max)
         #expect(tail.count == 51 - 5)
+    }
+
+    @Test func selectAllInSplitModeFallsBackToPopulatedColumn() {
+        let deleted = Bench(sample("-one\n-two"), .split)
+        deleted.key("a", .command)
+        #expect(deleted.document.selection?.column == 0)
+        #expect(deleted.selected == "one\ntwo")
+
+        let added = Bench(sample("+one\n+two"), .split)
+        added.click(added.point(row: 1, character: 0, column: 0))
+        added.key("a", .command)
+        #expect(added.document.selection?.column == 1)
+        #expect(added.selected == "one\ntwo")
     }
 }

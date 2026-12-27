@@ -42,7 +42,7 @@ struct SourcePane<Title: View, Actions: View, Above: View>: View {
         let changes = source == nil ? nil : reading.value
         VStack(spacing: 0) {
             HStack(spacing: 7) {
-                title(changes).layoutPriority(1)
+                title(reading.key == source ? changes : nil).layoutPriority(1)
                 Spacer(minLength: 0)
                 if let source { DiffControls(source: source, path: picked?.source == source ? picked?.path : nil) }
                 actions
@@ -64,7 +64,7 @@ struct SourcePane<Title: View, Actions: View, Above: View>: View {
         .task(id: Load(source: source, revision: revision)) { await load() }
         // Whoever walks through the files on the whole window finds the last one selected here.
         .onChange(of: model.fullDiff) { _, full in if let full, full.source == reading.key { picked = full } }
-        .pageCommands { PageCommands(diff: source != nil && reading.value?.files.isEmpty == false && picked?.source == reading.key ? picked : nil) }
+        .pageCommands { PageCommands(diff: source != nil && reading.key == source && reading.value?.files.isEmpty == false && picked?.source == source ? picked : nil) }
     }
     private struct Load: Hashable { let source: DiffSource?, revision: Int }
 
@@ -87,6 +87,7 @@ struct SourcePane<Title: View, Actions: View, Above: View>: View {
 /// The changed files above a diff: the first few, or all of them in a list that scrolls. Arrow keys walk through them.
 private struct SourceFiles: View {
     @Environment(AppModel.self) private var model
+    @Environment(Commands.self) private var commands: Commands?
     let source: DiffSource
     let files: [FileChange]
     @Binding var path: String?
@@ -126,23 +127,29 @@ private struct SourceFiles: View {
             }
             if isFolded { MoreRow(count: files.count - shown.count) { showsAll = true; isFocused = true }.padding(.bottom, Self.margin) }
         }
-        .focusable(interactions: .edit)
+        .focusable(model.fullDiff == nil, interactions: .edit)
         .focused($isFocused)
         .focusEffectDisabled()
         .onKeyPress(keys: KeyPress.walking) { press in
+            guard model.fullDiff == nil else { return .ignored }
             walk(press.steps(page: Int(rows)))
             return .handled
         }
         .onKeyPress(keys: [.return, .space]) { press in
+            guard model.fullDiff == nil else { return .ignored }
             // What the system has for a right click.
             if press.key == .return, press.modifiers.contains(.control) { files.first { $0.path == path }.map { showMenu(of: $0, in: shown) } } else { expand() }
             return .handled
         }
         .onChange(of: model.fullDiff) { _, full in
-            guard full == nil, isLending else { return }
+            if full != nil {
+                isFocused = false
+                return
+            }
+            guard isLending else { return }
             isLending = false
             // At the same moment the page takes the keys for its own list. They were here before, so they come back after that.
-            Task { isFocused = true }
+            Task { if model.fullDiff == nil, commands?.isAsking(in: model) != true { isFocused = true } }
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Changed Files")

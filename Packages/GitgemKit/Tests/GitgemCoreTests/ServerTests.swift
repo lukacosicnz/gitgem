@@ -198,4 +198,38 @@ import Testing
         await aMoment()
         #expect(world.hub.script.count("pulls") == 6)
     }
+
+    @Test func staleHubPollDoesNotOverwriteMergedOrOpenedPullRequest() async {
+        let stages = [Stage(name: "main", tip: "m"), Stage(name: "production", tip: "p")]
+        let key = BranchKey(a, "feat/x")
+
+        // In-flight poll captured PR #31 as open before it was merged.
+        let merged = World(.make("/w/a", branches: [.make("feat/x", merge: .clean)], stages: stages)) { $0.undoSeconds = 0 }
+        merged.hub.setPulls("me/a", [.make(31, "feat/x")])
+        await merged.start()
+        merged.hub.script.close("checks")
+        merged.engine.hubs.want(Once(), for: a)
+        await merged.time.pass(10)
+        await until("poll has read pulls and awaits checks") { merged.hub.script.count("pulls") == 1 && merged.hub.script.isRunning("checks") }
+        #expect(await merged.finish(.merge(key, .merge, pushes: true)) == .done("#31"))
+        #expect(merged.repo("a")?.branch("feat/x")?.pull?.state == .merged)
+        merged.hub.script.open("checks")
+        await until("stale poll finished") { !merged.hub.script.isRunning("checks") }
+        await aMoment()
+        #expect(merged.repo("a")?.branch("feat/x")?.pull?.state == .merged && merged.repo("a")?.branch("feat/x")?.merge == .merged)
+
+        // In-flight poll captured empty pulls before PR #32 was opened.
+        let opened = World(.make("/w/a", branches: [.make("feat/x", merge: .clean)], stages: stages)) { $0.undoSeconds = 0 }
+        await opened.start()
+        opened.hub.script.close("checks")
+        opened.engine.hubs.want(Once(), for: a)
+        await opened.time.pass(10)
+        await until("poll has read empty pulls and awaits checks") { opened.hub.script.count("pulls") == 1 && opened.hub.script.isRunning("checks") }
+        #expect(await opened.finish(.openPull(key)) == .done("#32"))
+        #expect(opened.repo("a")?.branch("feat/x")?.pull?.number == 32)
+        opened.hub.script.open("checks")
+        await until("stale poll finished") { !opened.hub.script.isRunning("checks") }
+        await aMoment()
+        #expect(opened.repo("a")?.branch("feat/x")?.pull?.number == 32)
+    }
 }

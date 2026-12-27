@@ -81,6 +81,25 @@ import Testing
         #expect(try await shop.place.run("ls-tree", "-r", "--name-only", "main", in: shop.place.server("backend")) == "a.txt")
     }
 
+    /// An agent starts a merge while a normal commit waits in its undo window. Gitgem must not finish and push that merge.
+    @Test func aMergeBegunDuringCommitUndoIsNotCommittedOrPushed() async throws {
+        let shop = try Workshop(), backend = try await shop.place.makeRepo("backend"), id = CheckoutID(backend)
+        try await shop.place.makeBranch("feat/agent", ["agent.txt": "from agent\n"], in: backend, isPushed: false)
+        try shop.place.write("mine\n", to: "a.txt", in: backend)
+        await shop.start()
+        let commit = Action.commit(id, Commission(message: "Mine"))
+        shop.engine.run(commit)
+        try await shop.place.run("merge", "--no-ff", "--no-commit", "feat/agent", in: backend)
+        shop.notice(backend + "/.git/MERGE_HEAD")
+        await shop.time.pass(1)
+        await until("merge noticed") { shop.engine.library.repos[RepoID(backend)]?.main?.operation == .merge }
+        shop.time.skip(2)
+        await until("commit stopped") { self.isOver(shop.phase(commit)) }
+        #expect(shop.phase(commit) == .failed(Failure("Merge in progress", remedy: .abort(id))))
+        #expect(FileManager.default.fileExists(atPath: backend + "/.git/MERGE_HEAD"))
+        #expect(try await shop.place.titles("main", in: shop.place.server("backend")) == ["First"])
+    }
+
     /// An agent begins something new while the user types the name of a branch.
     @Test func whatIsBegunWhileANameIsTyped() async throws {
         let shop = try Workshop(), backend = try await shop.place.makeRepo("backend"), id = CheckoutID(backend), commit = Action.commit(id, Commission(message: "Mine", branch: "feat/mine", pushes: false))

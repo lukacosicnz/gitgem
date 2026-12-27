@@ -12,6 +12,8 @@ final class RecordingEngine: Engine {
     /// Writes messages. Can take its time.
     var writes: @MainActor () async -> String = { "Suggested" }
     var changes = ChangeSet()
+    var readChanges: (@MainActor (DiffSource) async throws -> ChangeSet)?
+    var readCommits: (@MainActor () async throws -> [Commit])?
     /// Git doesn't want to read the changes.
     var failure: Failure?
 
@@ -36,13 +38,17 @@ final class RecordingEngine: Engine {
         asked.append((paths, fresh))
         return await writes()
     }
-    func changes(in source: DiffSource) async throws -> ChangeSet { if let failure { throw failure } else { changes } }
+    func changes(in source: DiffSource) async throws -> ChangeSet {
+        if let readChanges { return try await readChanges(source) }
+        if let failure { throw failure }
+        return changes
+    }
 
     func start() {}
     func settingsChanged(from old: Settings) {}
     func refresh() {}
     func diff(of path: String, in source: DiffSource, force: Bool) async throws -> FileDiff { FileDiff(path: path, kind: .modified) }
-    func commits(from ref: String, notIn other: String?, in repo: RepoID, skip: Int, limit: Int) async throws -> [Commit] { [] }
+    func commits(from ref: String, notIn other: String?, in repo: RepoID, skip: Int, limit: Int) async throws -> [Commit] { try await readCommits?() ?? [] }
     func line(of repo: RepoID) async throws -> PromoteLine { PromoteLine(stages: [], commits: [], positions: []) }
     func stop(_ job: JobID) {}
     func loadModels(of kind: CLIKind) {}

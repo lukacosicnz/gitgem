@@ -1,3 +1,4 @@
+import AppKit
 import GitgemModel
 import SwiftUI
 import Testing
@@ -86,5 +87,66 @@ import Testing
         bench.model.settings.folders = []
         await bench.settle()
         #expect(bench.buttons == ["Add Folder…"])
+    }
+
+    @Test func hiddenRepoUnseenSessionsDoNotShowActivityBadge() async {
+        let bench = await bench()
+        bench.model.settings.seen = .now.addingTimeInterval(-3600)
+        bench.model.settings.rules[web] = RepoRule(isHidden: true)
+        bench.model.sessions = [AgentSession(id: "hidden", agent: "Claude", repo: web, start: .now.addingTimeInterval(-60), end: .now, landed: .trunk, title: "Hidden work")]
+        await bench.settle()
+        #expect(bench.item("Activity")?.value == "")
+        bench.model.settings.rules[web]?.isHidden = false
+        await bench.settle()
+        #expect(bench.item("Activity")?.value == "New")
+    }
+
+    @Test func externalNavigationClearsFolderCursor() async {
+        let bench = await bench()
+        #expect(await bench.press("shop"))
+        bench.model.open(CheckoutID("/p/shop/api"))
+        await bench.settle()
+        #expect(bench.selected == ["api"])
+        #expect(await bench.press("shop"))
+        bench.model.go(to: .activity)
+        await bench.settle()
+        #expect(bench.selected == ["Activity"])
+    }
+
+    @Test func fullScreenDiffBlocksSidebarNavigation() async throws {
+        let found = WindowReader.Found(), engine = DiffEngine(), arrangement = arrangement
+        engine.changes = { _ in DiffEngine.files("logo.png") }
+        engine.diffs = { path, _ in FileDiff(path: path, kind: .modified, note: .binary(old: 10, new: 20)) }
+        let apiCheckout = CheckoutID("/p/shop/api")
+        let apiRepo = Repo(id: api, name: "api", group: "shop", checkouts: [Checkout(id: apiCheckout, repo: api, name: "api", head: .branch("main"))])
+        let webRepo = Repo(id: web, name: "web", group: "shop", checkouts: [Checkout(id: CheckoutID("/p/shop/web"), repo: web, name: "web", head: .branch("main"))])
+        struct Host: View {
+            @Environment(AppModel.self) private var model
+            let found: WindowReader.Found
+            var body: some View {
+                SidebarView()
+                    .overlay { if let full = model.fullDiff { FullDiffView(full: full) } }
+                    .background(WindowReader(found: found))
+            }
+        }
+        let bench = Bench([apiRepo, webRepo], size: CGSize(width: 600, height: 700)) { model in
+            model.engine = engine
+            model.settings.folders = ["/p"]
+            model.workspaces = [Workspace(path: "/p", nodes: [
+                Workspace.Node(path: "/p/shop/api", name: "api", kind: .repo, checkout: apiCheckout, repo: api),
+                Workspace.Node(path: "/p/shop/web", name: "web", kind: .repo, checkout: CheckoutID("/p/shop/web"), repo: web),
+            ])]
+            return Host(found: found).environment(arrangement).environment(Commands())
+        }
+        #expect(await bench.until { found.window != nil })
+        let window = try #require(found.window)
+        #expect(await bench.press("api"))
+        #expect(bench.model.place == .checkout(apiCheckout))
+        bench.model.fullDiff = FullDiff(source: .working(apiCheckout), path: "logo.png")
+        #expect(await bench.until { bench.shows("Binary, 10 bytes → 20 bytes") })
+        // Typing "w" while full-screen diff is open must not type-to-select "web" in the hidden sidebar.
+        window.type("w")
+        await bench.settle()
+        #expect(bench.model.place == .checkout(apiCheckout))
     }
 }

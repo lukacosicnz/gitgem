@@ -7,6 +7,7 @@ import Synchronization
 final class Store: Sendable {
     let folder: String
     private let delay: DispatchTimeInterval
+    private let isReadOnly: Bool
     private let queue = DispatchQueue(label: "gitgem.store", qos: .utility)
     private let waiting = Mutex(Waiting())
 
@@ -16,9 +17,10 @@ final class Store: Sendable {
         var isScheduled = false
     }
 
-    init(in folder: String, delay: DispatchTimeInterval = .milliseconds(400)) {
+    init(in folder: String, delay: DispatchTimeInterval = .milliseconds(400), isReadOnly: Bool = false) {
         self.folder = folder
         self.delay = delay
+        self.isReadOnly = isReadOnly
     }
 
     private var settingsFile: String { folder + "/settings.json" }
@@ -29,7 +31,7 @@ final class Store: Sendable {
         flush()
         guard FileManager.default.fileExists(atPath: settingsFile) else { return nil }
         if let data = FileManager.default.contents(atPath: settingsFile), let settings = try? JSONDecoder().decode(Settings.self, from: data) { return settings }
-        rename(settingsFile, folder + "/settings.damaged.json")
+        if !isReadOnly { rename(settingsFile, folder + "/settings.damaged.json") }
         return nil
     }
 
@@ -58,7 +60,7 @@ final class Store: Sendable {
             defer { waiting = Waiting() }
             return waiting
         }
-        guard waiting.settings != nil || waiting.cache != nil else { return }
+        guard !isReadOnly, waiting.settings != nil || waiting.cache != nil else { return }
         try? FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
         let encoder = JSONEncoder()
         if let cache = waiting.cache { try? encoder.encode(cache).write(to: URL(fileURLWithPath: cacheFile), options: .atomic) }

@@ -39,7 +39,7 @@ import Testing
         #expect(run.found == nil && run.outcome == nil && run.talks.isEmpty && run.trunk == "main")
         world.agents.script.close("resolve")
         world.git.script.open("conflicts")
-        await until("both are asked") { run.talks.map(\.state) == [.working, .working] && run.talks.allSatisfy { !$0.voices.isEmpty } }
+        await until("both are asked") { run.talks.map(\.state) == [.working, .working] && world.agents.talking.count == 2 }
         #expect(run.found != nil && run.count == 5 && run.talks.map(\.paths) == [["a.txt", "b.txt", "c.txt", "d.txt"], ["e.txt"]] && run.talks[1].brief == "thinking")
         let wire = try #require(world.agents.talking.first)
         wire.say(TalkItem("1", .runs, "cat a.txt", isDone: false, brief: "reading a.txt"))

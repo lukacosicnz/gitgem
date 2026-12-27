@@ -284,4 +284,69 @@ import Testing
         let logs = await play.client.sessions(since: Self.date(0), below: [play.folder + "/work"])
         #expect(logs.count == 1 && logs[0].title == "Keep me" && logs[0].id.hasPrefix("sess-1 "))
     }
+
+    @Test func readsUncheckpointedWALWithoutShmAndNormalizedURIPaths() async throws {
+        let play = try Playground(), app = play.folder + "/work/app"
+        let srcDir = play.folder + "/srcdb"
+        try FileManager.default.createDirectory(atPath: srcDir, withIntermediateDirectories: true)
+        var database: OpaquePointer?
+        #expect(sqlite3_open(srcDir + "/opencode.db", &database) == SQLITE_OK)
+        let t0 = Int64((Self.day + 600) * 1000), t1 = Int64((Self.day + 1200) * 1000)
+        for query in [
+            "PRAGMA journal_mode = WAL",
+            "CREATE TABLE session_v2 (id TEXT, parent_id TEXT, directory TEXT, title TEXT, time_created INTEGER, time_updated INTEGER)",
+            "CREATE TABLE session_message (id TEXT, session_id TEXT, time_created INTEGER, data TEXT)",
+            "INSERT INTO session_v2 VALUES ('a', NULL, '\(app)', 'Checkpointed', \(t0), \(t0))",
+            "PRAGMA wal_checkpoint(TRUNCATE)",
+            "INSERT INTO session_v2 VALUES ('b', NULL, '\(app)', 'Only in WAL', \(t1), \(t1))",
+        ] { #expect(sqlite3_exec(database, query, nil, nil, nil) == SQLITE_OK, "\(query)") }
+        // Copy only .db and -wal (no -shm), simulating an uncheckpointed WAL left on disk.
+        let dstDir = play.home + "/.local/share/opencode"
+        try FileManager.default.createDirectory(atPath: dstDir, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(atPath: srcDir + "/opencode.db", toPath: dstDir + "/opencode.db")
+        try FileManager.default.copyItem(atPath: srcDir + "/opencode.db-wal", toPath: dstDir + "/opencode.db-wal")
+        sqlite3_close(database)
+
+        let logs = await play.client.sessions(since: Self.date(0), below: [play.folder + "/work"])
+        #expect(Set(logs.compactMap(\.title)) == ["Checkpointed", "Only in WAL"])
+
+        // Leading "//" in path must not be parsed as a SQLite URI host authority.
+        let doubled = Database(reading: "/" + dstDir + "/opencode.db")
+        #expect(doubled != nil)
+    }
+
+    @Test func ignoresEmptyFoldersNormalizesTrailingSlashesAndHandlesTimezones() async throws {
+        let play = try Playground(), app = play.folder + "/work/app"
+        try play.write("work/app/.git/HEAD", "ref: refs/heads/main")
+        try play.write("home/.claude/projects/p/one.jsonl", Self.claude(0, app + "/") + Self.claude(5, app))
+
+        #expect(await play.client.sessions(since: Self.date(0), below: [""]).isEmpty)
+        let extraSlashes = await play.client.sessions(since: Self.date(0), below: [play.folder + "/work///"])
+        #expect(extraSlashes.count == 1 && extraSlashes[0].folder == app)
+
+        // LogLine bounds safety and RFC 3339 timezone offset support.
+        with(#"{"a":"ok"}"#) { line in
+            #expect(line.string(at: -1) == nil)
+            #expect(line.string(at: line.count + 1) == nil)
+        }
+        let utc = with("2026-12-26T14:50:36Z") { $0.time(at: 0) }
+        #expect(with("2026-12-26T16:50:36+02:00") { $0.time(at: 0) } == utc)
+        #expect(with("2026-12-26T09:50:36.123-05:00") { $0.time(at: 0) } == utc)
+        #expect(with("2026-12-26T16:50:36+0200") { $0.time(at: 0) } == utc)
+        #expect(with("2026X01X01X00X00X00Z") { $0.time(at: 0) } == nil)
+        #expect(with("2026-12-26T14:50:36+99:00") { $0.time(at: 0) } == nil)
+    }
+
+    @Test func readsCodexLogsWithWholeSecondTimestamps() async throws {
+        let play = try Playground(), app = play.folder + "/work/app", other = play.folder + "/work/other"
+        let id = "01a2b064-9b98-7703-be94-cf2344ecd0d4"
+        func stamp(_ minute: Double) -> String { Self.date(minute).formatted(.iso8601) }
+        func line(_ minute: Double, _ type: String, _ payload: String) -> String { #"{"timestamp":"\#(stamp(minute))","type":"\#(type)","payload":\#(payload)}"# + "\n" }
+        try play.write("home/.codex/sessions/2026/12/26/rollout-2026-12-26T10-00-00-\(id).jsonl", [
+            line(0, "session_meta", #"{"id":"\#(id)","cwd":"\#(app)","git":{"branch":"feat/z"}}"#),
+            line(5, "event_msg", #"{"type":"item_completed","item":{"type":"CommandExecution","cwd":"\#(other)"}}"#),
+            line(10, "turn_context", #"{"cwd":"\#(other)"}"#),
+        ].joined())
+        #expect(await Self.sessions(play.client, play) == ["Codex work/other - 5–10 -", "Codex work/app feat/z 0–0 -"])
+    }
 }

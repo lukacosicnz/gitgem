@@ -35,6 +35,8 @@ public final class LiveEngine: Engine {
 
     // MARK: The server
     var pulls: [RepoID: [PullRequest]] = [:]
+    /// Incremented whenever local actions or remote changes supersede in-flight GitHub polls.
+    var hubVersions: [RepoID: Int] = [:]
     /// Until when to ask GitHub every minute, because checks are about to start.
     var attentive: [RepoID: Date] = [:]
     /// When a fetch was last tried, whether it worked or not.

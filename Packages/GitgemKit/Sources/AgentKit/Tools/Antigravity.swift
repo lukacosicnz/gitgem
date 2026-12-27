@@ -12,10 +12,12 @@ struct Antigravity: AgentTool {
 
     private static func isSignedOut(_ text: String) -> Bool { ["sign in", "authentication required"].contains { text.localizedCaseInsensitiveContains($0) } }
 
+    private static func combined(_ output: Output) -> String { [output.errorText, output.text].filter { !$0.isEmpty }.joined(separator: "\n") }
+
     /// Nothing else tells. Without an account it says so at once.
     func isSignedIn() async throws -> Bool {
         let output = try await command(["models"], timeout: .seconds(10)).run()
-        return output.succeeded || !Self.isSignedOut(output.errorText + output.text)
+        return output.succeeded || !Self.isSignedOut(Self.combined(output))
     }
 
     // MARK: Models
@@ -24,7 +26,7 @@ struct Antigravity: AgentTool {
         let settings = JSON.decode(Usual.self, (try? String(contentsOfFile: surroundings.home + "/.gemini/antigravity-cli/settings.json", encoding: .utf8)) ?? "")
         let models = Self.models(in: output.text, usual: settings?.model)
         guard models.isEmpty else { return models }
-        let text = output.errorText + output.text
+        let text = Self.combined(output)
         throw Self.isSignedOut(text) ? AgentError.signedOut(kind) : AgentError(kind, said: text)
     }
     private struct Usual: Decodable { var model: String? }

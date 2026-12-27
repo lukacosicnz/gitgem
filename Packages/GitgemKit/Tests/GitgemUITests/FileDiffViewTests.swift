@@ -39,6 +39,30 @@ import Testing
         #expect(engine.actions == [.commitHunk(CheckoutID("/p/api"), path: "a.swift", DiffEngine.diff("a.swift").hunks[0])])
     }
 
+    @Test func conflictedAndDeletedHunkHeadersRestrictMenuItems() async throws {
+        let (conflictedBench, _) = await view { path, _ in
+            var diff = DiffEngine.diff(path)
+            diff.kind = .conflicted
+            return diff
+        }
+        #expect(await conflictedBench.until { !conflictedBench.lines.isEmpty })
+        let conflictedHeader = try #require(conflictedBench.items.first { $0.value == "Hunk at line 10, run()" })
+        let conflictedMenu = conflictedBench.menu(openedBy: conflictedHeader.press)
+        #expect(conflictedMenu?.items.map(\.title) == ["Copy", "Open in Editor"])
+
+        let (deletedBench, _) = await view { path, _ in
+            var diff = DiffEngine.diff(path)
+            diff.kind = .deleted
+            return diff
+        }
+        deletedBench.model.editors = [InstalledApp(id: "zed", name: "Zed", path: "/Applications/Zed.app")]
+        await deletedBench.settle()
+        #expect(await deletedBench.until { !deletedBench.lines.isEmpty })
+        let deletedHeader = try #require(deletedBench.items.first { $0.value == "Hunk at line 10, run()" })
+        let deletedMenu = deletedBench.menu(openedBy: deletedHeader.press)
+        #expect(deletedMenu?.items.first { $0.title == "Open in Zed" }?.isEnabled == false)
+    }
+
     @Test func aSecretStaysHiddenUntilAskedFor() async {
         let (bench, engine) = await view(path: Knob(".env")) { path, force in force ? DiffEngine.diff(path) : FileDiff(path: path, kind: .added, note: .secret) }
         #expect(await bench.until { bench.buttons == ["Show .env"] })

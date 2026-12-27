@@ -135,6 +135,6 @@ extension Repo {
     /// Changes whenever the trunk does, here or on the remote.
     var trunkMark: [String] {
         let branch = branch(trunk)
-        return [trunkRef, branch?.tip ?? "", branch.map { "\($0.remote)" } ?? ""]
+        return [trunkRef, branch?.tip ?? "", branch?.remoteTip ?? "", branch.map { "\($0.remote)" } ?? ""]
     }
 }

@@ -56,8 +56,10 @@ struct BranchList: View {
     }
 
     private func delete() {
+        guard model.fullDiff == nil else { return }
         let free = Menus.free(rows.names.filter(selection.ids.contains), in: repo)
-        if !free.isEmpty { model.request(.delete(repo.id, branches: free, .local)) }
+        guard !free.isEmpty, model.deleteJob(for: free, in: repo.id) == nil, !model.isDeleteBusy(for: free, in: repo.id) else { return }
+        model.request(Menus.defaultDelete(free, in: repo).action)
     }
 }
 
@@ -208,13 +210,13 @@ struct MergedRow: View {
     @State private var isHovered = false
 
     var body: some View {
-        let job = model.job(on: BranchKey(repo.id, branch.name))
+        let job = model.job(on: BranchKey(repo.id, branch.name)), canDelete = branch.checkout == nil && !model.isDeleteBusy(for: [branch.name], in: repo.id)
         HStack(spacing: 7) {
             GlyphView(branch.checkout == nil || branch.checkout?.path == repo.id.path ? .merged : .worktree, Palette.secondary)
             Text(branch.name).font(.row).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
             if let job {
                 if job.isBusy { Spinner() } else if case .failed = job.phase { IconView(.warning, size: 11).foregroundStyle(Palette.bad) }
-            } else if isHovered, branch.checkout == nil {
+            } else if isHovered, canDelete {
                 IconButton(.trash, "Delete Branch", size: 11, box: 20) { model.request(delete) }
             }
             if branch.remote.isPresent { IconView(.cloud, size: 10.5).help("Still on GitHub") }
@@ -228,7 +230,7 @@ struct MergedRow: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(branch.name)
         .accessibilityValue((["merged"] + (branch.checkout == nil ? [] : ["checked out"]) + (branch.remote.isPresent ? ["still on GitHub"] : []) + [branch.date.age()]).joined(separator: ", "))
-        .accessibilityActions { if branch.checkout == nil { Button("Delete") { model.request(delete) } } }
+        .accessibilityActions { if canDelete { Button("Delete") { model.request(delete) } } }
     }
     private var delete: Action { .delete(repo.id, branches: [branch.name], .local) }
 }

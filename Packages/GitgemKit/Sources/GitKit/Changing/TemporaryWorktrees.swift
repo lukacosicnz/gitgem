@@ -8,7 +8,8 @@ extension GitClient {
             let bench = Workbench(self, repo.path), place = try bench.place
             guard let commit = await bench.commit(called: ref) else {
                 let name = ["refs/heads/", "refs/remotes/"].first(where: ref.hasPrefix).map { String(ref.dropFirst($0.count)) } ?? ref
-                throw name == place.branch ? Failure("No commits yet") : Failure(name.isHash ? "Commit is gone" : Failure.title(name, " is gone"), detail: ref)
+                let current = (try? await bench.head()).flatMap { $0.hasPrefix("refs/heads/") ? String($0.dropFirst(11)) : nil }
+                throw name == current ? Failure("No commits yet") : Failure(name.isHash ? "Commit is gone" : Failure.title(name, " is gone"), detail: ref)
             }
             await bench.removeLeftovers()
             let tree = TemporaryWorktree(in: place), path = tree.path

@@ -167,7 +167,7 @@ struct Codex: AgentTool {
 
     /// Of what is long, only what comes first is looked at. Except for these two, which say where it is.
     static let excerpt = LogReader.Excerpt(isWhole: { line in kind(of: line).map { line.has("session_meta", at: $0) || line.has("turn_context", at: $0) } ?? false })
-    private static func kind(of line: LogLine) -> Int? { line.first(#""type":""#, from: 38, to: 160) }
+    private static func kind(of line: LogLine) -> Int? { line.first(#""type":""#, from: 34, to: 160) }
 
     /// {"timestamp":"2026-12-26T14:15:55.012Z","ordinal":7,"type":"event_msg","payload":{"type":"item_completed",…}}
     @Sendable static func read(_ line: LogLine, into log: inout SessionRecord) {

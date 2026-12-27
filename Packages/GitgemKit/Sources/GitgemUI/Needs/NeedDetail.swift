@@ -138,7 +138,10 @@ private struct ChangesPane: View {
             }
         }
     }
-    private func commit() { need.run(in: model, isShown: true) }
+    private func commit() {
+        guard model.fullDiff == nil, model.jobs[need.action.job]?.isBusy != true else { return }
+        need.run(in: model, isShown: true)
+    }
 }
 
 /// Commits, and below them what they changed: all together, or only the one that was clicked.
@@ -155,7 +158,7 @@ private struct CommitsPane: View {
     var body: some View {
         let whole = whole(commits), single = picked ?? (whole == nil ? commits.first?.id : nil), source = single.map { DiffSource.commit(repo.id, $0) } ?? whole
         SourcePane(source, revision: repo.revision) { changes in
-            DetailTitle(need: need, changes: changes).onChange(of: [changes?.files.first?.path, single], initial: true) { _, now in shows(source.flatMap { source in now[0].map { FullDiff(source: source, path: $0) } }) }
+            DetailTitle(need: need, changes: changes).onChange(of: source.flatMap { source in changes?.files.first.map { FullDiff(source: source, path: $0.path) } }, initial: true) { _, first in shows(first) }
         } actions: {
             if case .stage(_, let name) = need.subject, let stage = repo.apart(name), stage.hasConflicts { ConflictSwitch(repo: repo, stage: stage) }
         } above: {

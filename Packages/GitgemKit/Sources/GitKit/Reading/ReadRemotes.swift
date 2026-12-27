@@ -66,8 +66,15 @@ struct RemoteList: Sendable {
             }
             path = rest[rest.index(after: slash)...]
         } else {
-            guard let end = rest.firstIndex(where: { $0 == "/" || $0 == ":" }) else { return nil }
-            host = rest[..<end].split(separator: "@").last?.lowercased() ?? ""
+            // SCP-style remote URLs require ":" before any "/"; otherwise it is a local path.
+            guard let end = rest.firstIndex(of: ":"), !rest[..<end].contains("/") else { return nil }
+            let authority = rest[..<end]
+            if let at = authority.lastIndex(of: "@") {
+                guard at > authority.startIndex else { return nil }
+                host = authority[authority.index(after: at)...].lowercased()
+            } else {
+                host = authority.lowercased()
+            }
             path = rest[rest.index(after: end)...]
         }
         // People with two accounts give the host another name for each: "github.com-work".

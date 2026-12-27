@@ -90,6 +90,7 @@ extension GitClient {
         async let conflicts = conflicts(status, in: tree.path)
         async let last = lastCommit(status, in: tree.path, known: known)
         async let unpushed = unpushed(status, head, in: tree.path, known: known)
+        async let active = operation(of: tree)
 
         // Everything, unless somebody made a repo of a folder full of downloads.
         let paths = status.entries.prefix(20_000).map { tree.path + "/" + $0.path }, facts = FileFacts.all(paths)
@@ -102,13 +103,14 @@ extension GitClient {
         // Of a secret file it doesn't matter how large it is.
         let large = ((try? await large(there.map(\.0.path), there.map(\.1), in: tree.path)) ?? []).filter { !secrets.matches($0.path) }, heavy = Set(large.map(\.path))
         // Names that aren't text can't be passed on to git.
-        let files = entries.count > 5_000 ? nil : entries.filter { ($0.kind == .deleted || !(secrets.matches($0.path) || heavy.contains($0.path))) && !$0.path.contains("\u{FFFD}") }.flatMap { [$0.path] + ($0.oldPath.map { [$0] } ?? []) }
+        let files = entries.count > 5_000 ? nil : entries.filter { ($0.kind == .deleted || !(secrets.matches($0.path) || heavy.contains($0.path))) && !$0.path.contains("\u{FFFD}") && $0.oldPath?.contains("\u{FFFD}") != true }.flatMap { [$0.path] + ($0.oldPath.map { [$0] } ?? []) }
         // A worktree that was only just made hasn't been lying around since the last commit.
-        let rested = [await last?.date, tree.isMain ? nil : tree.moved].compactMap(\.self).max()
+        let moved: Date? = if tree.isMain { nil } else if tree.folder.isReftable { await reflog("HEAD", in: tree.path, limit: 1).first?.date } else { tree.moved }
+        let rested = [await last?.date, moved].compactMap(\.self).max()
         // Some tools need a repo to hold on to and make one with an empty commit. There is nothing in it to publish.
         let isEmpty = await last.map { Self.emptyTrees.contains($0.tree) } ?? true
         let checkout = Checkout(id: CheckoutID(tree.path), repo: repo, isMain: tree.isMain, name: tree.name(in: repo), head: head, upstream: await upstream,
-                                count: entries.count - hidden.count - large.count, files: files, secrets: hidden, large: large, operation: tree.folder.operation, conflicts: await conflicts, unpushed: isEmpty ? 0 : await unpushed,
+                                count: entries.count - hidden.count - large.count, files: files, secrets: hidden, large: large, operation: await active, conflicts: await conflicts, unpushed: isEmpty ? 0 : await unpushed,
                                 touched: (changed ?? rested).map { min($0, .now) }, isLocked: tree.folder.isLocked)
 
         var fingerprint = Fingerprint()
@@ -125,13 +127,25 @@ extension GitClient {
     /// The branch that this one follows. When both have commits of their own, those there may just be what these were before.
     private func upstream(_ status: Status, in tree: WorkingTree) async -> Checkout.Upstream? {
         guard var upstream = status.upstream, upstream.ahead > 0, upstream.behind > 0, let branch = status.head.branch, let there = await hash(of: "refs/remotes/" + upstream.name, in: tree.path) else { return status.upstream }
-        upstream.isRewritten = Self.had(there, on: branch, in: tree.folder)
+        upstream.isRewritten = await had(there, on: branch, in: tree.folder, repo: tree.path)
         return upstream
     }
 
     private func conflicts(_ status: Status, in folder: String) async -> Int {
         guard status.entries.contains(where: { $0.kind == .conflicted }) else { return 0 }
         return ((try? await settled(status.entries, in: folder)) ?? status.entries).count { $0.kind == .conflicted }
+    }
+
+    /// Something git began here and hasn't finished. In reftable repos CHERRY_PICK_HEAD and REVERT_HEAD live in the reftable rather than as loose files.
+    func operation(of tree: WorkingTree) async -> Checkout.Operation? {
+        let folder = tree.folder
+        if !folder.isReftable { return folder.operation }
+        if let current = folder.operation, current == .rebase || current == .merge { return current }
+        if let refs = try? await read(["for-each-ref", "--include-root-refs", "--format=%(refname)", "CHERRY_PICK_HEAD", "REVERT_HEAD"], in: tree.path).lines {
+            if refs.contains("CHERRY_PICK_HEAD") { return .cherryPick }
+            if refs.contains("REVERT_HEAD") { return .revert }
+        }
+        return folder.operation
     }
 
     /// The tree without files, as SHA-1 and SHA-256.

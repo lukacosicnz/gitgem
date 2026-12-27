@@ -23,6 +23,8 @@ struct GitFolder: Hashable, Sendable {
     }
 
     var isLinked: Bool { own != common }
+    /// Whether this repo keeps refs and reflogs in reftables instead of loose files.
+    var isReftable: Bool { FileFacts(at: common + "/reftable")?.isFolder == true }
     /// The branch that is checked out, whether it has commits or not.
     var branch: String? {
         guard let line = Self.line(own + "/HEAD"), line.hasPrefix("ref: refs/heads/") else { return nil }
@@ -39,6 +41,8 @@ struct GitFolder: Hashable, Sendable {
         if has("MERGE_HEAD") { return .merge }
         if has("CHERRY_PICK_HEAD") { return .cherryPick }
         if has("REVERT_HEAD") { return .revert }
+        // Between two commits of a multi-commit cherry-pick or revert only the remaining list is left.
+        if let todo = Self.line(own + "/sequencer/todo") { return todo.hasPrefix("revert") ? .revert : .cherryPick }
         return has("BISECT_LOG") ? .bisect : nil
     }
 
@@ -60,7 +64,13 @@ struct GitFolder: Hashable, Sendable {
         text(path)?.split(whereSeparator: \.isNewline).first.map(String.init)
     }
     static func resolve(_ path: String, from folder: String) -> String {
-        path.hasPrefix("/") ? path : ((folder as NSString).appendingPathComponent(path) as NSString).standardizingPath
+        guard !path.hasPrefix("/") else { return path }
+        let joined = (folder as NSString).appendingPathComponent(path)
+        var lexical = URL(filePath: folder, directoryHint: .isDirectory).appending(path: path).standardized.path(percentEncoded: false)
+        while lexical.count > 1, lexical.hasSuffix("/") { lexical.removeLast() }
+        if FileFacts(at: lexical, followsLinks: true) != nil { return lexical }
+        let real = Spelling.real(joined)
+        return real != joined ? real : lexical
     }
 }
 

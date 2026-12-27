@@ -57,6 +57,7 @@ extension LiveEngine {
     func hearing<Value>(from first: AIChoice, choice: (CLIKind) -> AIChoice, _ ask: (AIChoice) async throws -> Value) async throws -> Value {
         // It may have been installed a moment ago.
         if model.clis.allSatisfy({ $0.state == .missing }) { await findTools() }
+        try Task.checkCancellation()
         var wanted = first, failure: (any Error)?
         while let choice = usable(wanted) ?? CLIKind.usual.compactMap({ usable(choice($0)) }).first {
             do {
@@ -134,7 +135,8 @@ extension LiveEngine {
         Task {
             defer { isCheckingTools = false }
             await findTools()
-            await each(isReadOnly ? [] : resting, atOnce: resting.count) { kind in
+            let toCheck = isReadOnly || isQuitting ? [] : resting.filter { model.cli($0).restsUntil != nil }
+            await each(toCheck, atOnce: toCheck.count) { kind in
                 // It has gone wrong before, so once more is enough.
                 self.failures[kind] = max(1, self.failures[kind] ?? 0)
                 let cli = self.model.cli(kind), choice = cli.settled(AIChoice.quick(cli))
@@ -144,7 +146,7 @@ extension LiveEngine {
                 } catch { self.heard(from: AIChoice(cli: kind), error) }
             }
             for kind in resting where loadingModels[kind] == nil { changeTool(kind) { $0.isLoading = false } }
-            loadModels()
+            if !isQuitting { loadModels() }
         }
     }
 

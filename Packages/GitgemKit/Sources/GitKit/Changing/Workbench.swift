@@ -76,6 +76,11 @@ extension Workbench {
     func hash(_ ref: String) async -> String? { await git.hash(of: ref, in: folder) }
     func local(_ branch: String) async -> String? { await hash("refs/heads/" + branch) }
     func remote(_ branch: String, on remote: String) async -> String? { await hash("refs/remotes/\(remote)/\(branch)") }
+    /// The exact hash of a root pseudoref (like `HEAD`, `CHERRY_PICK_HEAD`, or `AUTO_MERGE`), without matching branches or tags of the same name.
+    func pseudoref(_ name: String) async throws -> String? {
+        let output = try await ask(["show-ref", "--verify", "-s", name])
+        return output.succeeded && output.text.isHash ? output.text : nil
+    }
 
     /// Everything that `commit` has is in `other` as well.
     func isAncestor(_ commit: String, of other: String) async throws -> Bool {
@@ -146,8 +151,14 @@ extension Workbench {
     // MARK: The state of things
 
     /// What git is in the middle of here, and the branch it's about when HEAD isn't on it meanwhile.
-    func operation() throws -> (kind: Checkout.Operation, branch: String?)? {
+    func operation() async throws -> (kind: Checkout.Operation, branch: String?)? {
         let place = try place
+        if place.isReftable {
+            if let kind = place.operation, kind == .rebase || kind == .merge { return (kind, place.suspended) }
+            let refs = try await text(["for-each-ref", "--include-root-refs", "--format=%(refname)", "CHERRY_PICK_HEAD", "REVERT_HEAD"]).split(separator: "\n")
+            if refs.contains("CHERRY_PICK_HEAD") { return (.cherryPick, nil) }
+            if refs.contains("REVERT_HEAD") { return (.revert, nil) }
+        }
         if let kind = place.operation { return (kind, place.suspended) }
         // Between two commits of a longer series there is only a list of what's left.
         return (try? String(contentsOfFile: place.own + "/sequencer/todo", encoding: .utf8)).map { ($0.hasPrefix("revert") ? .revert : .cherryPick, nil) }
@@ -173,7 +184,7 @@ extension Workbench {
     /// user has seen that.
     func status(of checkout: Checkout, forCommit: Bool = false, goingOn: Bool = false) async throws -> Status {
         async let branches = forCommit ? nil : git.branches(in: folder)
-        let status = try await status(), operation = try operation()
+        let status = try await status(), operation = try await operation()
         if let problem = try await branches?.problem { throw Failure.incomplete(problem) }
         // While somebody looks for the commit that broke something, nothing of what git remembers can get mixed up. But a commit would be on no branch.
         if let operation, forCommit || operation.kind != .bisect, !(goingOn && operation.kind == checkout.operation) { throw Failure("\(operation.kind.title) in progress", remedy: .abort(checkout.id)) }
@@ -224,7 +235,7 @@ extension Workbench {
         if all == nil { all = try await self.trees() }
         for tree in all ?? [] where !tree.isMissing {
             if let branch = tree.branch { used[branch] = Use(folder: tree.path) }
-            if let operation = try? Workbench(git, tree.path).operation(), let branch = operation.branch { used[branch] = Use(folder: tree.path, operation: operation.kind) }
+            if let place = GitFolder(of: tree.path), let kind = place.operation, let branch = place.suspended { used[branch] = Use(folder: tree.path, operation: kind) }
         }
         return used
     }
@@ -313,10 +324,15 @@ extension Workbench {
                 let words = line.split(separator: " ", maxSplits: 1)
                 taken[String(words[1])] = String(words[0])
             }
-            func isFree(_ ref: String) -> Bool { !taken.keys.contains { $0 == ref || $0.hasPrefix(ref + "/") || ref.hasPrefix($0 + "/") } }
+            // Loose refs live on macOS's case-insensitive filesystem, so "Feat" also blocks "feat" and "feat/x".
+            let lowered = taken.map { (ref: $0.key.lowercased(), commit: $0.value) }
+            func isFree(_ ref: String) -> Bool {
+                let target = ref.lowercased()
+                return !lowered.contains { $0.ref == target || $0.ref.hasPrefix(target + "/") || target.hasPrefix($0.ref + "/") }
+            }
             var ref = "refs/gitgem/\(kind)/\(rest)", number = 1
             while !isFree(ref) {
-                if taken[ref] == commit { return nil }
+                if lowered.contains(where: { $0.ref == ref.lowercased() && $0.commit == commit }) { return nil }
                 number += 1
                 // Without folders, because "feat" may be what is in the way of "feat/x".
                 ref = "refs/gitgem/\(kind)/\(rest.replacingOccurrences(of: "/", with: "-")).\(number)"

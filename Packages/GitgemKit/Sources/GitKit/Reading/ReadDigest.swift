@@ -57,16 +57,39 @@ extension GitClient {
 
     /// For each file its name and the lines that changed, with one line around them.
     private func excerpts(of files: [FileChange], forgotten: Set<String>, in folder: String) async throws -> [[String]] {
-        let new = files.filter { $0.kind == .added }, kept = files.filter { $0.kind != .added && forgotten.contains($0.path) }, known = files.filter { $0.kind != .added && !forgotten.contains($0.path) }
-        var output = known.isEmpty ? Data() : try await workingDiff(["--unified=1"], paths: known.flatMap { [$0.oldPath, $0.path].compactMap(\.self) }, in: folder).stdout
-        for file in kept { output += try await read(["diff"] + Self.plainDiff + ["--unified=1", "HEAD:" + file.path, "--", file.path], in: folder, environment: Self.literally).stdout }
-        var texts: [[String]] = [], isHeader = false, oldPath: String?
+        var new = files.filter { $0.kind == .added }
+        let kept = files.filter { $0.kind != .added && forgotten.contains($0.path) }, known = files.filter { $0.kind != .added && !forgotten.contains($0.path) }
+        let knownPaths = known.flatMap { [$0.oldPath, $0.path].compactMap(\.self) }
+        func collides(_ file: FileChange) -> Bool {
+            [file.oldPath, file.path].compactMap(\.self).contains { path in
+                let prefix = path + "/"
+                return knownPaths.contains { $0.hasPrefix(prefix) || path.hasPrefix($0 + "/") }
+            }
+        }
+        let direct = Self.hasPrefixCollision(knownPaths) ? known.filter(collides) : []
+        let batched = direct.isEmpty ? known : known.filter { !collides($0) }
+        var output = batched.isEmpty ? Data() : try await workingDiff(["--unified=1"], paths: batched.flatMap { [$0.oldPath, $0.path].compactMap(\.self) }, in: folder).stdout
+        for file in direct {
+            let result = try await ask(["diff"] + Self.plainDiff + ["--unified=1", "HEAD:" + (file.oldPath ?? file.path), "--", file.path], in: folder, environment: Self.literally)
+            if result.succeeded {
+                output += result.stdout
+            } else {
+                output += try await workingDiff(["--unified=1"], paths: [file.oldPath, file.path].compactMap(\.self), in: folder).stdout
+            }
+        }
+        for file in kept {
+            let result = try await ask(["diff"] + Self.plainDiff + ["--unified=1", "HEAD:" + file.path, "--", file.path], in: folder, environment: Self.literally)
+            if result.succeeded { output += result.stdout } else { new.append(file) }
+        }
+        let allowed = Set(known.flatMap { [$0.path, $0.oldPath].compactMap(\.self) } + kept.map(\.path))
+        var texts: [[String]] = [], isHeader = false, isIgnored = false, oldPath: String?
         for line in output.texts(endingWith: 0x0A) {
             if line.hasPrefix("diff --git ") {
                 texts.append([])
                 isHeader = true
+                isIgnored = false
                 oldPath = nil
-            } else if texts.isEmpty {
+            } else if texts.isEmpty || isIgnored {
                 continue
             } else if line.hasPrefix("@@ ") {
                 // Line numbers mean nothing to a reader who doesn't have the file.
@@ -76,6 +99,11 @@ extension GitClient {
                 if line.hasPrefix("--- ") {
                     oldPath = Self.headerPath(line.dropFirst(4))
                 } else if line.hasPrefix("+++ "), let path = Self.headerPath(line.dropFirst(4)) ?? oldPath {
+                    guard allowed.contains(path) else {
+                        texts.removeLast()
+                        isIgnored = true
+                        continue
+                    }
                     if texts.count >= 2, texts[texts.count - 2].first == path {
                         texts.removeLast()
                     } else {

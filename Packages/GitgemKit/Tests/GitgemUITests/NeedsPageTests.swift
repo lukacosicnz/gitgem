@@ -390,6 +390,109 @@ private extension Bench {
         bench.model.repos[RepoID(a.path)]?.checkouts[0].count = 1
         #expect(await bench.until { bench.text("Nothing needs you") == nil && bench.rows == ["api"] })
     }
+
+    @Test func conflictingStageCommandsAndReturnRespectAIAvailabilityAndResolving() async throws {
+        let key = BranchKey(RepoID(a.path), "production"), found = WindowReader.Found(), commands = GitgemUI.Commands()
+        let stageRepo = sampleRepo(a.path) { $0.stages = [Stage(name: "main", tip: "1"), Stage(name: "production", tip: "2", date: .now, extra: 1, conflicts: ["a.cs"])] }
+        let bench = Bench([stageRepo], size: CGSize(width: 1200, height: 800)) { model in
+            model.settings.message = .blank
+            model.clis = [CLI(kind: .claude, state: .signedOut)]
+            return NeedsPage().environment(commands).background(WindowReader(found: found))
+        }
+        let engine = RecordingEngine(bench.model)
+        #expect(await bench.until { bench.selectedRow == "api" && found.window != nil })
+        #expect(commands.primary?.isEnabled == false)
+        // Return on the list must not bypass !hasAI and invoke engine.resolve.
+        let window = try #require(found.window)
+        if let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36) {
+            window.sendEvent(event)
+        }
+        await bench.settle()
+        #expect(engine.resolved.isEmpty)
+
+        // While AI is actively resolving, ⌘↩ must also be disabled.
+        bench.model.clis = [CLI(kind: .claude, state: .ready)]
+        bench.model.resolutions[key] = Resolution(conflicts: [Conflict(id: 0, path: "a.cs", line: 1, trunk: ["1"], branch: ["2"])], phase: .resolving, by: "Claude")
+        await bench.settle()
+        #expect(commands.primary?.isEnabled == false)
+    }
+
+    @Test func switchingCheckoutsDoesNotPairNewCheckoutWithOldFile() async throws {
+        let gate = Knob(false), commands = GitgemUI.Commands(), found = WindowReader.Found()
+        let bench = Bench([work(a, 1), work(web, 2)], size: CGSize(width: 1200, height: 800)) { model in
+            model.settings.message = .blank
+            let engine = RecordingEngine(model)
+            engine.readChanges = { source in
+                if source == .working(web) { _ = await eventually { gate.value }; return ChangeSet([FileChange(path: "only-in-web.swift", kind: .modified)]) }
+                return ChangeSet([FileChange(path: "only-in-a.swift", kind: .modified)])
+            }
+            return NeedsPage().environment(commands).background(WindowReader(found: found))
+        }
+        #expect(await bench.until { commands.diff == FullDiff(source: .working(a), path: "only-in-a.swift") && found.window != nil })
+        await bench.press(try #require(bench.buttons.first { $0.hasPrefix("web, ") }))
+        await bench.settle(2)
+        // Pressing Space while web is still loading must never open web paired with api's file.
+        try #require(found.window).type(" ")
+        await bench.settle(2)
+        #expect(bench.model.fullDiff != FullDiff(source: .working(web), path: "only-in-a.swift"))
+        #expect(bench.model.fullDiff == nil && commands.diff == nil)
+        gate.value = true
+        #expect(await bench.until { commands.diff == FullDiff(source: .working(web), path: "only-in-web.swift") })
+    }
+
+    @Test func commitsPaneUpdatesFullDiffWhenUnpushedRangeAdvances() async throws {
+        let commits = Knob([Commit(id: "c1", title: "First", date: .now, parents: ["p0"])]), commands = GitgemUI.Commands(), found = WindowReader.Found()
+        let unpushed = work(a, 1, count: 0) { $0.checkouts[0].unpushed = 1 }
+        let bench = Bench([unpushed], size: CGSize(width: 1200, height: 800)) { model in
+            model.settings.message = .blank
+            let engine = RecordingEngine(model)
+            engine.readCommits = { commits.value }
+            engine.changes = ChangeSet([FileChange(path: "shared.swift", kind: .modified)])
+            return NeedsPage().environment(commands).background(WindowReader(found: found))
+        }
+        let window = try #require(await { () async -> NSWindow? in
+            await bench.until { commands.diff == FullDiff(source: .range(RepoID(a.path), from: "p0", to: "c1"), path: "shared.swift") && found.window != nil }
+            return found.window
+        }())
+
+        commits.value = [Commit(id: "c2", title: "Second", date: .now, parents: ["c1"]), Commit(id: "c1", title: "First", date: .now, parents: ["p0"])]
+        bench.model.repos[RepoID(a.path)]?.checkouts[0].unpushed = 2
+        bench.model.repos[RepoID(a.path)]?.revision += 1
+        #expect(await bench.until { commands.diff == FullDiff(source: .range(RepoID(a.path), from: "p0", to: "c2"), path: "shared.swift") })
+        // Pressing Space uses NeedsPage.shown from CommitsPane's onChange; it must reflect the new commit range too.
+        window.type(" ")
+        await bench.settle()
+        #expect(bench.model.fullDiff == FullDiff(source: .range(RepoID(a.path), from: "p0", to: "c2"), path: "shared.swift"))
+    }
+
+    @Test func localOnlyCommitNeedsDisableSecondaryCommitCommand() async {
+        let (_, _, localCommands) = await page([work(local, 1, hasRemote: false)])
+        #expect(localCommands.primary?.title == "Commit" && localCommands.primary?.isEnabled == true)
+        #expect(localCommands.secondary?.isEnabled == false)
+
+        let (_, _, detachedCommands) = await page([work(a, 1) { $0.checkouts[0].head = .detached("1234567") }])
+        #expect(detachedCommands.primary?.title == "Commit" && detachedCommands.primary?.isEnabled == true)
+        #expect(detachedCommands.secondary?.isEnabled == false)
+    }
+
+    @Test func messageFieldReturnRespectsBusyJobAndFullScreenDiff() async throws {
+        let (bench, _, _) = await page([work(a, 1)]) { $0.settings.commitButton = .newBranch }
+        let field = try #require(bench.field)
+        // While a checkout job is already busy, Return in MessageField must not open the Commit to New Branch prompt.
+        bench.model.jobs[.checkout(a)] = Job(action: .commit(a, Commission()), phase: .running(nil))
+        await bench.settle()
+        field.doCommand(by: #selector(NSResponder.insertNewline))
+        await bench.settle()
+        #expect(bench.model.prompt == nil)
+
+        // While a full-screen diff covers the window, Return in MessageField must not open the prompt either.
+        bench.model.jobs = [:]
+        bench.model.fullDiff = FullDiff(source: .working(a), path: "a.swift")
+        await bench.settle()
+        field.doCommand(by: #selector(NSResponder.insertNewline))
+        await bench.settle()
+        #expect(bench.model.prompt == nil)
+    }
 }
 
 @Suite struct NeedColumnsTests {

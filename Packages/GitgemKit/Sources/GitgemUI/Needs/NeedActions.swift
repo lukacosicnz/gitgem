@@ -28,7 +28,7 @@ extension Need {
     func action(in model: AppModel, isShown: Bool, pushes: Bool? = nil) -> Action {
         guard case .commit(let id, var commission) = action else { return action }
         commission.message = Desk.of(model)[id].text(isShown: isShown)
-        if let pushes { commission.pushes = pushes && model.repo(of: id)?.remote != nil }
+        if let pushes { commission.pushes = pushes && model.repo(of: id)?.remote != nil && model.checkout(id)?.head.branch != nil }
         return .commit(id, commission)
     }
 
@@ -46,13 +46,13 @@ extension Need {
             case .resolving, .yours: break
             case .solved, nil: model.request(action)
             }
-        case .commit(let id, let commission) where prompt != nil: model.prompt = .commitToBranch(id, commission)
+        case .commit(let id, let commission) where prompt != nil: if model.jobs[action.job]?.isBusy != true { model.prompt = .commitToBranch(id, commission) }
         case .promote(let promotion):
             model.request(action)
             guard Desk.of(model).needs.mates.contains(promotion.repo) else { return }
-            for mate in model.settings.rule(for: promotion.repo).mates {
-                guard let stages = model.repos[mate]?.stages, let index = stages.firstIndex(where: { $0.name == promotion.to }), index > 0, stages[index].waiting > 0, stages[index].extra == 0 else { continue }
-                model.request(.promote(Promotion(mate, from: stages[index - 1].name, to: promotion.to)))
+            for mate in model.mates(of: promotion.repo) {
+                guard let index = mate.stages.firstIndex(where: { $0.name == promotion.to }), index > 0, mate.stages[index].waiting > 0, mate.stages[index].extra == 0 else { continue }
+                model.request(.promote(Promotion(mate.id, from: mate.stages[index - 1].name, to: promotion.to)))
             }
         default: model.request(action)
         }

@@ -41,6 +41,23 @@ import Testing
         #expect(try name("claude --resume").hasPrefix("claude-") && name("/usr/bin/x y").hasPrefix("usrbinx-") && name("“”").hasPrefix("command-") && name("").hasSuffix(".command"))
         #expect(try FileManager.default.attributesOfItem(atPath: Script(command: "ls", folder: "/").write(in: place.path))[.posixPermissions] as? Int == 0o700)
     }
+
+    @Test func runsUnderTcshAndFishWithoutPosixOnlySyntax() async throws {
+        let home = try Temporary(), folder = try home.folder("sub folder")
+        let (tcshOutput, tcshScript) = try await run("echo \"in $cwd\"", in: folder, home: home, shell: "/bin/tcsh")
+        #expect(tcshOutput.succeeded && tcshOutput.text.contains("in ") && tcshOutput.text.contains("sub folder"))
+        #expect(!FileManager.default.fileExists(atPath: tcshScript))
+
+        // Fake fish shell verifies it receives the command directly without POSIX `trap : INT` and launches interactive fish after.
+        let fakeFish = try home.write("bin/fish", """
+            #!/bin/sh
+            printf '%s\\n' "$*" >> "\(home.path)/fish.log"
+            """, isExecutable: true)
+        let (fishOutput, fishScript) = try await run("claude auth login", in: folder, home: home, shell: fakeFish)
+        #expect(fishOutput.succeeded && !FileManager.default.fileExists(atPath: fishScript))
+        let fishLog = home.read("fish.log") ?? ""
+        #expect(fishLog.contains("-l -i -c claude auth login") && !fishLog.contains("trap : INT") && fishLog.contains("-l -i\n"))
+    }
 }
 
 @Suite @MainActor struct SystemClientTests {
@@ -67,6 +84,7 @@ import Testing
     @Test func keepsThingsWhereItIsTold() {
         #expect(SystemClient.usualFolder(["GITGEM_HOME": "/elsewhere"]) == "/elsewhere")
         #expect(SystemClient.usualFolder([:]) == NSHomeDirectory() + "/Library/Application Support/Gitgem" && SystemClient.usualFolder(["GITGEM_HOME": ""]) == SystemClient.usualFolder([:]))
+        #expect(!SystemClient.isReadOnly([:]) && SystemClient.isReadOnly(["GITGEM_READ_ONLY": "1"]))
     }
 
     @Test func watches() async throws {

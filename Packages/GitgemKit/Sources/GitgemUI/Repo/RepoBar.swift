@@ -34,7 +34,7 @@ struct RepoBar: View {
                 if isAsking {
                     AskPanel(checkout: checkout).environment(\.closeAsk, CloseAskAction(close: close))
                         .fixedSize(horizontal: false, vertical: true)
-                        .background(OutsideWatcher(ignoring: askButton, closesOnClick: { (model.asks[checkout.id]?.phase ?? .idle) == .idle }, close: close))
+                        .background(OutsideWatcher(ignoring: askButton, isActive: { model.fullDiff == nil }, closesOnClick: { (model.asks[checkout.id]?.phase ?? .idle) == .idle }, close: close))
                         .background { panel.fill(Palette.menu).shadow(color: .black.opacity(0.36), radius: 25, y: 18) }
                         .overlay { panel.stroke(Palette.ring).allowsHitTesting(false) }
                         .padding(.top, 36)
@@ -197,8 +197,8 @@ private struct SyncButton: View {
         if let job { JobStatus(job: job) { model.request(job.action) }.frame(maxWidth: 260, alignment: .trailing) } else if repo.remote == nil {
             PushButton("Publish…", height: 24) { model.prompt = .publish(repo.id) }.disabled(!model.isGitHubReady)
         } else {
-            let behind = checkout.upstream?.behind ?? 0
-            let (title, action): (String, Action) = checkout.upstream?.isRewritten == true ? checkout.pushing : behind > 0 ? ("Pull \(behind.grouped)", .pull(checkout.id, rebase: false)) : checkout.unpushed > 0 ? ("Push \(checkout.unpushed.grouped)", .push(checkout.id)) : ("Fetch", .fetch([repo.id]))
+            let canPush = checkout.head.branch != nil, behind = canPush ? checkout.upstream?.behind ?? 0 : 0
+            let (title, action): (String, Action) = canPush && checkout.upstream?.isRewritten == true ? checkout.pushing : behind > 0 ? ("Pull \(behind.grouped)", .pull(checkout.id, rebase: false)) : canPush && checkout.unpushed > 0 ? ("Push \(checkout.unpushed.grouped)", .push(checkout.id)) : ("Fetch", .fetch([repo.id]))
             SplitButton(title, height: 24) { model.request(action) } menu: { Menus(model).fetch(checkout) }
         }
     }
@@ -218,13 +218,15 @@ private struct SyncButton: View {
 // MARK: Closing the ask panel
 
 /// Notices Escape, and clicks anywhere else in the window. The clicks still do what they would have done.
-private struct OutsideWatcher: NSViewRepresentable {
+struct OutsideWatcher: NSViewRepresentable {
     let ignoring: ViewSpot
+    let isActive: () -> Bool
     let closesOnClick: () -> Bool
     let close: () -> Void
 
-    init(ignoring: ViewSpot, closesOnClick: @escaping () -> Bool, close: @escaping () -> Void) {
+    init(ignoring: ViewSpot, isActive: @escaping () -> Bool, closesOnClick: @escaping () -> Bool, close: @escaping () -> Void) {
         self.ignoring = ignoring
+        self.isActive = isActive
         self.closesOnClick = closesOnClick
         self.close = close
     }
@@ -243,8 +245,8 @@ private struct OutsideWatcher: NSViewRepresentable {
         isolated deinit { monitor.map(NSEvent.removeMonitor) }
 
         /// Whether that was all the event was for.
-        private func handle(_ event: NSEvent) -> Bool {
-            guard let watch, let window, window.attachedSheet == nil else { return false }
+        func handle(_ event: NSEvent) -> Bool {
+            guard let watch, let window, window.attachedSheet == nil, watch.isActive() else { return false }
             if event.type == .keyDown {
                 // Escape also ends what an input method has begun to write.
                 guard event.keyCode == 53, event.window === window || event.window == nil, (window.firstResponder as? NSTextView)?.hasMarkedText() != true else { return false }

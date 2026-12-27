@@ -168,4 +168,18 @@ import Testing
         let file = try #require(try await working(path).first { $0.path == "new.bin" })
         #expect(file.additions == nil && file.deletions == nil)
     }
+
+    @Test func sha256EmptyTreeBranchAndRange() async throws {
+        let path = sandbox.path("sha256")
+        try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
+        try await sandbox.run("init", "-q", "--object-format=sha256", "-b", "main", in: path)
+        try await sandbox.commit("One", ["a": "1\n"], in: path)
+        try await sandbox.run("switch", "-q", "--orphan", "apart", in: path)
+        try await sandbox.commit("Apart", ["x": "1\n"], in: path)
+        try await sandbox.run("switch", "-q", "main", in: path)
+
+        let repo = try await sandbox.read(path)
+        #expect(try await changes(.branch(repo.id, "apart"), repo).map(\.path) == ["x"])
+        #expect(try await changes(.range(repo.id, from: DiffSource.nothing, to: "HEAD"), repo).map(\.path) == ["a"])
+    }
 }

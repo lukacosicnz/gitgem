@@ -53,7 +53,7 @@ extension GitClient {
     }
 
     public func pendingMessage(in checkout: CheckoutID) async -> String? {
-        guard let place = GitFolder(of: checkout.path), let operation = place.operation, operation != .bisect else { return nil }
+        guard let place = GitFolder(of: checkout.path), let operation = try? await Workbench(self, checkout.path).operation()?.kind, operation != .bisect else { return nil }
         let isSquash = FileFacts(at: place.own + "/rebase-merge/current-fixups") != nil, files = (isSquash ? ["/rebase-merge/message-fixup"] : []) + ["/MERGE_MSG", "/rebase-apply/final-commit"]
         guard let text = files.lazy.compactMap({ try? String(contentsOfFile: place.own + $0, encoding: .utf8) }).first else { return nil }
         // Below are comments: which files are in conflict. When several commits become one, there are more of them between their messages.
@@ -151,7 +151,7 @@ extension Workbench {
     /// Takes all that has changed in files git knows, because what a merge brings belongs together. New files stay for later. So does what an agent has
     /// staged meanwhile, when it has nothing to do with the merge and nobody has chosen it. If it doesn't work or is stopped, everything is as before.
     fileprivate func goOn(_ commission: Commission, _ message: String, in checkout: Checkout, _ neverCommit: [String]) async throws -> String? {
-        guard let operation = try operation()?.kind, operation != .bisect, !commission.amends, commission.branch == nil, try isStuck(operation) else { return nil }
+        guard let operation = try await operation()?.kind, operation != .bisect, !commission.amends, commission.branch == nil, try isStuck(operation) else { return nil }
         var status = try await status(of: checkout, forCommit: true, goingOn: true)
         let mixed = Set(status.entries.filter(\.isMixed).map(\.path)), secrets = SecretRule(neverCommit)
         status.entries = try await git.settled(status.entries, in: folder).filter { !$0.isUntracked }
@@ -200,7 +200,7 @@ extension Workbench {
         }
         return try await Self.finishing {
             // In the middle of the next one they would only be in the way.
-            if try self.operation() == nil { await restore(spare) } else { await refresh() }
+            if try await self.operation() == nil { await restore(spare) } else { await refresh() }
             guard let commit = await hash("HEAD") else { throw Failure("No commits yet") }
             return commit
         }
@@ -221,11 +221,12 @@ extension Workbench {
 
     /// What is staged although it isn't part of what git is in the middle of and nobody has chosen it, with what a commit has to have instead.
     private func strays(besides chosen: Set<String>, _ operation: Checkout.Operation, _ secrets: SecretRule) async throws -> [String: FileEntry?] {
-        guard let head = await hash("HEAD") else { return [:] }
+        guard let head = try await pseudoref("HEAD") else { return [:] }
         let different = Set(try await list(["diff-index", "--cached", "--no-renames", "--name-only", "-z", head])).subtracting(chosen)
         guard !different.isEmpty else { return [:] }
         // The files as git has put them together, and those that differ in what is being merged.
-        let result = try? await text(["rev-parse", "--verify", "--quiet", "AUTO_MERGE^{tree}"]), made = if let result { try await files(of: result) } else { [String: FileEntry]() }, last = try await files(of: head)
+        let result = if let auto = try await pseudoref("AUTO_MERGE") { try? await text(["rev-parse", "--verify", "--quiet", auto + "^{tree}"]) } else { String?.none }
+        let made = if let result { try await files(of: result) } else { [String: FileEntry]() }, last = try await files(of: head)
         var brought = if let result { Set(try await steps(from: head, to: result).map(\.path)) } else { Set<String>() }
         let own = try place.own, name = switch operation {
         case .merge: "/MERGE_HEAD"
@@ -233,7 +234,9 @@ extension Workbench {
         case .revert: "/REVERT_HEAD"
         case .rebase, .bisect: FileFacts(at: own + "/rebase-apply") == nil ? "/REBASE_HEAD" : "/rebase-apply/original-commit"
         }
-        for theirs in ((try? String(contentsOfFile: own + name, encoding: .utf8)) ?? "").split(whereSeparator: \.isNewline).map(String.init) where theirs.isHash {
+        var incoming = ((try? String(contentsOfFile: own + name, encoding: .utf8)) ?? "").split(whereSeparator: \.isNewline).map(String.init).filter(\.isHash)
+        if incoming.isEmpty, ["/CHERRY_PICK_HEAD", "/REVERT_HEAD", "/REBASE_HEAD"].contains(name), let oid = try await pseudoref(String(name.dropFirst())) { incoming = [oid] }
+        for theirs in incoming {
             let base = operation == .merge ? try await ask(["merge-base", head, theirs]).text : await hash(theirs + "^") ?? ""
             brought.formUnion(try await steps(from: base.isEmpty ? try await emptyTree() : base, to: theirs).map(\.path))
         }
@@ -268,7 +271,7 @@ extension Workbench {
     /// Messages are shown without trailers like "Co-Authored-By". When somebody writes one anew, that doesn't mean they should go.
     fileprivate func keepingTrailers(of commit: String, in message: String) async throws -> String {
         guard !message.isEmpty else { return message }
-        let missing = try await text(["log", "--max-count=1", "--format=%(trailers:only,unfold)", commit]).split(whereSeparator: \.isNewline).filter { !message.contains($0) }
+        let missing = try await text(["log", "--max-count=1", "--no-show-signature", "--format=%(trailers:only,unfold)", commit]).split(whereSeparator: \.isNewline).filter { !message.contains($0) }
         guard !missing.isEmpty else { return message }
         let hasOwn = try await !text(["interpret-trailers", "--parse", "--no-divider"], input: Data(message.utf8)).isEmpty
         return message + (hasOwn ? "\n" : "\n\n") + missing.joined(separator: "\n")

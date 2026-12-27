@@ -226,4 +226,17 @@ import Testing
         await bench.press("Done")
         #expect(bench.model.settings.rule(for: a).stages == ["main", "eu", "us"])
     }
+
+    @Test func hiddenMatesDoNotAppearInPromoteWithColumn() async {
+        let c = RepoID("/p/shop/mobile")
+        let stages = ["main", "dev", "production"]
+        let bench = Bench([repo(a, stages), repo(b, stages), repo(c, stages)]) { model in
+            model.settings.rules[a] = RepoRule(stages: stages, mates: [b])
+            model.settings.rules[b] = RepoRule(stages: stages, mates: [a], isHidden: true)
+            model.settings.rules[c] = RepoRule(stages: stages)
+            return SettingsView(tab: .repos)
+        }
+        await bench.settle()
+        #expect(bench.item("Promote shop/api with")?.value == "None")
+    }
 }

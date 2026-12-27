@@ -380,4 +380,45 @@ struct UndoTests {
         #expect(try await lab.find("refs/remotes/origin/1") == one)
         #expect(try await everything(in: lab) == before)
     }
+
+    @Test func dryRunPushDoesNotCorruptUndoOfRealPush() async throws {
+        let lab = try await ChangingLab(), initial = try await lab.onServer("main")
+        let before = try await everything(in: lab)
+        let point = try await run([
+            "git commit --allow-empty -m Real",
+            "git push origin main",
+            "git commit --allow-empty -m Dry",
+            "git push --dry-run origin main",
+        ], in: lab)
+        #expect(try await lab.onServer("main") != initial)
+        try await lab.git.restore(point)
+        #expect(try await lab.onServer("main") == initial)
+        #expect(try await everything(in: lab) == before)
+    }
+
+    @Test func movingLightweightTagAndNonCommitAnnotatedTagSurvivesGC() async throws {
+        let lab = try await ChangingLab()
+        try await lab.run("switch", "-q", "-c", "tmp")
+        let archived = try await lab.commit("Archived", ["old.txt": "old\n"])
+        try await lab.run("tag", "v1", archived)
+        let blob = try await lab.run("rev-parse", "HEAD:old.txt")
+        try await lab.run("tag", "-a", "-m", "Blob tag", "blob-tag", blob)
+        try await lab.run("tag", "-a", "-m", "Inner tag", "inner-tag", archived)
+        let inner = try await lab.run("rev-parse", "refs/tags/inner-tag")
+        try await lab.run("tag", "-a", "-m", "Outer tag", "outer-tag", inner)
+        try await lab.run("tag", "-d", "inner-tag")
+        try await lab.run("switch", "-q", "main")
+        try await lab.run("branch", "-D", "tmp")
+        let before = try await everything(in: lab)
+
+        let point = try await run(["git tag -f v1 main", "git tag -d blob-tag", "git tag -d outer-tag"], in: lab)
+        try await lab.run("reflog", "expire", "--expire=now", "--all")
+        try await lab.run("gc", "-q", "--prune=now")
+        try await lab.git.restore(point)
+        #expect(try await lab.find("refs/tags/v1") == archived)
+        #expect(try await lab.find("refs/tags/blob-tag") != nil)
+        #expect(try await lab.run("rev-parse", "--verify", "refs/tags/outer-tag^{}") == archived)
+        #expect(try await lab.run("cat-file", "-t", inner) == "tag")
+        #expect(try await everything(in: lab) == before)
+    }
 }

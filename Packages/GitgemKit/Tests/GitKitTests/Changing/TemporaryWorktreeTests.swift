@@ -95,4 +95,11 @@ struct TemporaryWorktreeTests {
         #expect(try await lab.lines("worktree", "list").count == 4)
         #expect(try await lab.status().isEmpty)
     }
+
+    @Test func unbornReftableBranchReportsNoCommitsYet() async throws {
+        let lab = try await ChangingLab(hasServer: false), reftable = lab.root + "/reftable"
+        try FileManager.default.createDirectory(atPath: reftable, withIntermediateDirectories: true)
+        try await lab.run("init", "-q", "--ref-format=reftable", "-b", "main", in: reftable)
+        try await lab.fails("No commits yet", in: reftable) { _ = try await lab.git.temporaryWorktree(of: RepoID(reftable), at: "refs/heads/main") }
+    }
 }

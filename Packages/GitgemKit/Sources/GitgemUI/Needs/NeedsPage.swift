@@ -28,7 +28,7 @@ struct NeedsPage: View {
                         .focusEffectDisabled()
                         .focused($isListFocused)
                         .getsKeys($isListFocused, afterClicks: true)
-                        .takesFreeKeys { isListFocused = true }
+                        .takesFreeKeys { if model.fullDiff == nil { isListFocused = true } }
                         .onGeometryChange(for: Int.self) { Int($0.size.height / NeedRow.height) } action: { page = $0 }
                         .onKeyPress(keys: KeyPress.walking) { move($0.steps(page: page), in: rows, from: current) }
                         .onKeyPress(.return) { press(current) }
@@ -47,7 +47,10 @@ struct NeedsPage: View {
         .onChange(of: model.jobs) { follow() }
         .onChange(of: model.fullDiff) { _, full in
             // Whoever walks through the files on the whole window comes back to the last one.
-            if let full { if full.source == shown?.source { shown = full } } else { isListFocused = true }
+            if let full {
+                isListFocused = false
+                if full.source == shown?.source { shown = full }
+            } else { isListFocused = true }
         }
         .task(id: held) {
             guard held > 0, (try? await Task.sleep(for: .seconds(NeedList.rest))) != nil else { return }
@@ -87,30 +90,42 @@ struct NeedsPage: View {
         isListFocused = true
     }
     private func move(_ step: Int, in rows: [NeedList.Row], from current: NeedList.Row?) -> KeyPress.Result {
+        guard model.fullDiff == nil else { return .ignored }
         guard let index = rows.firstIndex(where: { $0.id == current?.id }) else { return .handled }
         Desk.of(model).needs.selection = rows[min(max(index + step, 0), rows.count - 1)].id
         return .handled
     }
     private func press(_ row: NeedList.Row?) -> KeyPress.Result {
+        guard model.fullDiff == nil else { return .ignored }
         if let row, isReady(row) { row.need.run(in: model, isShown: true) }
         return .handled
     }
-    private func isReady(_ row: NeedList.Row) -> Bool { model.fullDiff == nil && Desk.of(model).needs.isOpen(row, in: model) }
+    private func isReady(_ row: NeedList.Row) -> Bool {
+        guard model.fullDiff == nil, Desk.of(model).needs.isOpen(row, in: model) else { return false }
+        switch row.need.solving(in: model) {
+        case .open: return model.hasAI
+        case .resolving, .yours: return false
+        case .solved, nil: return true
+        }
+    }
 
     /// The menu bar is about the selected row.
     private func commands(for row: NeedList.Row?) -> PageCommands {
         guard let row else { return PageCommands() }
         let isReady = isReady(row)
-        var commands = PageCommands(primary: Command(title: row.need.solving(in: model) == .solved ? "Merge Back" : row.need.title, isEnabled: isReady && (row.need.solving(in: model) != .open || model.hasAI)) { row.need.run(in: model, isShown: true) }, checkout: row.need.checkout(in: model), diff: shown)
-        if case .commit = row.need.action { commands.secondary = Command(title: "Commit", isEnabled: isReady) { model.request(row.need.action(in: model, isShown: true, pushes: false)) } }
+        var commands = PageCommands(primary: Command(title: row.need.solving(in: model) == .solved ? "Merge Back" : row.need.title, isEnabled: isReady) { row.need.run(in: model, isShown: true) }, checkout: row.need.checkout(in: model), diff: shown)
+        if case .commit(_, let commission) = row.need.action {
+            commands.secondary = Command(title: "Commit", isEnabled: isReady && (commission.pushes || row.need.prompt != nil)) { model.request(row.need.action(in: model, isShown: true, pushes: false)) }
+        }
         return commands
     }
     private func expand(_ row: NeedList.Row?) -> KeyPress.Result {
+        guard model.fullDiff == nil else { return .ignored }
         if row != nil, let shown { model.fullDiff = shown }
         return .handled
     }
     private func endSearch() -> KeyPress.Result {
-        guard model.isSearching else { return .ignored }
+        guard model.fullDiff == nil, model.isSearching else { return .ignored }
         model.search = ""
         model.isSearching = false
         return .handled

@@ -46,7 +46,7 @@ extension LiveEngine {
 
     /// After a repo was read: what was found out about branches that have moved on, or whose trunk has, is worked out again.
     func checkResolutions(of repo: Repo) {
-        for key in model.resolutions.keys where key.repo == repo.id {
+        for key in Set(model.resolutions.keys).union(loadingConflicts.keys) where key.repo == repo.id {
             guard let mark = Self.resolutionMark(key, in: repo) else {
                 forgetConflicts(of: key)
                 continue
@@ -123,8 +123,8 @@ extension LiveEngine {
         run.outcome = nil
         if model.mergeRuns[key] !== run { model.mergeRuns[key] = run }
         solvers[key] = solver
-        // Nothing has to be found out for that.
-        if isReadOnly, let resolution = model.resolutions[key], !resolution.conflicts.isEmpty {
+        // Nothing has to be found out for that, unless it is being looked at again.
+        if isReadOnly, loadingConflicts[key] == nil, let resolution = model.resolutions[key], !resolution.conflicts.isEmpty {
             model.resolutions[key]?.phase = .resolving
             return solver.end(Failure("Read-only"))
         }
@@ -135,7 +135,7 @@ extension LiveEngine {
         solver.task = Task {
             // One that was stopped still has to clean up.
             await last?.task?.value
-            await loadingConflicts[key]?.value
+            while !Task.isCancelled, let loading = loadingConflicts[key] { await loading.value }
             guard !Task.isCancelled else { return }
             guard let resolution = model.resolutions[key], !resolution.conflicts.isEmpty else {
                 // There is nothing left to solve, or nobody can tell.
@@ -178,6 +178,6 @@ extension Resolution {
             known.remove(at: match)
         }
         by = old.by
-        if isResolving, !conflicts.isEmpty { phase = old.phase }
+        if isResolving, old.phase == .resolving, !conflicts.isEmpty { phase = .resolving }
     }
 }

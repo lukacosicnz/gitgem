@@ -20,7 +20,7 @@ enum NextStep: Equatable {
                 let action = checkout.isMain ? Action.switchTo(checkout.id, branch: repo.trunk) : .removeWorktrees(repo.id, [checkout.id])
                 self = .run(action, title: checkout.isMain ? action.title(in: model) : "Remove Worktree", isPossible: checkout.isMain || (checkout.isClean && !checkout.isLocked))
             } else {
-                self = .run(.delete(repo.id, branches: [branch.name], branch.isLocal ? .local : .localAndRemote), title: "Delete", isPossible: true)
+                self = .run(.delete(repo.id, branches: [branch.name], branch.isLocal ? .local : .localAndRemote), title: "Delete", isPossible: !model.isDeleteBusy(for: [branch.name], in: repo.id))
             }
         } else if case .conflicts = branch.merge, let resolution, resolution.phase == .resolving {
             self = .resolving(done: resolution.conflicts.count { $0.answer != nil }, all: resolution.conflicts.count)
@@ -34,13 +34,15 @@ enum NextStep: Equatable {
 
     /// The same for the menu bar.
     func commands(for key: BranchKey, in model: AppModel) -> PageCommands {
+        let isFront = model.fullDiff == nil, noCommit = Command(title: "Commit", isEnabled: false) {}
         switch self {
-        case .wait(let job): return PageCommands(primary: Command(title: job.action.title(in: model), isEnabled: false) {})
-        case .resolve, .resolving: return PageCommands(primary: Command(title: Solving.title, isEnabled: self == .resolve && model.hasAI) { model.engine?.resolve(key, with: model.choice) })
+        case .wait(let job): return PageCommands(primary: Command(title: job.action.title(in: model), isEnabled: false) {}, secondary: noCommit)
+        case .resolve, .resolving: return PageCommands(primary: Command(title: Solving.title, isEnabled: isFront && self == .resolve && model.hasAI) { model.engine?.resolve(key, with: model.choice) }, secondary: noCommit)
         case .run(let action, let title, let isPossible):
-            let primary = Command(title: title, isEnabled: isPossible && model.jobs[action.job] == nil) { model.request(action) }
-            guard case .merge(_, let method, pushes: true) = action else { return PageCommands(primary: primary) }
-            return PageCommands(primary: primary, secondary: Command(title: "Merge Without Pushing") { model.request(.merge(key, method, pushes: false)) })
+            let isEnabled = isFront && isPossible && model.jobs[action.job] == nil
+            let primary = Command(title: title, isEnabled: isEnabled) { model.request(action) }
+            guard case .merge(_, let method, pushes: true) = action else { return PageCommands(primary: primary, secondary: noCommit) }
+            return PageCommands(primary: primary, secondary: Command(title: "Merge Without Pushing", isEnabled: isEnabled) { model.request(.merge(key, method, pushes: false)) })
         }
     }
 }

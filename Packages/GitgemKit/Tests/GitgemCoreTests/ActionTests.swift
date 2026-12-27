@@ -244,6 +244,70 @@ import Testing
         #expect(world.git.script.count("commit") == 0)
     }
 
+    @Test func aDetachedHeadThatMovedOnIsLeftAlone() async {
+        let world = World(.make("/w/a") { $0.checkouts[0].head = .detached("1111111"); $0.checkouts[0].count = 1 })
+        await world.start()
+        let seen = world.model.repos
+        world.git.change(main) { $0.head = .detached("2222222") }
+        world.system.change("/w/a/.git/HEAD")
+        await world.time.pass(1)
+        await until("it was read") { world.model.checkout(main)?.head == .detached("2222222") }
+
+        let commit = Action.commit(main, Commission(message: "Fix", pushes: false))
+        world.engine.run(commit, seen: seen)
+        await until("it failed") { world.phase(commit) == .failed(Failure("HEAD has moved on")) }
+        #expect(world.git.script.count("commit") == 0)
+        // Same detached commit still works.
+        if case .done = await world.finish(commit) {} else { Issue.record("Expected commit on unchanged detached HEAD to succeed") }
+        #expect(world.git.script.count("commit") == 1)
+    }
+
+    @Test func aCheckoutOperationThatChangedMeanwhileStopsAction() async {
+        // An agent starts a merge during the undo window before a normal commit runs.
+        let world = World(.make("/w/a") { $0.checkouts[0].count = 1 })
+        await world.start()
+        let commit = Action.commit(main, Commission(message: "Mine"))
+        world.engine.run(commit)
+        world.git.change(main) { $0.operation = .merge }
+        world.system.change("/w/a/.git/MERGE_HEAD")
+        await world.time.pass(1)
+        await until("merge read") { world.engine.library.repos[a]?.main?.operation == .merge }
+        world.time.skip(2)
+        await until("commit blocked") { world.phase(commit) == .failed(Failure("Merge in progress", remedy: .abort(main))) }
+        #expect(world.git.script.count("commit") == 0)
+
+        // Confirming "Abort the merge?" must not abort a rebase that started meanwhile.
+        await until("merge shown") { world.model.checkout(main)?.operation == .merge }
+        let seenMerge = world.model.repos
+        world.git.change(main) { $0.operation = .rebase }
+        world.system.change("/w/a/.git/rebase-merge")
+        await world.time.pass(1)
+        await until("rebase read") { world.engine.library.repos[a]?.main?.operation == .rebase }
+        let abort = Action.abort(main)
+        world.engine.run(abort, seen: seenMerge)
+        await until("abort blocked") { world.phase(abort) == .failed(Failure("Rebase in progress")) }
+        #expect(world.git.script.count("abort") == 0)
+
+        // Settling conflicts for a merge must not settle a rebase that started meanwhile.
+        let settle = Action.settle(main, paths: ["a.txt"], ours: true)
+        world.engine.run(settle, seen: seenMerge)
+        await until("settle blocked") { world.phase(settle) == .failed(Failure("Rebase in progress", remedy: .abort(main))) }
+        #expect(world.git.script.count("settle") == 0)
+
+        // Finishing the merge meanwhile blocks a merge-continuation commit and skips abort.
+        world.git.change(main) { $0.operation = nil }
+        world.system.change("/w/a/.git/MERGE_HEAD")
+        await world.time.pass(1)
+        await until("operation cleared") { world.engine.library.repos[a]?.main?.operation == nil }
+        let finishMerge = Action.commit(main, Commission(message: "Merge branch", pushes: false))
+        world.engine.run(finishMerge, seen: seenMerge)
+        await until("merge over") { world.phase(finishMerge) == .failed(Failure("Merge is over")) }
+        #expect(world.git.script.count("commit") == 0)
+        world.engine.run(abort, seen: seenMerge)
+        await until("abort done") { world.phase(abort) == .done(nil) }
+        #expect(world.git.script.count("abort") == 0)
+    }
+
     @Test func aStageThatMovedOnIsLeftAlone() async {
         let world = World(.make("/w/a", stages: [Stage(name: "main", tip: "m"), Stage(name: "production", tip: "p", extra: 1)]))
         await world.start()

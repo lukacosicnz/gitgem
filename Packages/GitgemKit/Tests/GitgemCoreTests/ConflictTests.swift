@@ -226,4 +226,63 @@ import Testing
         await until("read-only shown") { world.model.resolutions[key]?.phase == .failed("Read-only") }
         #expect(world.agents.script.count("resolve") == 0)
     }
+
+    @Test func readOnlyResolveReportsErrorWhenReloadingAfterFailure() async {
+        let world = World(.make("/w/a", branches: [.make("feat/x", merge: .conflicts(["a.txt"]))]), isReadOnly: true)
+        world.git.setMerge("feat/x", .conflicts(["a.txt"]))
+        world.git.setConflicts("feat/x", Resolution(conflicts: [Self.conflict(1)]))
+        await world.start()
+        world.git.script.fail("conflicts", ToolError("fatal: disk is full"))
+        world.engine.loadConflicts(of: key)
+        await until("first load failed") { world.model.resolutions[key]?.phase == .failed("disk is full") }
+        world.git.script.fail("conflicts", nil)
+        world.git.script.close("conflicts")
+        world.engine.resolve(key, with: claude)
+        await until("reload started") { world.git.script.isRunning("conflicts") }
+        world.git.script.open("conflicts")
+        await until("conflicts loaded") { world.model.resolutions[key]?.conflicts.count == 1 }
+        await until("read-only shown") { world.model.resolutions[key]?.phase == .failed("Read-only") }
+        #expect(world.agents.script.count("resolve") == 0)
+    }
+
+    @Test func reloadDuringResolveDoesNotCopyStaleFailurePhase() {
+        var new = Resolution(conflicts: [Self.conflict(1)])
+        let failed = Resolution(conflicts: [], phase: .failed("disk is full"))
+        new.adopt(failed, isResolving: true)
+        #expect(new.phase == .open)
+    }
+
+    @Test func resolveWaitsForRestartedConflictReload() async {
+        let world = await world([Self.conflict(1, "a.txt")])
+        world.git.script.close("conflicts")
+        world.engine.resolve(key, with: claude)
+        await until("first load started") { world.git.script.isRunning("conflicts") }
+        moveOn(world, Self.conflict(2, "b.txt"))
+        await world.time.pass(1)
+        await until("restarted load started") { world.git.script.count("conflicts") == 2 }
+        world.git.script.open("conflicts")
+        await until("reload and resolve settled") { world.model.resolutions[key]?.conflicts.map(\.id) == [2] && world.model.mergeRuns[key]?.outcome != nil }
+        #expect(picks(world) == ["2 answer answer 2"] && world.model.resolutions[key]?.phase == .open)
+    }
+
+    @Test func mergeCheckMarkingBranchMergedForgetsResolutionAndStopsResolve() async {
+        let world = await loaded(Self.conflict(1))
+        world.agents.script.close("resolve")
+        world.engine.resolve(key, with: claude)
+        await until("resolving") { world.agents.script.isRunning("resolve") }
+
+        // Trunk gets a squash commit that merges feat/x: git.repo leaves branch.merge as .unknown, and git.merges finds .merged.
+        world.git.setMerge("feat/x", .merged)
+        world.git.change("/w/a") {
+            $0.branches[0].tip = "squashed-main"
+            $0.branches[1].merge = .unknown
+        }
+        world.system.change("/w/a/.git/refs/heads/main")
+        await world.time.pass(1)
+        await until("branch marked merged") { world.repo("a")?.branch("feat/x")?.merge == .merged }
+        await until("resolution forgotten and resolve cancelled") {
+            world.model.resolutions[key] == nil && !world.agents.script.isRunning("resolve")
+        }
+        world.agents.script.open("resolve")
+    }
 }

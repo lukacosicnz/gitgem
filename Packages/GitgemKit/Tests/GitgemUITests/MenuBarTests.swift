@@ -140,4 +140,71 @@ import Testing
         #expect(!enabled("Repo").contains { $0.hasPrefix("Commit") })
         #expect(!enabled("View").contains("Full-Screen Diff"))
     }
+
+    @Test func fullScreenDiffDisablesFallbackCommitCommands() {
+        model.open(id)
+        model.fullDiff = FullDiff(source: .working(id), path: "a.swift")
+        #expect(!enabled("Repo").contains { $0.hasPrefix("Commit") })
+        press("\r")
+        press("\r", [.command, .shift])
+        #expect(engine.ran.isEmpty)
+    }
+
+    @Test func fallbackCommitRespectsCommitButtonSetting() {
+        model.open(id)
+        // Before draft.files loads, .commit must not push and ⇧⌘↩ must stay off.
+        model.settings.commitButton = .commit
+        #expect(items("Repo")[0].title == "Commit" && items("Repo")[0].isEnabled && !items("Repo")[1].isEnabled)
+        press("\r")
+        #expect(engine.ran == [.commit(id, Commission(pushes: false))])
+
+        // Before draft.files loads, .newBranch on trunk must prompt instead of committing straight to main.
+        model.settings.commitButton = .newBranch
+        #expect(items("Repo")[0].title == "Commit to Branch…" && items("Repo")[0].isEnabled && items("Repo")[1].isEnabled)
+        press("\r")
+        #expect(model.prompt == .commitToBranch(id, Commission(pushes: true)) && engine.ran.count == 1)
+        model.prompt = nil
+        press("\r", [.command, .shift])
+        #expect(engine.ran.last == .commit(id, Commission(pushes: false)))
+
+        // After draft.files loads on a local repo with .newBranch on trunk, ⇧⌘↩ still commits directly.
+        model.repos[repo]?.remote = nil
+        Desk.of(model)[id].list(ChangedFiles(ChangeSet([FileChange(path: "a.swift", kind: .modified)])))
+        #expect(items("Repo")[0].title == "Commit 1 to Branch…" && items("Repo")[1].isEnabled)
+    }
+
+    @Test func detachedHeadRewrittenPushSheetsAndAskFromOtherPages() async {
+        model.open(id)
+
+        // Rewritten upstream labels Push as Force Push… in the Repo menu.
+        model.repos[repo]?.checkouts[0].upstream = Checkout.Upstream(name: "origin/main", ahead: 1, behind: 1, isRewritten: true)
+        #expect(enabled("Repo").contains("Force Push…") && !enabled("Repo").contains("Push"))
+
+        // Detached HEAD disables Push and falls back to local Commit (without secondary).
+        model.repos[repo]?.checkouts[0].head = .detached("1234567")
+        model.repos[repo]?.checkouts[0].upstream = nil
+        model.repos[repo]?.checkouts[0].unpushed = 2
+        #expect(items("Repo")[0].title == "Commit" && items("Repo")[0].isEnabled && !items("Repo")[1].isEnabled)
+        #expect(!enabled("Repo").contains("Push") && !enabled("Repo").contains("Force Push…"))
+        press("\r")
+        #expect(engine.ran == [.commit(id, Commission(pushes: false))])
+
+        // An open sheet disables Add Folder… (⌘O).
+        #expect(enabled("File").contains("Add Folder…"))
+        window.hasSheet = true
+        #expect(!enabled("File").contains("Add Folder…"))
+        window.hasSheet = false
+
+        // Leaving Ask open on a checkout and pressing ⌘K from Needs You re-opens that checkout with Ask still open.
+        commands.asking = id
+        model.place = .needs
+        let commands = commands, id = id
+        let bench = Bench([]) { _ in Text("needs").pageCommands { PageCommands(checkout: id) }.environment(commands) }
+        #expect(await bench.until { commands.checkout == id })
+        press("k")
+        #expect(model.place == .checkout(id) && commands.asking == id)
+        // Pressing ⌘K again while already on that checkout closes Ask.
+        press("k")
+        #expect(commands.asking == nil)
+    }
 }

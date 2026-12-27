@@ -6,8 +6,11 @@ import ProcessKit
 @MainActor
 final class Writer {
     @MainActor private final class Draft {
-        var task: Task<String?, Never>?
-        var readers = 0
+        let version: Int
+        var task: Task<Void, Never>?
+        var waiters: [UUID: CheckedContinuation<String?, Never>] = [:]
+        var result: String??
+        init(version: Int) { self.version = version }
     }
     private let agents: any AgentService
     private let surroundings: Surroundings
@@ -17,6 +20,7 @@ final class Writer {
     /// In the order they were written.
     private var order: [String] = []
     private var drafts: [String: Draft] = [:]
+    private var versions: [String: Int] = [:]
     /// Committing thirteen repos at once must not start thirteen AIs.
     private let gate = Gate(3)
 
@@ -28,39 +32,69 @@ final class Writer {
 
     /// nil when the AI doesn't answer in time, or can't. `recent` are titles whose style it should have.
     func message(for digest: Digest, recent: [String], in folder: String, fresh: Bool) async -> String? {
+        guard !Task.isCancelled else { return nil }
         let key = digest.fingerprint
         if !fresh, let message = known[key] { return message }
-        let draft = !fresh ? drafts[key] ?? Draft() : Draft()
-        drafts[key] = draft
-        draft.readers += 1
+        let draft: Draft
+        if !fresh, let current = drafts[key] {
+            draft = current
+        } else {
+            versions[key, default: 0] += 1
+            draft = Draft(version: versions[key, default: 0])
+            drafts[key] = draft
+        }
         if draft.task == nil {
             // It would write the same again otherwise.
             let text = digest.text + (fresh ? known[key].map { "\n\nThere is a title already, and it isn't good enough: \($0)" } ?? "" : "")
-            draft.task = Task { [agents, surroundings, gate, ask] in
+            draft.task = Task { [weak self, agents, surroundings, gate, ask] in
                 await gate.enter()
                 defer { Task { await gate.leave() } }
-                guard !Task.isCancelled else { return nil }
-                let message = try? await ask { choice in try await surroundings.within(20) { try await agents.message(for: text, recent: recent, with: choice, in: folder) } }
-                return message.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.flatMap { $0.isEmpty ? nil : $0 }
+                let message: String? = if Task.isCancelled { nil } else {
+                    (try? await ask { choice in try await surroundings.within(20) { try await agents.message(for: text, recent: recent, with: choice, in: folder) } })
+                        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                        .flatMap { $0.isEmpty ? nil : $0 }
+                }
+                draft.result = .some(message)
+                let waiters = draft.waiters
+                draft.waiters = [:]
+                if let self {
+                    if self.drafts[key] === draft { self.drafts[key] = nil }
+                    if let message, !Task.isCancelled, self.versions[key] == draft.version { self.remember(message, for: key) }
+                }
+                for waiter in waiters.values { waiter.resume(returning: message) }
             }
         }
-        let message = await withTaskCancellationHandler { await draft.task?.value } onCancel: {
+        let id = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if Task.isCancelled {
+                    if draft.waiters.isEmpty, draft.result == nil {
+                        draft.task?.cancel()
+                        if drafts[key] === draft { drafts[key] = nil }
+                    }
+                    return continuation.resume(returning: nil)
+                }
+                if let result = draft.result { return continuation.resume(returning: result) }
+                draft.waiters[id] = continuation
+            }
+        } onCancel: {
             Task { @MainActor in
-                // Others may still want it.
-                draft.readers -= 1
-                guard draft.readers == 0 else { return }
+                guard let waiter = draft.waiters.removeValue(forKey: id) else { return }
+                waiter.resume(returning: nil)
+                guard draft.waiters.isEmpty else { return }
                 draft.task?.cancel()
                 if self.drafts[key] === draft { self.drafts[key] = nil }
             }
         }
-        if drafts[key] === draft { drafts[key] = nil }
-        if let message { remember(message, for: key) }
-        return message
     }
 
     private func remember(_ message: String, for key: String) {
         if known.updateValue(message, forKey: key) == nil { order.append(key) }
-        if order.count > 300 { known[order.removeFirst()] = nil }
+        if order.count > 300 {
+            let oldest = order.removeFirst()
+            known[oldest] = nil
+            if drafts[oldest] == nil { versions[oldest] = nil }
+        }
     }
 }
 
@@ -80,7 +114,9 @@ extension LiveEngine {
         case .last: if let title = try? await git.commits(from: last, notIn: nil, in: repo.id, skip: 0, limit: 1).first?.title { return title }
         case .files: break
         // What is secret stays here. Asking costs something, so it isn't done for somebody who only looks.
-        case .ai: if !isReadOnly, !commission.includesSecrets, let message = await askAI(about: checkout, last, commission.paths, fresh: fresh) { return message }
+        case .ai:
+            let hasSecret = commission.includesSecrets || commission.paths?.contains(where: SecretRule(settings.neverCommit).matches) == true
+            if !isReadOnly, !hasSecret, let message = await askAI(about: checkout, last, commission.paths, fresh: fresh) { return message }
         }
         try Task.checkCancellation()
         let files = try await git.changes(in: .working(id), of: repo, neverCommit: settings.neverCommit).files

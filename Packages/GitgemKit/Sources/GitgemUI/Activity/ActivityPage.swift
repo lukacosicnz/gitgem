@@ -37,25 +37,27 @@ struct ActivityPage: View {
         // What is open stays open when a newer session comes in.
         .onChange(of: current?.id, initial: true) { _, id in desk.selected = id }
         .onAppear { isFocused = true }
-        .onChange(of: model.fullDiff) { _, full in if full == nil { isFocused = true } }
+        .onChange(of: model.fullDiff) { _, full in isFocused = full == nil }
     }
 
     private func columns(_ groups: [ActivityGroup], _ order: [AgentSession], _ current: AgentSession, _ desk: ActivityDesk) -> some View {
         TwoColumns("activity.list", "Width of Sessions", usual: 604, range: 340...900, rest: 330) { width in
             SessionList(groups: groups, selected: current.id, width: width) { select($0, desk) }
                 .onGeometryChange(for: CGFloat.self, of: \.size.height) { listHeight = $0 }
-                .focusable(interactions: .edit)
+                .focusable(model.fullDiff == nil, interactions: .edit)
                 .focusEffectDisabled()
                 .focused($isFocused)
-                .takesFreeKeys { isFocused = true }
+                .takesFreeKeys { if model.fullDiff == nil { isFocused = true } }
                 .endsSearch(in: model)
                 .onKeyPress(keys: KeyPress.walking) { key in
+                    guard model.fullDiff == nil else { return .ignored }
                     let index = order.firstIndex { $0.id == current.id } ?? 0
                     desk.selected = order[min(max(index + key.steps(page: Int(listHeight / SessionRow.height)), 0), order.count - 1)].id
                     return .handled
                 }
                 .onKeyPress(.return) {
-                    if current.canMove { ask(current) }
+                    guard model.fullDiff == nil else { return .ignored }
+                    if current.canMove, model.jobs[.session(current.id)]?.isBusy != true { ask(current) }
                     return .handled
                 }
         } second: {
@@ -85,7 +87,7 @@ struct ActivityPage: View {
     private func header(_ desk: ActivityDesk, _ sessions: [AgentSession]) -> some View {
         PageHeader(title: "Activity") {
             HeaderFind { isFocused = true }
-            if model.sessions.contains(where: { $0.end > model.settings.seen }) { PushButton("Mark as Seen", height: 24) { model.settings.seen = .now } }
+            if model.hasUnseenActivity { PushButton("Mark as Seen", height: 24) { model.settings.seen = .now } }
             PopupButton(desk.span.title, label: "Range", height: 24) {
                 ActivitySpan.allCases.map { span in MenuEntry(span.title, isOn: span == desk.span) { desk.span = span } }
             }
@@ -106,4 +108,6 @@ extension AppModel {
         guard let there = repos[session.repo]?.checkouts.map(\.id) else { return nil }
         return session.checkout.flatMap { there.contains($0) ? $0 : nil } ?? there.first
     }
+    /// Whether any visible repo has a session newer than what the user last saw.
+    var hasUnseenActivity: Bool { sessions.contains { $0.end > settings.seen && !settings.rule(for: $0.repo).isHidden } }
 }

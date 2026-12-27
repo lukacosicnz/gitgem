@@ -202,4 +202,26 @@ import Testing
         #expect(repo.trunkRef == "origin/main" && repo.branch("feat")?.merge == .merged)
         #expect(await sandbox.git.merges(in: repo) == ["next": .clean])
     }
+
+    @Test func squashedBranchWithSingleCommitAndMerge() async throws {
+        let path = try await sandbox.makeRepo()
+        try await sandbox.commit("Base", ["a": "1\n2\n3\n"], in: path)
+        try await sandbox.run("switch", "-qc", "feat", in: path)
+        try await sandbox.commit("Feat change", ["a": "1\nfeat\n3\n"], in: path)
+        try await sandbox.run("switch", "-q", "main", in: path)
+        try await sandbox.commit("Main change", ["a": "1\nmain\n3\n"], in: path)
+        try await sandbox.run("switch", "-q", "feat", in: path)
+        try await sandbox.run("merge", "main", in: path, isAllowedToFail: true)
+        try sandbox.write("1\nboth\n3\n", to: "a", in: path)
+        try await sandbox.run("add", "a", in: path)
+        try await sandbox.run("commit", "-q", "-m", "Merge main", in: path)
+        try await sandbox.run("switch", "-q", "main", in: path)
+        try await sandbox.run("merge", "-q", "--squash", "feat", in: path)
+        try await sandbox.commit("Squashed feat", in: path)
+        // Change the same line again so a plain 3-way merge-tree conflicts.
+        try await sandbox.commit("Later", ["a": "1\nlater\n3\n"], in: path)
+
+        let repo = try await sandbox.read(path)
+        #expect(await sandbox.git.merges(in: repo)["feat"] == .merged)
+    }
 }

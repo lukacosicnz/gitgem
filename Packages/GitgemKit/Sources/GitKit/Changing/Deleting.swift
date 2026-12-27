@@ -127,7 +127,7 @@ extension Workbench {
         guard !tree.isLocked else { throw Failure("Worktree is locked") }
         if !tree.isMissing {
             let there = Workbench(git, tree.path), id = CheckoutID(tree.path)
-            if let operation = try there.operation()?.kind { throw Failure("\(operation.title) in progress", remedy: .abort(id)) }
+            if let operation = try await there.operation()?.kind { throw Failure("\(operation.title) in progress", remedy: .abort(id)) }
             // Also new files that git was told not to mention.
             let changed = try await there.inspect(["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none", "--no-renames", "-z"]).split(separator: 0).map { String(decoding: $0.dropFirst(3), as: UTF8.self) }
             guard changed.isEmpty else {

@@ -189,4 +189,55 @@ struct GoingOnTests {
         #expect(try await lab.message(of: "HEAD~1") == "Feature\n\nWhat it does")
         #expect(try await lab.text("a.txt", at: "HEAD~1") == "one\n")
     }
+
+    @Test func reftableCherryPickAndRevertOperations() async throws {
+        let lab = try await ChangingLab(["a.txt": "base\n"], hasServer: false), reftable = lab.root + "/reftable"
+        try FileManager.default.createDirectory(atPath: reftable, withIntermediateDirectories: true)
+        try await lab.run("init", "-q", "--ref-format=reftable", "-b", "main", in: reftable)
+        try await lab.run("config", "user.name", "Tester", in: reftable)
+        try await lab.run("config", "user.email", "tester@example.com", in: reftable)
+        _ = try await lab.commit("Init", ["a.txt": "base\n"], in: reftable)
+        try await lab.run("switch", "-q", "-c", "feat", in: reftable)
+        try lab.write("feat\n", to: "a.txt", in: reftable)
+        try await lab.run("-c", "user.name=Alice", "-c", "user.email=alice@example.com", "commit", "-qam", "Feat change", in: reftable)
+        let feat = try await lab.hash("HEAD", in: reftable)
+        try await lab.run("switch", "-q", "main", in: reftable)
+        _ = try await lab.commit("Main change", ["a.txt": "main\n"], in: reftable)
+        let mainBefore = try await lab.hash("HEAD", in: reftable)
+        // A branch named CHERRY_PICK_HEAD must not look like an active operation.
+        try await lab.run("branch", "CHERRY_PICK_HEAD", in: reftable)
+        #expect(try await Workbench(lab.git, reftable).operation() == nil)
+
+        // 1. Conflicting cherry-pick in a reftable repo: pendingMessage, refusal of unrelated actions & undo, and abort must all work.
+        let undoPoint = try await lab.git.remember(try await lab.read(in: reftable), try await lab.checkout(in: reftable))
+        try await lab.run("cherry-pick", feat, in: reftable, mayFail: true)
+        #expect(await lab.git.pendingMessage(in: CheckoutID(reftable)) == "Feat change")
+        try await lab.fails("Cherry-Pick in progress", in: reftable) {
+            try await lab.git.discard(nil, in: try await lab.checkout(in: reftable))
+        }
+        try await lab.fails("Cherry-Pick in progress", in: reftable) {
+            try await lab.git.restore(undoPoint)
+        }
+        try await lab.git.abort(try await lab.checkout(in: reftable))
+        #expect(try await Workbench(lab.git, reftable).pseudoref("CHERRY_PICK_HEAD") == nil)
+        #expect(try await lab.hash("HEAD", in: reftable) == mainBefore)
+        #expect(try await lab.status(in: reftable).isEmpty)
+
+        // 2. Continuing a resolved cherry-pick in a reftable repo must use cherry-pick --continue (preserving original author and clearing CHERRY_PICK_HEAD).
+        try await lab.run("cherry-pick", feat, in: reftable, mayFail: true)
+        try lab.write("resolved\n", to: "a.txt", in: reftable)
+        _ = try await lab.git.commit(Commission(), message: "Resolved feat", in: try await lab.checkout(in: reftable), neverCommit: [])
+        #expect(try await Workbench(lab.git, reftable).pseudoref("CHERRY_PICK_HEAD") == nil)
+        #expect(try await lab.run("log", "-1", "--format=%an", "HEAD", in: reftable) == "Alice")
+        #expect(try await lab.message(in: reftable) == "Resolved feat")
+
+        // 3. Conflicting revert in a reftable repo: pendingMessage and abort must work.
+        let beforeRevert = try await lab.hash("HEAD", in: reftable)
+        try await lab.run("revert", mainBefore, in: reftable, mayFail: true)
+        #expect(await lab.git.pendingMessage(in: CheckoutID(reftable))?.contains("Revert \"Main change\"") == true)
+        try await lab.git.abort(try await lab.checkout(in: reftable))
+        #expect(try await lab.find("REVERT_HEAD", in: reftable) == nil)
+        #expect(try await lab.hash("HEAD", in: reftable) == beforeRevert)
+        #expect(try await lab.status(in: reftable).isEmpty)
+    }
 }

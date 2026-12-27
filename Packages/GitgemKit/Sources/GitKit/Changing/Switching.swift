@@ -21,7 +21,7 @@ extension GitClient {
     public func abort(_ checkout: Checkout) async throws {
         try await Failure.translating {
             let bench = Workbench(self, checkout.id.path)
-            guard let operation = try bench.operation() else { return }
+            guard let operation = try await bench.operation() else { return }
             if operation.kind == .bisect { return try await bench.keepingUp(on: operation.branch) { try await bench.endSearch(backTo: operation.branch) } }
             // Where it began. During a rebase HEAD isn't on the branch.
             let status = try await bench.status(), start = await bench.start(of: operation.kind), isRebase = operation.kind == .rebase && !bench.isPatching
@@ -62,11 +62,11 @@ extension GitClient {
 
                 await bench.restore(before, insteadOf: own, since: status.commit)
                 let now = try await bench.status(), isSame = now.entries.filter { !$0.isUntracked } == entries && now.head == status.head && now.commit == status.commit
-                if isSame, try bench.operation()?.kind == operation.kind, try await bench.withIndex(of: now.commit, { try await bench.capture(entries, index: $0, keepingForgotten: true) }) == tree {
+                if isSame, try await bench.operation()?.kind == operation.kind, try await bench.withIndex(of: now.commit, { try await bench.capture(entries, index: $0, keepingForgotten: true) }) == tree {
                     await bench.forget(kept)
                     throw problem ?? Failure("Git failed")
                 }
-                throw Failure("\(operation.kind.title) is half aborted", detail: [problem.map { Failure(from: $0).detail }, kept.map { "Before: " + $0 }].compactMap(\.self).joined(separator: "\n"), remedy: try bench.operation() == nil ? nil : .abort(checkout.id))
+                throw Failure("\(operation.kind.title) is half aborted", detail: [problem.map { Failure(from: $0).detail }, kept.map { "Before: " + $0 }].compactMap(\.self).joined(separator: "\n"), remedy: try await bench.operation() == nil ? nil : .abort(checkout.id))
             }
         }
     }
@@ -204,7 +204,7 @@ extension Workbench {
         var goal = status
         (goal.head, goal.commit) = (branch.map(Checkout.Head.branch) ?? .detached(commit), commit)
         // With --no-checkout it hasn't gone anywhere.
-        if (goal.head, goal.commit) != (status.head, status.commit), await hash("BISECT_HEAD") == nil {
+        if (goal.head, goal.commit) != (status.head, status.commit), try await pseudoref("BISECT_HEAD") == nil {
             let kept = try await keepLost(status)
             do { try await go(from: status, to: goal, by: ["switch", "--no-guess", "--no-overwrite-ignore", "--ignore-other-worktrees"] + (branch.map { [$0] } ?? ["--detach", commit])) } catch {
                 await Self.finishing { await forget(kept) }
@@ -216,7 +216,7 @@ extension Workbench {
 
     /// Git isn't in the middle of it anymore, and everything is as it was before that. `way`: from where to where HEAD goes with it. `isSure`: git says so.
     fileprivate func isOver(_ way: (from: Status, to: Status)?, isSure: Bool) async throws -> Bool {
-        guard try operation() == nil else { return false }
+        guard try await operation() == nil else { return false }
         if let (start, goal) = way, try await !isStill(at: goal) {
             // The files are those of the branch, but something was locked, and HEAD isn't there.
             let isUnmoved = if goal.head.branch == nil { true } else { await hash(goal.head.ref) == goal.commit }

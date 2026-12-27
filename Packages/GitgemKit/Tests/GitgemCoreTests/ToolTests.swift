@@ -309,4 +309,18 @@ import Testing
         await aMoment()
         #expect(state(world) == .ready && world.engine.failures.isEmpty)
     }
+
+    @Test func checkToolsDoesNotProbeToolThatBecameSignedOutOrMissing() async {
+        let world = await world()
+        world.agents.script.fail("message", unpaid)
+        _ = await message(world, a)
+        #expect(state(world) == .failed("Your subscription can’t be used") && world.agents.script.count("message") == 1)
+
+        // The user signed out before clicking Check Again; probing it with a message must not run or overwrite .signedOut.
+        world.agents.setTools([CLI(kind: .claude, version: "2", state: .signedOut)])
+        world.agents.script.fail("message", AgentError.failed(.claude, "Timed out"))
+        world.engine.checkTools()
+        await until("checked") { !world.engine.isCheckingTools && !world.model.cli(.claude).isLoading }
+        #expect(state(world) == .signedOut && world.agents.script.count("message") == 1)
+    }
 }

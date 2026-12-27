@@ -12,7 +12,8 @@ public final class SystemClient: SystemService {
 
     /// `folder` is where the settings and the cache are. nil: the usual place.
     public init(folder: String? = nil, home: String = NSHomeDirectory()) {
-        let store = Store(in: folder ?? Self.usualFolder(ProcessInfo.processInfo.environment))
+        let environment = ProcessInfo.processInfo.environment
+        let store = Store(in: folder ?? Self.usualFolder(environment), isReadOnly: folder == nil && Self.isReadOnly(environment))
         self.store = store
         self.home = home
         ending = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: nil) { _ in store.flush() }
@@ -21,6 +22,7 @@ public final class SystemClient: SystemService {
     deinit { ending.map(NotificationCenter.default.removeObserver) }
 
     static func usualFolder(_ environment: [String: String]) -> String { environment["GITGEM_HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? URL.applicationSupportDirectory.path + "/Gitgem" }
+    static func isReadOnly(_ environment: [String: String]) -> Bool { environment["GITGEM_READ_ONLY"] != nil }
 
     public func editors() -> [InstalledApp] { AppFinder.editors(chosen: chosen.editor) }
     public func terminals() -> [InstalledApp] { AppFinder.terminals(chosen: chosen.terminal) }

@@ -28,7 +28,7 @@ extension GitClient {
                 guard open.isEmpty else { throw Failure.conflict(open) }
                 try await bench.takeAway(entries, from: status) { tree in
                     let stash = try await bench.pack(entries, tree, from: status, separatesNew: true)
-                    try await bench.write(["stash", "store", "--quiet", "--message", bench.text(["log", "--max-count=1", "--format=%s", stash]), stash])
+                    try await bench.write(["stash", "store", "--quiet", "--message", bench.text(["log", "--max-count=1", "--no-show-signature", "--format=%s", stash]), stash])
                     return { _ = try? await bench.drop(stash) }
                 }
             }
@@ -56,7 +56,7 @@ extension GitClient {
                 // Staged as well: then it goes there too, and what else is staged stays.
                 var staged: [String: FileEntry?] = [:]
                 if let there = try await bench.staged()[path], there.object != old.object {
-                    staged[path] = FileEntry(mode: there.mode, object: there.object == new.object ? clean : try await bench.combine(there.object, clean, base: new.object))
+                    staged[path] = FileEntry(mode: there.mode, object: there.object == new.object ? clean : try await bench.combine(clean, there.object, base: new.object))
                 }
                 let before = try await bench.staged(of: staged.keys), tree = try await bench.withIndex(of: status.commit) { try await bench.capture([piece.entry], index: $0) }
                 let ref = try await bench.keep(try await bench.pack([piece.entry], tree, from: status), as: "discarded/\(Workbench.now)")

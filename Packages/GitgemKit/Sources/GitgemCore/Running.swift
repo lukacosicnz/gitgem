@@ -88,6 +88,7 @@ extension LiveEngine {
             try await surroundings.sleep(5)
             try Task.checkCancellation()
             release(run)
+            publishSessions()
         }
         do {
             let result = try await perform(run)
@@ -103,6 +104,7 @@ extension LiveEngine {
             if error is CancellationError || (Task.isCancelled && !failure.isUnsettled) { return end(run) }
             show(.failed(failure), for: run)
             if runs[run.action.job] === run { runs[run.action.job] = nil }
+            publishSessions()
         }
     }
 
@@ -111,7 +113,7 @@ extension LiveEngine {
     }
 
     /// The row's new state and the end of the job have to come together, or it would flash.
-    private func end(_ run: Run) {
+    func end(_ run: Run) {
         run.task?.cancel()
         release(run)
         guard runs[run.action.job] === run else { return }
@@ -154,7 +156,9 @@ extension LiveEngine {
         guard let seen = run.seen(id) else { throw Failure("Folder is gone") }
         return try await change(seen.repo, for: run) { repo in
             guard let checkout = repo.checkouts.first(where: { $0.id == id }) else { throw Failure("Folder is gone") }
-            guard checkout.head.branch == seen.head.branch else { throw checkout.head.branch.map { Failure($0, "is checked out") } ?? Failure("No longer on a branch") }
+            guard seen.head.branch == nil ? checkout.head == seen.head : checkout.head.branch == seen.head.branch else {
+                throw checkout.head.branch.map { Failure($0, "is checked out") } ?? (seen.head.branch == nil ? Failure("HEAD", "has moved on") : Failure("No longer on a branch"))
+            }
             return try await work(checkout, repo)
         }
     }

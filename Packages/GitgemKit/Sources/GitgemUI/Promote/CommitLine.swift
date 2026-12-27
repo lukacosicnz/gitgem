@@ -131,8 +131,8 @@ nonisolated struct CommitLine: Hashable {
     /// What a click on one of the trunk's commits picks: promoting it and all below it, or going back to it where it is live.
     func pick(commit index: Int, after pick: LinePick = .usual) -> LinePick {
         guard let last = stages.last, stages.count > 1 else { return .usual }
-        // While a stage before the last one is being rolled back, its commits say how far.
-        if case .backTo(_, let name) = pick, let stage = self.index(of: name), positions[stage] < index, index < live { return .backTo(commits[index].id, stage: name) }
+        // While a stage is being rolled back, commits below it say how far.
+        if case .backTo(_, let name) = pick, let stage = self.index(of: name), stage > 0, positions[stage] < index { return .backTo(commits[index].id, stage: name) }
         guard index < live, let stage = stages.indices.dropFirst().first(where: { positions[$0] > index }) else { return .backTo(commits[index].id, stage: last.name) }
         return .upTo(commits[index].id, stage: stages[stage].name)
     }
@@ -149,6 +149,12 @@ nonisolated struct CommitLine: Hashable {
             move.commit = commits[range.commits.lowerBound].id
         }
         return move
+    }
+
+    /// What the button next to `stage` does, falling back to `stage` itself when this cached line hasn't caught up yet.
+    func move(of stage: Stage, _ range: LineRange?) -> StageMove? {
+        guard let index = index(of: stage.name), index > 0, stages[index] == stage else { return StageMove(stage) }
+        return move(index, range)
     }
 
     // MARK: The diff

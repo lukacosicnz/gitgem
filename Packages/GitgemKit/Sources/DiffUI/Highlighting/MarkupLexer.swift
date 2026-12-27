@@ -198,7 +198,10 @@ nonisolated extension LineLexer {
             case "`", "~":
                 let mark = bytes[start], count = run(of: mark, at: start)
                 guard count >= 3 else { break }
-                let word = nextInk(start + count), name = String(decoding: bytes[word..<endOfWord(word)], as: UTF8.self)
+                let word = nextInk(start + count)
+                var info = word
+                while info < end, bytes[info].isWord || bytes[info] == "#" || bytes[info] == "+" || bytes[info] == "-" { info += 1 }
+                let name = String(decoding: bytes[word..<info], as: UTF8.self)
                 take(to: end, .string)
                 frames.append(.fence((Language.of(path: "x." + name.lowercased()) ?? Language.of(path: name))?.name ?? Self.spoken[name.lowercased()] ?? .plain, mark, count))
                 return

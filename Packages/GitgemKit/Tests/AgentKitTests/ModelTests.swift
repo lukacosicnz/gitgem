@@ -199,6 +199,8 @@ import Testing
         ])
         try play.tool(.antigravity, #"echo "Fetching available models..."; echo "Error: Please sign in to view available models. Launch the CLI without arguments to sign in." >&2; exit 1"#)
         #expect(await error { try await play.client.models(of: .antigravity) } == .signedOut(.antigravity))
+        try play.tool(.antigravity, #"echo "Fetching available models..."; echo "Error: Connection refused" >&2; exit 1"#)
+        #expect(await error { try await play.client.models(of: .antigravity) } == .failed(.antigravity, "Connection refused"))
     }
 
     // MARK: All of them

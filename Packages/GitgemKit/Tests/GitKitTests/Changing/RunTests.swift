@@ -502,4 +502,345 @@ struct RunTests {
         #expect(lab.text("a.txt") == "one\nours\nthree\nagent\n")
         #expect(!lab.exists("new.txt"))
     }
+
+    @Test func mvForceDoesNotOverwriteIgnoredOrUntrackedSecret() async throws {
+        let lab = try await ChangingLab(["a.txt": "a\n", "sub/x.txt": "x\n"])
+        try lab.write("local.conf\ndir/a.txt\n", to: ".git/info/exclude")
+        try lab.write("KEEP_IGNORED\n", to: "local.conf")
+        try lab.write("KEEP_DIR_IGNORED\n", to: "dir/a.txt")
+        try lab.write("SECRET=1\n", to: ".env")
+        for command in ["git mv -f a.txt local.conf", "git mv -f a.txt .env", "git mv -f a.txt dir"] {
+            try await fails(command, "Local changes in the way", in: lab)
+        }
+        #expect(lab.text("local.conf") == "KEEP_IGNORED\n")
+        #expect(lab.text("dir/a.txt") == "KEEP_DIR_IGNORED\n")
+        #expect(lab.text(".env") == "SECRET=1\n")
+        // Case-only self-rename with -f still works on APFS.
+        try await run("git mv -f a.txt A.txt", in: lab)
+        #expect(try await lab.lines("ls-files").contains("A.txt"))
+    }
+
+    @Test func addRefusesHiddenLargeFileAndAbsoluteSecretPath() async throws {
+        let lab = try await ChangingLab()
+        try await lab.moveToGitHub()
+        try lab.write("KEY=1\n", to: ".env")
+        try lab.write(size: LargeFile.limit + 1, to: "bin/chrome")
+        try await fails("git add \(lab.repo)/.env", "1 file may be secret", in: lab)
+        try await fails("git add \(lab.repo)/bin/chrome", "1 file is too large", in: lab)
+        // With status.showUntrackedFiles=no, an explicitly named >100 MB file must still be refused.
+        try await lab.run("config", "status.showUntrackedFiles", "no")
+        try await fails("git add bin/chrome", "1 file is too large", in: lab)
+        #expect(try await lab.lines("diff", "--cached", "--name-only").isEmpty)
+    }
+
+    @Test func forcePushResolvesAtSignAndHeadLease() async throws {
+        let lab = try await fork()
+        try await lab.run("switch", "-q", "feat")
+        try await lab.run("reset", "-q", "--hard", "HEAD~1")
+        // Up-to-date remote tracking ref: force-pushing via @ or HEAD lease must succeed.
+        try await run("git push --force origin @", in: lab)
+        #expect(try await lab.onServer("feat") == lab.hash("feat"))
+        try await lab.commit("Second", ["second.txt": "2\n"])
+        try await lab.run("push", "-q", "origin", "feat")
+        try await lab.run("reset", "-q", "--hard", "HEAD~1")
+        try await run("git push --force-with-lease=HEAD:0000000000000000000000000000000000000000 origin HEAD", in: lab)
+        #expect(try await lab.onServer("feat") == lab.hash("feat"))
+        // Once the server has unseen commits, both @ and HEAD lease must be rejected.
+        let theirs = try await lab.pushFromElsewhere(["theirs.txt": "theirs\n"], to: "feat")
+        for command in [
+            "git push --force origin @",
+            "git push origin +@",
+            "git push --force-with-lease=HEAD:\(theirs) origin HEAD",
+            "git push --force-with-lease=@:\(theirs) origin @",
+        ] {
+            try await fails(command, "Remote has moved on", in: lab)
+            #expect(try await lab.onServer("feat") == theirs, "\(command)")
+        }
+    }
+
+    @Test func plusPrefixedPushOptionCannotExecuteCodeOrBypassLease() async throws {
+        let lab = try await fork()
+        let theirs = try await lab.pushFromElsewhere(["theirs.txt": "theirs\n"], to: "feat")
+        let marker = lab.root + "/rce-marker"
+        for args in [
+            ["git", "push", "origin", "+--exec=touch \(marker)", "feat"],
+            ["git", "push", "origin", "+--receive-pack=touch \(marker)", "feat"],
+            ["git", "push", "origin", "+--force", "feat"],
+            ["git", "push", "origin", "+--mirror"],
+        ] {
+            try await lab.fails("Not allowed") { try await lab.git.run(args, in: lab.repo) }
+            #expect(!FileManager.default.fileExists(atPath: marker))
+            #expect(try await lab.onServer("feat") == theirs)
+        }
+    }
+
+    @Test func pullBlockedByIgnoredFileDoesNotMoveLocalBranch() async throws {
+        let lab = try await fork()
+        try await lab.run("branch", "other")
+        let otherBefore = try await lab.hash("other")
+        try await lab.pushFromElsewhere(["ignored.local": "remote\n"], to: "feat")
+        try lab.write("ignored.local\n", to: ".git/info/exclude")
+        try lab.write("keep me\n", to: "ignored.local")
+        try await fails("git pull origin +feat:other", "Local changes in the way", in: lab)
+        #expect(try await lab.hash("other") == otherBefore)
+        #expect(lab.text("ignored.local") == "keep me\n")
+    }
+
+    @Test func pullColonRefspecChecksRemoteHeadAndLeavesTargetUntouched() async throws {
+        let lab = try await fork()
+        // Switch to feat (tracking origin/feat, which does NOT have ignored.local) while origin/HEAD (main) adds ignored.local.
+        try await lab.run("switch", "-q", "feat")
+        try await lab.pushFromElsewhere(["ignored.local": "from-remote-head\n"], to: "main")
+        try await lab.run("branch", "foo")
+        let fooBefore = try await lab.hash("foo")
+        try lab.write("ignored.local\n", to: ".git/info/exclude")
+        try lab.write("keep me\n", to: "ignored.local")
+        for command in ["git pull origin :foo", "git pull origin +:foo", "git pull origin :newbranch"] {
+            try await fails(command, "Local changes in the way", in: lab)
+            #expect(lab.text("ignored.local") == "keep me\n", "\(command)")
+            #expect(try await lab.hash("foo") == fooBefore, "\(command)")
+            #expect(try await lab.find("refs/heads/newbranch") == nil, "\(command)")
+        }
+    }
+
+    @Test func pullWildcardRemoteRefspecSucceedsAndChecksIgnoredFiles() async throws {
+        let lab = try await fork()
+        try await lab.pushFromElsewhere(["extra.txt": "extra\n"], to: "main")
+        try await run("git pull --no-rebase origin 'refs/heads/*:refs/remotes/origin/*' '^refs/heads/feat'", in: lab)
+        #expect(lab.text("extra.txt") == "extra\n")
+
+        // When multiple branches are fetched by a wildcard refspec, an ignored file on any mergeable branch is blocked.
+        try await lab.pushFromElsewhere(["ignored.local": "from-main\n"], to: "main")
+        try lab.write("ignored.local\n", to: ".git/info/exclude")
+        try lab.write("keep me\n", to: "ignored.local")
+        try await fails("git pull --no-rebase origin 'refs/heads/*:refs/remotes/origin/*'", "Local changes in the way", in: lab)
+        #expect(lab.text("ignored.local") == "keep me\n")
+
+        // Wildcard refspecs targeting local branches are refused by PlanCommand.
+        try await lab.fails("Not allowed") { try await lab.git.run(["git", "pull", "origin", "refs/heads/*:refs/heads/*"], in: lab.repo) }
+    }
+
+    @Test func pullTagBlockedByIgnoredFileDoesNotCreateLocalTag() async throws {
+        let lab = try await ChangingLab()
+        let other = try await lab.clone("other")
+        _ = try await lab.commit("Tagged", ["ignored.local": "from-tag\n"], in: other)
+        try await lab.run("tag", "-a", "v2", "-m", "Release v2", in: other)
+        try await lab.run("tag", "v3", in: other)
+        try await lab.run("push", "-q", "origin", "v2", "v3", in: other)
+
+        try lab.write("ignored.local\n", to: ".git/info/exclude")
+        try lab.write("keep me\n", to: "ignored.local")
+        for command in ["git pull origin tag v2", "git pull origin tag v3"] {
+            try await fails(command, "Local changes in the way", in: lab)
+            #expect(lab.text("ignored.local") == "keep me\n", "\(command)")
+            #expect(try await lab.find("refs/tags/v2") == nil, "\(command)")
+            #expect(try await lab.find("refs/tags/v3") == nil, "\(command)")
+        }
+
+        // Malformed tag shorthand like `tag v3:foo` must be rejected without creating or moving local branch `foo`.
+        try await lab.fails("Not allowed") { try await lab.git.run(["git", "pull", "origin", "tag", "v3:foo"], in: lab.repo) }
+        #expect(try await lab.find("refs/heads/foo") == nil)
+        #expect(try await lab.find("refs/tags/v3") == nil)
+
+        // When FETCH_HEAD has only not-for-merge entries (e.g. pulling origin on a branch with no upstream),
+        // overwritten(by:) must not falsely report "Local changes in the way" from an unrelated not-for-merge branch.
+        try await lab.pushFromElsewhere(["ignored.local": "from-main\n"], to: "main")
+        try await lab.run("switch", "-q", "-c", "untracked-local")
+        let failure = try await lab.fails { try await run("git pull origin", in: lab) }
+        #expect(failure.title != "Local changes in the way")
+        #expect(lab.text("ignored.local") == "keep me\n")
+        try await lab.run("switch", "-q", "main")
+
+        // Once the ignored file is out of the way, pulling the tag works and creates the local tag.
+        try lab.delete("ignored.local")
+        try await run("git pull --no-edit origin tag v2", in: lab)
+        #expect(try await lab.find("refs/tags/v2") != nil)
+        #expect(lab.text("ignored.local") == "from-tag\n")
+    }
+
+    @Test func reftableBranchesNamedLikePseudorefsDoNotCreateBogusPseudorefs() async throws {
+        let lab = try await ChangingLab(hasServer: false), reftable = lab.root + "/reftable"
+        try FileManager.default.createDirectory(atPath: reftable, withIntermediateDirectories: true)
+        try await lab.run("init", "-q", "--ref-format=reftable", "-b", "main", in: reftable)
+        try await lab.run("config", "user.name", "Tester", in: reftable)
+        try await lab.run("config", "user.email", "tester@example.com", in: reftable)
+        let first = try await lab.commit("First", ["a.txt": "base\n"], in: reftable)
+
+        for name in ["CHERRY_PICK_HEAD", "AUTO_MERGE", "REBASE_HEAD", "REVERT_HEAD", "MERGE_AUTOSTASH"] {
+            try await lab.run("branch", name, in: reftable)
+        }
+        try await lab.run("tag", "BISECT_HEAD", in: reftable)
+
+        // Commit on branch CHERRY_PICK_HEAD and then undo: Traces must not treat the branch as a pseudoref and write a root CHERRY_PICK_HEAD.
+        try await lab.run("switch", "-q", "CHERRY_PICK_HEAD", in: reftable)
+        let point = try await lab.git.remember(try await lab.read(in: reftable), try await lab.checkout(in: reftable))
+        try await run("git commit --allow-empty -m 'Move branch'", in: lab, folder: reftable)
+        try await lab.git.restore(point)
+        #expect(try await lab.hash("refs/heads/CHERRY_PICK_HEAD", in: reftable) == first)
+
+        // Rollback of a conflicting merge while branch AUTO_MERGE exists must delete the root AUTO_MERGE pseudoref rather than setting it to the branch OID.
+        try await lab.run("switch", "-q", "-c", "side", in: reftable)
+        _ = try await lab.commit("Side", ["a.txt": "side\n"], in: reftable)
+        try await lab.run("switch", "-q", "AUTO_MERGE", in: reftable)
+        _ = try await lab.commit("Main conflict", ["a.txt": "ours\n"], in: reftable)
+        await #expect(throws: Failure.self) { try await run("git merge side", in: lab, folder: reftable) }
+        try lab.hook("pre-commit", "exit 1", in: reftable + "/.git")
+        await #expect(throws: Failure.self) { try await run("git commit --allow-empty -m 'Blocked'", in: lab, folder: reftable) }
+
+        let bench = Workbench(lab.git, reftable)
+        for name in ["CHERRY_PICK_HEAD", "AUTO_MERGE", "REBASE_HEAD", "REVERT_HEAD", "MERGE_AUTOSTASH", "BISECT_HEAD"] {
+            #expect(try await bench.pseudoref(name) == nil, "bogus root pseudoref \(name) was created")
+        }
+        #expect(try await lab.checkout(in: reftable).operation == nil)
+    }
+
+    @Test func reftableRunCommandStashBackupConflictRollbackAndPushRemote() async throws {
+        let lab = try await ChangingLab(hasServer: false), reftable = lab.root + "/reftable", fork = lab.root + "/fork.git", origin = lab.root + "/origin.git"
+        try FileManager.default.createDirectory(atPath: reftable, withIntermediateDirectories: true)
+        try await lab.run("init", "-q", "--ref-format=reftable", "-b", "main", in: reftable)
+        try await lab.run("config", "user.name", "Tester", in: reftable)
+        try await lab.run("config", "user.email", "tester@example.com", in: reftable)
+        try await lab.commit("First", ["a.txt": "base\n"], in: reftable)
+
+        // 1. Stash drop must back up the dropped stash and Undo must restore it on reftable repos.
+        try lab.write("wip\n", to: "a.txt", in: reftable)
+        try await lab.run("stash", "push", "-q", "-m", "saved", in: reftable)
+        let stashID = try await lab.hash("refs/stash", in: reftable)
+        let point = try await lab.git.remember(try await lab.read(in: reftable), try await lab.checkout(in: reftable))
+        try await run("git stash drop", in: lab, folder: reftable)
+        #expect(try await lab.find("refs/stash", in: reftable) == nil)
+        #expect(try await lab.lines("for-each-ref", "--format=%(objectname)", "refs/gitgem/discarded", in: reftable) == [stashID])
+        try await lab.git.restore(point)
+        #expect(try await lab.find("refs/stash", in: reftable) == stashID)
+
+        // 2. Conflicting cherry-pick must roll back CHERRY_PICK_HEAD and AUTO_MERGE in reftable.
+        try await lab.run("switch", "-q", "-c", "feat", in: reftable)
+        let feat = try await lab.commit("Feat", ["a.txt": "feat\n"], in: reftable)
+        try await lab.run("switch", "-q", "main", in: reftable)
+        _ = try await lab.commit("Main", ["a.txt": "main\n"], in: reftable)
+        await #expect(throws: Failure.self) { try await run("git cherry-pick \(feat)", in: lab, folder: reftable) }
+        #expect(try await lab.find("CHERRY_PICK_HEAD", in: reftable) == nil)
+        #expect(try await lab.find("AUTO_MERGE", in: reftable) == nil)
+        #expect(try await lab.status(in: reftable).isEmpty)
+
+        // 3. Force push without naming a remote must resolve branch.<name>.pushRemote on reftable repos.
+        try await lab.run("init", "-q", "--bare", "-b", "main", origin, in: lab.root)
+        try await lab.run("init", "-q", "--bare", "-b", "main", fork, in: lab.root)
+        try await lab.run("remote", "add", "origin", origin, in: reftable)
+        try await lab.run("remote", "add", "fork", fork, in: reftable)
+        try await lab.run("push", "-q", "-u", "origin", "main", in: reftable)
+        try await lab.run("push", "-q", "fork", "main", in: reftable)
+        try await lab.run("config", "branch.main.pushRemote", "fork", in: reftable)
+        let initialFork = try await lab.find("refs/heads/main", in: fork)
+        let pushPoint = try await lab.git.remember(try await lab.read(in: reftable), try await lab.checkout(in: reftable))
+        _ = try await lab.commit("Push to fork", ["f.txt": "f\n"], in: reftable)
+        try await run("git push", in: lab, folder: reftable)
+        #expect(try await lab.find("refs/heads/main", in: fork) == lab.hash("HEAD", in: reftable))
+        #expect(try await lab.find("refs/heads/main", in: origin) == initialFork)
+        try await lab.git.restore(pushPoint)
+        #expect(try await lab.find("refs/heads/main", in: fork) == initialFork)
+    }
+
+    @Test func ignoredFilesProtectedAcrossMergeShorthandTreeishAndModifyDelete() async throws {
+        let lab = try await ChangingLab([".gitignore": "ignored.txt\n", "base.txt": "base\n", "data.txt": "v1\n"], hasServer: false)
+        // Branch `other` adds ignored.txt and modifies data.txt.
+        try await lab.run("switch", "-q", "-c", "other")
+        try lab.write("from-other\n", to: "ignored.txt")
+        try lab.write("v2-from-other\n", to: "data.txt")
+        try await lab.run("add", "-f", "ignored.txt", "data.txt")
+        try await lab.run("commit", "-qm", "Other changes")
+        let otherTree = try await lab.run("rev-parse", "other^{tree}")
+
+        // Branch `del` adds and then deletes ignored.txt (so reverting it re-adds ignored.txt).
+        try await lab.run("switch", "-q", "-c", "del", "main")
+        try lab.write("tracked-del\n", to: "ignored.txt")
+        try await lab.run("add", "-f", "ignored.txt")
+        try await lab.run("commit", "-qm", "Track ignored")
+        try await lab.run("rm", "-q", "ignored.txt")
+        try await lab.run("commit", "-qm", "Delete ignored")
+
+        // Back on `main`: diverge by deleting data.txt, ignoring it, and adding main.txt.
+        try await lab.run("switch", "-q", "main")
+        try await lab.run("rm", "-q", "data.txt")
+        try lab.write("ignored.txt\ndata.txt\n", to: ".gitignore")
+        try lab.write("main\n", to: "main.txt")
+        try await lab.run("add", ".gitignore", "main.txt")
+        try await lab.run("commit", "-qm", "Diverge main and drop data.txt")
+        try await lab.run("branch", "--set-upstream-to=other", "main")
+
+        // 1. `git merge` (no operands, merging @{upstream}) and `git merge FETCH_HEAD` (multi-entry FETCH_HEAD) must not overwrite ignored.txt.
+        try lab.write("PRECIOUS\n", to: "ignored.txt")
+        try await lab.fails("Local changes in the way") { try await run("git merge", in: lab) }
+        #expect(lab.text("ignored.txt") == "PRECIOUS\n")
+        try await lab.run("fetch", "-q", ".", "del", "other")
+        try await lab.fails("Local changes in the way") { try await run("git merge FETCH_HEAD", in: lab) }
+        #expect(lab.text("ignored.txt") == "PRECIOUS\n")
+        // With merge.defaultToUpstream=false, no-operand `git merge` does not merge FETCH_HEAD (git itself rejects it without false-positive blocking).
+        try await lab.run("config", "merge.defaultToUpstream", "false")
+        let noUpstream = try await lab.fails { try await run("git merge", in: lab) }
+        #expect(noUpstream.title != "Local changes in the way")
+        #expect(lab.text("ignored.txt") == "PRECIOUS\n")
+        try await lab.run("config", "--unset", "merge.defaultToUpstream")
+
+        // 2. `git merge -` and `git cherry-pick -` (when @{-1} is `other`) must not overwrite ignored.txt.
+        try await lab.run("switch", "-q", "other")
+        try await lab.run("switch", "-q", "main")
+        try lab.write("PRECIOUS\n", to: "ignored.txt")
+        try await lab.fails("Local changes in the way") { try await run("git merge -", in: lab) }
+        #expect(lab.text("ignored.txt") == "PRECIOUS\n")
+        try await lab.fails("Local changes in the way") { try await run("git cherry-pick -", in: lab) }
+        #expect(lab.text("ignored.txt") == "PRECIOUS\n")
+
+        // 3. `git revert -` (when @{-1} is `del`) must not overwrite ignored.txt.
+        try await lab.run("switch", "-q", "del")
+        try await lab.run("switch", "-q", "main")
+        try lab.write("PRECIOUS\n", to: "ignored.txt")
+        try await lab.fails("Local changes in the way") { try await run("git revert -", in: lab) }
+        #expect(lab.text("ignored.txt") == "PRECIOUS\n")
+
+        // 4. Tree-ish sources (`other^{tree}` and raw tree OID) in `git restore` and `git checkout` must not overwrite ignored.txt.
+        try await lab.fails("Local changes in the way") { try await run("git restore --source=other^{tree} ignored.txt", in: lab) }
+        #expect(lab.text("ignored.txt") == "PRECIOUS\n")
+        try await lab.fails("Local changes in the way") { try await run("git restore --source=\(otherTree) ignored.txt", in: lab) }
+        #expect(lab.text("ignored.txt") == "PRECIOUS\n")
+        try await lab.fails("Local changes in the way") { try await run("git checkout other^{tree} -- ignored.txt", in: lab) }
+        #expect(lab.text("ignored.txt") == "PRECIOUS\n")
+        try lab.delete("ignored.txt")
+
+        // 5. Modify/delete over ignored data.txt during `git merge`, `git cherry-pick`, and `git stash pop` must be blocked (never clobbered/deleted on rollback).
+        try lab.write("PRECIOUS DATA\n", to: "data.txt")
+        try await lab.fails("Local changes in the way") { try await run("git merge other", in: lab) }
+        #expect(lab.text("data.txt") == "PRECIOUS DATA\n")
+        try await lab.fails("Local changes in the way") { try await run("git cherry-pick other", in: lab) }
+        #expect(lab.text("data.txt") == "PRECIOUS DATA\n")
+
+        // Stash modifying data.txt from before it was deleted, then pop while data.txt is ignored on disk.
+        try lab.delete("data.txt")
+        try await lab.run("switch", "-q", "-c", "stashing", "main~1")
+        try lab.write("stashed-v2\n", to: "data.txt")
+        try await lab.run("stash", "push", "-q", "-m", "mod data")
+        try await lab.run("switch", "-q", "main")
+        try lab.write("PRECIOUS DATA\n", to: "data.txt")
+        try await lab.fails("Local changes in the way") { try await run("git stash pop", in: lab) }
+        #expect(lab.text("data.txt") == "PRECIOUS DATA\n")
+
+        // 6. `git cherry-pick -m 2 <merge>` must inspect diff against mainline parent 2.
+        try lab.delete("data.txt")
+        try await lab.run("switch", "-q", "-c", "side", "main~1")
+        try lab.write("from-side\n", to: "ignored.txt")
+        try await lab.run("add", "-f", "ignored.txt")
+        try await lab.run("commit", "-qm", "Side adds ignored")
+        try await lab.run("switch", "-q", "-c", "base2", "main~1")
+        try lab.write("b2\n", to: "b2.txt")
+        try await lab.run("add", "b2.txt")
+        try await lab.run("commit", "-qm", "Base2")
+        // Merge base2 into side: Parent 1 = side (has ignored.txt), Parent 2 = base2 (no ignored.txt), so `-m 2` adds ignored.txt!
+        try await lab.run("switch", "-q", "side")
+        try await lab.run("merge", "-q", "--no-edit", "base2")
+        let mergeCommit = try await lab.hash("HEAD")
+        try await lab.run("switch", "-q", "main")
+        try lab.write("PRECIOUS\n", to: "ignored.txt")
+        try await lab.fails("Local changes in the way") { try await run("git cherry-pick -m 2 \(mergeCommit)", in: lab) }
+        #expect(lab.text("ignored.txt") == "PRECIOUS\n")
+    }
 }

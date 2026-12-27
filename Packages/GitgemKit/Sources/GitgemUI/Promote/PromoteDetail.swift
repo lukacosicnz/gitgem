@@ -21,7 +21,10 @@ struct PromoteDetail: View {
         // Not a group: that would start over whenever one takes the place of the other.
         ZStack { if let run { StageRun(repo: repo, run: run, desk: desk).id(run.id) } else { commits(of: shown) } }
         .allowsHitTesting(run != nil || shown.id == repo.id)
-        .pageCommands { PageCommands(primary: run.map(primary) ?? primary) }
+        .pageCommands {
+            let primary = run.map(primary) ?? primary
+            return PageCommands(primary: primary, secondary: primary == nil ? nil : Command(title: "Commit", isEnabled: false) {})
+        }
         .onChange(of: isKnown ? repo.id : nil, initial: true) { _, known in if let known { last = known } }
         .onChange(of: repo.id) { old, _ in model.forgetMergedRuns(in: old) }
         .onDisappear { model.forgetMergedRuns(in: repo.id) }
@@ -70,8 +73,13 @@ struct PromoteDetail: View {
     private var primary: Command? {
         // Otherwise it would commit something in the meantime.
         guard let line = desk.lines[repo.id] else { return Command(title: "Promote", isEnabled: false) {} }
-        guard let range = desk.range(in: repo.id), let move = line.move(range.stage, range) else { return nil }
-        let step = StageStep(repo: repo, stage: line.stages[range.stage].name, move: move, desk: desk, model: model)
+        let picked: (stage: String, move: StageMove)? = desk.range(in: repo.id).flatMap { range in
+            let name = line.stages[range.stage].name
+            guard let current = repo.stages.dropFirst().first(where: { $0.name == name }), let move = line.move(of: current, range) else { return nil }
+            return (name, move)
+        } ?? repo.stages.dropFirst().reversed().lazy.compactMap { stage in StageMove(stage).map { (stage.name, $0) } }.first
+        guard let picked else { return nil }
+        let step = StageStep(repo: repo, stage: picked.stage, move: picked.move, desk: desk, model: model)
         return Command(title: step.title, isEnabled: step.isReady && model.fullDiff == nil, run: step.run)
     }
 

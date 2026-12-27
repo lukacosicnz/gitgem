@@ -155,7 +155,13 @@ public struct AgentClient: AgentService {
 
     // MARK: Sessions
     public func sessions(since: Date, below folders: [String]) async -> [SessionLog] {
-        let folders = folders.map { $0 == "~" || $0.hasPrefix("~/") ? surroundings.home + $0.dropFirst() : $0 }.map { $0.count > 1 && $0.hasSuffix("/") ? String($0.dropLast()) : $0 }
+        var home = surroundings.home
+        while home.count > 1, home.hasSuffix("/") { home.removeLast() }
+        let folders = folders.compactMap { raw -> String? in
+            var folder = if raw == "~" { home } else if raw.hasPrefix("~/") { (home == "/" ? "" : home) + raw.dropFirst() } else { raw }
+            while folder.count > 1, folder.hasSuffix("/") { folder.removeLast() }
+            return folder.isEmpty ? nil : folder
+        }
         // Reading blocks, so it happens elsewhere than on the few threads that tasks share.
         return await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .utility).async {

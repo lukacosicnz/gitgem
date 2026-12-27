@@ -159,9 +159,21 @@ import Testing
     }
 
     @Test func mergesPRWhoseTitleMentionsAlreadyMerged() async throws {
-        let hub = try FakeHub(.fails("✓ Merged pull request me/app#5 (Skip already merged branches)", status: 0))
-        try await hub.client.merge(5, of: "me/app", method: .merge, head: hash(5))
-        #expect(hub.calls.count == 1)
+        for (method, prefix) in [(MergeMethod.merge, "✓ Merged pull request"), (.squash, "✓ Squashed and merged pull request"), (.rebase, "✓ Rebased and merged pull request")] {
+            let hub = try FakeHub(.fails("\(prefix) me/app#5 (Handle PR that was already merged)", status: 0))
+            try await hub.client.merge(5, of: "me/app", method: method, head: hash(5))
+            #expect(hub.calls.count == 1, "\(method)")
+        }
+    }
+
+    @Test func surfacesStdoutOnlyErrorsInOpenPullAndMerge() async throws {
+        let openHub = try FakeHub(FakeHub.Answer(out: "Bad credentials (HTTP 401)", error: "", status: 1))
+        let openFailure = await #expect(throws: Failure.self) { try await openHub.client.openPull(in: "me/app", head: "x", base: "main", title: "t", body: "") }
+        #expect(openFailure?.title == "Sign in to GitHub" && openFailure?.detail == "Bad credentials (HTTP 401)")
+
+        let mergeHub = try FakeHub(FakeHub.Answer(out: "GraphQL: Head branch was modified. Review and try the merge again.", error: "", status: 1))
+        let mergeFailure = await #expect(throws: Failure.self) { try await mergeHub.client.merge(5, of: "me/app", method: .squash, head: hash(5)) }
+        #expect(mergeFailure?.title == "Pull request changed" && mergeHub.calls.count == 1)
     }
 
     @Test func publishesRepoWhoseNameStartsWithHyphen() async throws {

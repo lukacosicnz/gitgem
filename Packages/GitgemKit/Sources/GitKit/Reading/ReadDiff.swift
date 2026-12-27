@@ -13,11 +13,24 @@ extension GitClient {
         for comparison in try await comparisons(of: source, in: repo) where found == nil { found = try await listing(of: comparison, in: folder).first { $0.file.path == path }.map { (comparison, $0) } }
         guard let (comparison, change) = found else { return FileDiff(path: path, kind: .modified, note: .noContent) }
         if isHidden(change.file) { return FileDiff(change.file, note: .secret) }
-        let paths = [change.file.oldPath, path].compactMap(\.self)
-        let output = try await read(["diff-tree", "-r", "-p", "-M", "--no-ext-diff", "--no-textconv"] + comparison + ["--"] + paths, in: folder, environment: Self.literally, limit: FileDiff.limit(force))
+        let paths = [change.file.oldPath, path].compactMap(\.self), hasCollision = Self.hasPrefixCollision(paths)
+        let output: Output, headers: Set<String>?
+        if hasCollision, let old = change.old, let new = change.new {
+            if old == new { return FileDiff(change.file, note: .noContent) }
+            let direct = try await ask(["diff"] + Self.plainDiff + Self.asLines + [old, new], in: folder, limit: FileDiff.limit(force))
+            if direct.succeeded {
+                (output, headers) = (direct, nil)
+            } else {
+                output = try await read(["diff-tree", "-r", "-p", "-M", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/"] + comparison + ["--"] + Self.exactPathspecs(paths), in: folder, limit: FileDiff.limit(force))
+                headers = DiffParser.headers(for: path, oldPath: change.file.oldPath)
+            }
+        } else {
+            output = try await read(["diff-tree", "-r", "-p", "-M", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/"] + comparison + ["--"] + Self.exactPathspecs(paths), in: folder, limit: FileDiff.limit(force))
+            headers = hasCollision ? DiffParser.headers(for: path, oldPath: change.file.oldPath) : nil
+        }
         if output.isCut {
             if let added = change.file.additions, let removed = change.file.deletions { return FileDiff(change.file, note: .tooLarge(lines: added + removed)) }
-        } else if let diff = FileDiff(change.file, output.stdout, force: force) { return diff }
+        } else if let diff = FileDiff(change.file, output.stdout, force: force, headers: headers) { return diff }
         async let old = size(of: change.old, in: folder)
         async let new = size(of: change.new, in: folder)
         return FileDiff(change.file, note: .binary(old: await old, new: await new))
@@ -28,16 +41,25 @@ extension GitClient {
         let file = FileChange(path: path, oldPath: entry.oldPath, kind: entry.kind)
         if isHidden(file) { return FileDiff(file, note: .secret) }
         if entry.isUntracked { return NewFile.diff(file, in: folder, force: force) }
-        func ask(_ options: [String], limit: Int? = nil) async throws -> Output {
-            if entry.isForgotten { return try await read(["diff"] + Self.plainDiff + options + ["HEAD:" + path, "--", path], in: folder, environment: Self.literally, limit: limit) }
-            return try await workingDiff(options, paths: [entry.oldPath, path].compactMap(\.self), in: folder, limit: limit)
+        let paths = [entry.oldPath, path].compactMap(\.self), hasCollision = !entry.isForgotten && Self.hasPrefixCollision(paths)
+        var headers: Set<String>?
+        func askDiff(_ options: [String], limit: Int? = nil) async throws -> Output {
+            if entry.isForgotten { return try await ask(["diff"] + Self.plainDiff + options + ["HEAD:" + path, "--", path], in: folder, environment: Self.literally, limit: limit) }
+            if hasCollision, let oldPath = entry.oldPath {
+                let direct = try await ask(["diff"] + Self.plainDiff + options + ["HEAD:" + oldPath, "--", path], in: folder, environment: Self.literally, limit: limit)
+                if direct.succeeded { return direct }
+                headers = DiffParser.headers(for: path, oldPath: oldPath)
+            }
+            return try await workingDiff(options, paths: paths, in: folder, limit: limit)
         }
-        let output = try await ask(Self.asLines, limit: FileDiff.limit(force))
+        let output = try await askDiff(Self.asLines, limit: FileDiff.limit(force))
+        if entry.isForgotten, !output.succeeded { return NewFile.diff(file, in: folder, force: force) }
         if output.isCut {
             // Nobody gets to see these lines, only how many there are, and git can count them without writing them all down.
-            let counts = TreeChange.all(in: try await ask(Self.asCounts).stdout).flatMap { [$0.file.additions, $0.file.deletions] }
+            let allowed = Set(paths)
+            let counts = TreeChange.all(in: try await askDiff(Self.asCounts).stdout).filter { allowed.contains($0.file.path) }.flatMap { [$0.file.additions, $0.file.deletions] }
             if !counts.contains(nil) { return FileDiff(file, note: .tooLarge(lines: counts.compactMap(\.self).reduce(0, +))) }
-        } else if let diff = FileDiff(file, output.stdout, force: force) { return diff }
+        } else if let diff = FileDiff(file, output.stdout, force: force, headers: headers) { return diff }
         return FileDiff(file, note: .binary(old: await size(of: "HEAD:" + (entry.oldPath ?? path), in: folder), new: FileFacts(at: folder + "/" + path).flatMap { $0.isFolder ? nil : $0.size }))
     }
 
@@ -56,9 +78,9 @@ extension FileDiff {
     fileprivate init(_ file: FileChange, note: Note) { self.init(path: file.path, oldPath: file.oldPath, kind: file.kind, note: note) }
 
     /// Reads what git wrote about a file. nil when that isn't text.
-    fileprivate init?(_ file: FileChange, _ output: Data, force: Bool) {
+    fileprivate init?(_ file: FileChange, _ output: Data, force: Bool, headers: Set<String>? = nil) {
         self.init(path: file.path, oldPath: file.oldPath, kind: file.kind)
-        let parser = DiffParser(output)
+        let parser = DiffParser(output, headers: headers)
         if parser.isBinary { return nil }
         if !force, parser.changed > Self.limits.lines || parser.longestLine > Self.limits.lineLength {
             note = .tooLarge(lines: parser.changed)

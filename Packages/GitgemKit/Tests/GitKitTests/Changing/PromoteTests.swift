@@ -525,6 +525,16 @@ struct PromoteTests {
         #expect(failure.title.count <= 32)
         #expect(failure.title.hasPrefix(String(mine.prefix(7))))
     }
+
+    @Test func turnDetectionWorksWithFixedGrepPatternType() async throws {
+        let (lab, back) = try await broken()
+        try await lab.run("config", "grep.patternType", "fixed")
+        try await fix("production", in: lab)
+        let merged = try await mergeBack(in: lab)
+        #expect(try await lab.files(at: merged) == ["a.txt", "b.txt", "c.txt", "fix.txt"])
+        #expect(try await lab.run("merge-base", back, merged) == back)
+        #expect(try await promote(in: lab) == merged)
+    }
 }
 
 private extension ChangingLab {

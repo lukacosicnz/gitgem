@@ -34,10 +34,13 @@ extension GitClient {
     /// What `git diff-tree` has to compare.
     func comparison(of source: DiffSource, in repo: Repo) async throws -> [String] {
         switch source {
-        case .working: ["HEAD"]
-        case .commit(_, let commit): ["--root", "--diff-merges=first-parent", "--no-commit-id", commit]
-        case .range(_, let from, let to): try await [from, to].concurrentMap { $0.isHash ? $0 : await place(of: $0, in: repo.id.path) ?? $0 }
-        case .branch(_, let name): try await span(of: name, in: repo)
+        case .working: return ["HEAD"]
+        case .commit(_, let commit): return ["--root", "--diff-merges=first-parent", "--no-commit-id", commit]
+        case .range(_, let from, let to):
+            var ends = try await [from, to].concurrentMap { $0.isHash ? $0 : await place(of: $0, in: repo.id.path) ?? $0 }
+            if ends[0] == DiffSource.nothing, let other = await hash(of: ends[1], in: repo.id.path), other.count == 64 { ends[0] = Self.emptyTree(for: other) }
+            return ends
+        case .branch(_, let name): return try await span(of: name, in: repo)
         }
     }
 
@@ -55,14 +58,35 @@ extension GitClient {
     /// Files may be called "[id].tsx", which isn't meant as a pattern.
     static let literally = ["GIT_LITERAL_PATHSPECS": "1"]
 
+    /// Matches these exact paths without pulling in files inside a folder that shares a path's name.
+    static func exactPathspecs(_ paths: [String]) -> [String] {
+        func escaped(_ path: String) -> String {
+            path.map { "*?[\\".contains($0) ? "\\\($0)" : String($0) }.joined()
+        }
+        return paths.flatMap { path in
+            let prefix = path + "/"
+            return paths.contains { $0.hasPrefix(prefix) } ? [":(literal)" + path] : [":(literal)" + path, ":(exclude)\(escaped(path))/*"]
+        }
+    }
+
+    static func hasPrefixCollision(_ paths: [String]) -> Bool {
+        paths.contains { path in
+            let prefix = path + "/"
+            return paths.contains { $0.hasPrefix(prefix) }
+        }
+    }
+
+    static func emptyTree(for hash: String) -> String { hash.count == 64 ? emptyTrees[1] : DiffSource.nothing }
+
     /// From where a branch forked to its tip.
     private func span(of branch: String, in repo: Repo) async throws -> [String] {
         let path = repo.id.path, here = "refs/heads/" + branch, there = "refs/remotes/\(repo.remote?.name ?? "origin")/" + branch, isRemote = repo.branch(branch)?.isLocal == false
         var found = await hash(of: isRemote ? there : here, in: path)
         if found == nil { found = await hash(of: isRemote ? here : there, in: path) }
         guard let tip = found else { throw Failure("\(branch) is gone") }
+        let empty = Self.emptyTree(for: tip)
         let fork = try await ask(["merge-base", repo.trunkPlace, tip], in: path)
-        guard fork.succeeded else { return [DiffSource.nothing, tip] }
+        guard fork.succeeded else { return [empty, tip] }
         if fork.text != tip { return [fork.text, tip] }
 
         // It was merged. The oldest commit on the trunk that has it did that, and what it brought is what the trunk didn't have right before.
@@ -71,15 +95,19 @@ extension GitClient {
         let having = Set(try await later)
         if let merge = try await line.last(where: { having.contains($0[0]) }), merge.count > 2, merge[1] != tip {
             let before = try await ask(["merge-base", merge[1], tip], in: path)
-            return [before.succeeded ? before.text : DiffSource.nothing, tip]
+            return [before.succeeded ? before.text : empty, tip]
         }
         // The trunk was just moved up to its tip. Then only the branch's own log knows where it began. It may never have got a commit of its own.
-        if let start = GitFolder(of: path).flatMap({ beginning(of: branch, in: $0) }), try await ask(["merge-base", "--is-ancestor", start, tip], in: path).succeeded { return [start, tip] }
-        return [await hash(of: tip + "^", in: path) ?? DiffSource.nothing, tip]
+        if let folder = GitFolder(of: path), let start = await beginning(of: branch, in: folder, repo: path), try await ask(["merge-base", "--is-ancestor", start, tip], in: path).succeeded { return [start, tip] }
+        return [await hash(of: tip + "^", in: path) ?? empty, tip]
     }
 
     /// The commit a branch was made at.
-    private func beginning(of branch: String, in folder: GitFolder) -> String? {
+    private func beginning(of branch: String, in folder: GitFolder, repo: String) async -> String? {
+        if folder.isReftable {
+            guard let line = await reflog("refs/heads/" + branch, in: repo).last, line.isFirst else { return nil }
+            return String(line.new)
+        }
         guard let line = GitFolder.line(folder.common + "/logs/refs/heads/" + branch).flatMap({ ReflogLine($0[...]) }), line.isFirst else { return nil }
         return String(line.new)
     }
@@ -92,11 +120,12 @@ extension GitClient {
 
     /// Runs `git diff` between the last commit, or nothing when there is none yet, and the files as they are.
     func workingDiff(_ options: [String], paths: [String] = [], in folder: String, limit: Int? = nil) async throws -> Output {
-        let output = try await ask(["diff"] + Self.plainDiff + options + ["HEAD", "--"] + paths, in: folder, environment: Self.literally, limit: limit)
+        let specs = Self.exactPathspecs(paths)
+        let output = try await ask(["diff"] + Self.plainDiff + options + ["HEAD", "--"] + specs, in: folder, limit: limit)
         if output.succeeded { return output }
         guard await isUnborn(folder) else { throw CommandError.failed(tool: "git", status: output.status, message: output.errorText) }
         let nothing = try await read(["hash-object", "-t", "tree", "/dev/null"], in: folder).text
-        return try await read(["diff"] + Self.plainDiff + options + [nothing, "--"] + paths, in: folder, environment: Self.literally, limit: limit)
+        return try await read(["diff"] + Self.plainDiff + options + [nothing, "--"] + specs, in: folder, limit: limit)
     }
 
     func workingChanges(in folder: String) async throws -> [FileChange] {
@@ -115,8 +144,14 @@ extension GitClient {
             if entry.isUntracked {
                 file.additions = lines[entry.path] ?? nil
             } else if entry.isForgotten {
-                let output = try await read(["diff"] + Self.plainDiff + Self.asCounts + ["HEAD:" + entry.path, "--", entry.path], in: folder, environment: Self.literally)
-                if let change = TreeChange.all(in: output.stdout).first?.file { (file.additions, file.deletions) = (change.additions, change.deletions) }
+                let output = try await ask(["diff"] + Self.plainDiff + Self.asCounts + ["HEAD:" + entry.path, "--", entry.path], in: folder, environment: Self.literally)
+                if output.succeeded {
+                    if let change = TreeChange.all(in: output.stdout).first?.file { (file.additions, file.deletions) = (change.additions, change.deletions) }
+                } else {
+                    // HEAD:<path> isn't a blob (for instance a submodule replaced by a file).
+                    let count = NewFile.lineCount(of: folder + "/" + entry.path)
+                    (file.additions, file.deletions) = count.map { ($0, 1) } ?? (nil, nil)
+                }
             } else if let change = known[entry.path] {
                 (file.additions, file.deletions) = (change.additions, change.deletions)
                 // It moved, and then changed so much that git compares it with nothing.
@@ -150,10 +185,10 @@ struct TreeChange: Sendable {
             } else {
                 let parts = field.split(separator: "\t", maxSplits: 2, omittingEmptySubsequences: false)
                 guard parts.count == 3 else { break }
-                var path = String(parts[2])
+                var path = String(parts[2]), old: String?
                 // The old and the new name follow when it moved.
-                if path.isEmpty { (_, path) = (fields.popFirst(), fields.popFirst() ?? "") }
-                guard let place = places[path] else { continue }
+                if path.isEmpty { (old, path) = (fields.popFirst(), fields.popFirst() ?? "") }
+                guard let place = places[path] ?? old.flatMap({ places[$0] }) else { continue }
                 (changes[place].file.additions, changes[place].file.deletions) = (Int(parts[0]), Int(parts[1]))
             }
         }

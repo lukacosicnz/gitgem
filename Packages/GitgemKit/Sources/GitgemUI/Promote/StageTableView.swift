@@ -52,12 +52,13 @@ struct StageTableView: View {
                 }
                 .scrollBounceBehavior(.basedOnSize)
                 .onGeometryChange(for: CGFloat.self, of: \.size.height) { height = $0 }
-                .focusable(interactions: .edit)
+                .focusable(model.fullDiff == nil, interactions: .edit)
                 .focusEffectDisabled()
                 .focused(isFocused)
-                .takesFreeKeys { isFocused.wrappedValue = true }
+                .takesFreeKeys { if model.fullDiff == nil { isFocused.wrappedValue = true } }
                 .endsSearch(in: model)
                 .onKeyPress(keys: KeyPress.walking) { key in
+                    guard model.fullDiff == nil else { return .ignored }
                     let repos = groups.flatMap(\.repos), current = repos.firstIndex { $0.id == selected } ?? 0
                     guard !repos.isEmpty else { return .ignored }
                     let next = repos[min(max(current + key.steps(page: Int(height / TrackRow.height)), 0), repos.count - 1)].id
@@ -66,9 +67,11 @@ struct StageTableView: View {
                     return .handled
                 }
                 .onKeyPress(.return) {
+                    guard model.fullDiff == nil else { return .ignored }
                     if let repo = groups.flatMap(\.repos).first(where: { $0.id == selected }) { open(repo) }
                     return .handled
                 }
+                .onChange(of: model.fullDiff != nil) { _, isFull in if isFull { isFocused.wrappedValue = false } }
             }
         }
         .accessibilityElement(children: .contain)
@@ -181,7 +184,11 @@ private struct TrackRow: View {
 
     @ViewBuilder private func track(_ places: [Int]) -> some View {
         let line = isSelected ? desk.lines[repo.id] : nil, range = isSelected ? desk.range(in: repo.id) : nil
-        let pickedStage = range.flatMap { range in line.flatMap { $0.stages.indices.contains(range.stage) ? $0.stages[range.stage].name : nil } }
+        let pickedStage: String? = range.flatMap { range in
+            guard let line, line.stages.indices.contains(range.stage) else { return nil }
+            let stage = line.stages[range.stage]
+            return repo.stages.dropFirst().contains(stage) ? stage.name : nil
+        }
         ForEach(0..<columns.titles.count, id: \.self) { column in
             // The stage that this piece of the line leads to. It may be further on, when a repo has fewer than others.
             let stage = places.firstIndex { $0 >= column } ?? 0, isHere = places.contains(column), tone = tone(stage, range, pickedStage: pickedStage)
@@ -217,7 +224,8 @@ private struct TrackRow: View {
     }
 
     @ViewBuilder private func button(_ stage: Int, _ range: LineRange?) -> some View {
-        let name = repo.stages[stage].name, move = desk.lines[repo.id].flatMap { line in isSelected ? line.index(of: name).flatMap { line.move($0, range) } : nil } ?? StageMove(repo.stages[stage])
+        let current = repo.stages[stage], name = current.name
+        let move = isSelected ? desk.lines[repo.id]?.move(of: current, range) ?? StageMove(current) : StageMove(current)
         let isBusy = StageButton.job(of: name, in: repo.id, before: move, model) != nil || model.mergeRuns[BranchKey(repo.id, name)].map { $0.outcome == nil } == true
         // The line ends at whatever is on it, also where that lets something shine through.
         StageButton(repo: repo, stage: name, move: move, desk: desk, isShort: true)

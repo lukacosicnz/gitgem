@@ -187,4 +187,23 @@ import Testing
         #expect(world.model.asks[main]?.canUndo == true)
         world.git.script.open("stash")
     }
+
+    @Test func stoppingThinkWhileFindingToolsDoesNotRunPlanOrOverwriteStandIn() async {
+        let world = World(.make("/w/a"))
+        world.agents.setPlan(Plan(commands: ["git status"]))
+        await world.start()
+        world.model.clis = CLIKind.allCases.map { CLI(kind: $0) }
+        world.agents.script.close("find")
+        world.model.asks[main] = Ask(prompt: "first", choice: AIChoice(cli: .codex))
+        world.engine.think(in: main)
+        await until("finding tools") { world.agents.script.isRunning("find") }
+        world.engine.stopPlan(in: main)
+        #expect(world.model.asks[main]?.phase == .idle)
+
+        world.agents.setTools([CLI(kind: .claude, version: "1", state: .ready)])
+        world.agents.script.open("find")
+        await until("find finished") { !world.agents.script.isRunning("find") }
+        await aMoment()
+        #expect(world.agents.script.count("plan") == 0 && world.model.asks[main]?.standIn == nil && world.model.asks[main]?.phase == .idle)
+    }
 }

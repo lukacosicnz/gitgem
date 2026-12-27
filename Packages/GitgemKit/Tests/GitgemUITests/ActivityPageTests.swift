@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import GitgemModel
 @testable import GitgemUI
@@ -167,6 +168,13 @@ import Testing
         #expect(rows(bench) == ["team/api, Add dates", "team/api, Fix login"])
     }
 
+    @Test func hiddenRepoUnseenSessionsDoNotShowMarkAsSeen() async {
+        let unseenHidden = Self.session("Secret work", 0.005, in: Self.web)
+        let seenVisible = Self.session("Old work", 1.0, in: Self.api)
+        let bench = await bench([unseenHidden, seenVisible], seenHoursAgo: 0.5) { $0.settings.rules[Self.web] = RepoRule(isHidden: true) }
+        #expect(!bench.buttons.contains("Mark as Seen"))
+    }
+
     @Test func theMenuBarIsAboutTheSelectedSession() async {
         let commands = Commands()
         let bench = Bench(Self.repo(Self.api)) { model in
@@ -181,5 +189,56 @@ import Testing
         #expect(commands.primary?.isEnabled == true)
         commands.primary?.run()
         #expect(bench.model.prompt != nil)
+    }
+
+    @Test func returnRespectsBusyMoveJobAndFullScreenDiff() async throws {
+        let found = WindowReader.Found(), engine = DiffEngine()
+        engine.changes = { _ in DiffEngine.files("logo.png") }
+        engine.diffs = { path, _ in FileDiff(path: path, kind: .modified, note: .binary(old: 10, new: 20)) }
+        let movable = Self.sessions[1]
+        struct Host: View {
+            @Environment(AppModel.self) private var model
+            let found: WindowReader.Found
+            var body: some View {
+                ActivityPage()
+                    .overlay { if let full = model.fullDiff { FullDiffView(full: full) } }
+                    .background(WindowReader(found: found))
+            }
+        }
+        let bench = Bench([Self.repo(Self.api, group: "team")]) { model in
+            model.engine = engine
+            model.sessions = [movable]
+            ActivityDesk.of[model].span = .week
+            return Host(found: found)
+        }
+        #expect(await bench.until { bench.selected.contains("team/api, Fix login") && found.window != nil })
+        let window = try #require(found.window)
+        // Focus the session list.
+        #expect(await bench.press("team/api, Fix login"))
+
+        // While a move job is already busy on this session, Return must not reopen the Move to Branch prompt.
+        bench.model.jobs[.session(movable.id)] = Job(action: .moveToBranch(movable, name: "fix/login", opensPull: false), phase: .running(nil))
+        await bench.settle()
+        window.type("\r")
+        await bench.settle()
+        #expect(bench.model.prompt == nil)
+
+        // While FullDiffView covers the window (even with a non-text binary diff), Return must not open the prompt behind it.
+        bench.model.jobs = [:]
+        bench.model.isSearching = true
+        bench.model.search = "Fix"
+        await bench.settle()
+        // Move focus back to the session list while search remains active, then open FullDiffView.
+        #expect(await bench.press("team/api, Fix login"))
+        bench.model.fullDiff = FullDiff(source: .range(Self.api, from: "parent0", to: "Fix login0"), path: "logo.png")
+        #expect(await bench.until { bench.item("Full-Screen Diff") != nil })
+        await bench.settle()
+        window.type("\r")
+        await bench.settle()
+        #expect(bench.model.prompt == nil)
+        // Escape must dismiss FullDiffView rather than ending search behind it.
+        window.type("\u{1B}")
+        #expect(await bench.until { bench.model.fullDiff == nil })
+        #expect(bench.model.isSearching && bench.model.search == "Fix")
     }
 }
