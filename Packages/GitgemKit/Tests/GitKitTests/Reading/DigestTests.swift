@@ -204,4 +204,19 @@ import Testing
         }
         #expect(text.contains("+plain") && text.contains("+6") && text.contains("+f") && text.contains("+visible"))
     }
+
+    @Test func prefixCollisionDigestSkipsLargeAndSecretSiblings() async throws {
+        let path = try await sandbox.makeRepo()
+        let huge = String(repeating: "HUGE_LINE_DATA\n", count: 6_000)
+        try await sandbox.commit("One", ["foo": "a\nb\nc\nd\ne\n"], in: path)
+        try FileManager.default.removeItem(atPath: path + "/foo")
+        try sandbox.write("a\nb\nc\nd\ne\nf\n", to: "foo/index.js", in: path)
+        try sandbox.write(huge, to: "foo/bundle.txt", in: path)
+        try sandbox.write("SUPER_SECRET_TOKEN\n", to: "foo/secret.pem", in: path)
+        try await sandbox.run("add", "-A", in: path)
+
+        let text = try await digest(path).text
+        #expect(text.contains("foo/index.js") && text.contains("+f"))
+        #expect(!text.contains("HUGE_LINE_DATA") && !text.contains("SUPER_SECRET_TOKEN") && !text.contains("secret.pem"))
+    }
 }

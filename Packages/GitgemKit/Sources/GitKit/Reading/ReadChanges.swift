@@ -185,10 +185,10 @@ struct TreeChange: Sendable {
             } else {
                 let parts = field.split(separator: "\t", maxSplits: 2, omittingEmptySubsequences: false)
                 guard parts.count == 3 else { break }
-                var path = String(parts[2])
+                var path = String(parts[2]), old: String?
                 // The old and the new name follow when it moved.
-                if path.isEmpty { (_, path) = (fields.popFirst(), fields.popFirst() ?? "") }
-                guard let place = places[path] else { continue }
+                if path.isEmpty { (old, path) = (fields.popFirst(), fields.popFirst() ?? "") }
+                guard let place = places[path] ?? old.flatMap({ places[$0] }) else { continue }
                 (changes[place].file.additions, changes[place].file.deletions) = (Int(parts[0]), Int(parts[1]))
             }
         }

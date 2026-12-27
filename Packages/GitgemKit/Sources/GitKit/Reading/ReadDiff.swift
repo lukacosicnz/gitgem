@@ -13,9 +13,21 @@ extension GitClient {
         for comparison in try await comparisons(of: source, in: repo) where found == nil { found = try await listing(of: comparison, in: folder).first { $0.file.path == path }.map { (comparison, $0) } }
         guard let (comparison, change) = found else { return FileDiff(path: path, kind: .modified, note: .noContent) }
         if isHidden(change.file) { return FileDiff(change.file, note: .secret) }
-        let paths = [change.file.oldPath, path].compactMap(\.self), specs = Self.exactPathspecs(paths)
-        let headers = Self.hasPrefixCollision(paths) ? DiffParser.headers(for: path, oldPath: change.file.oldPath) : nil
-        let output = try await read(["diff-tree", "-r", "-p", "-M", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/"] + comparison + ["--"] + specs, in: folder, limit: FileDiff.limit(force))
+        let paths = [change.file.oldPath, path].compactMap(\.self), hasCollision = Self.hasPrefixCollision(paths)
+        let output: Output, headers: Set<String>?
+        if hasCollision, let old = change.old, let new = change.new {
+            if old == new { return FileDiff(change.file, note: .noContent) }
+            let direct = try await ask(["diff"] + Self.plainDiff + Self.asLines + [old, new], in: folder, limit: FileDiff.limit(force))
+            if direct.succeeded {
+                (output, headers) = (direct, nil)
+            } else {
+                output = try await read(["diff-tree", "-r", "-p", "-M", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/"] + comparison + ["--"] + Self.exactPathspecs(paths), in: folder, limit: FileDiff.limit(force))
+                headers = DiffParser.headers(for: path, oldPath: change.file.oldPath)
+            }
+        } else {
+            output = try await read(["diff-tree", "-r", "-p", "-M", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/"] + comparison + ["--"] + Self.exactPathspecs(paths), in: folder, limit: FileDiff.limit(force))
+            headers = hasCollision ? DiffParser.headers(for: path, oldPath: change.file.oldPath) : nil
+        }
         if output.isCut {
             if let added = change.file.additions, let removed = change.file.deletions { return FileDiff(change.file, note: .tooLarge(lines: added + removed)) }
         } else if let diff = FileDiff(change.file, output.stdout, force: force, headers: headers) { return diff }
@@ -29,10 +41,15 @@ extension GitClient {
         let file = FileChange(path: path, oldPath: entry.oldPath, kind: entry.kind)
         if isHidden(file) { return FileDiff(file, note: .secret) }
         if entry.isUntracked { return NewFile.diff(file, in: folder, force: force) }
-        let paths = [entry.oldPath, path].compactMap(\.self)
-        let headers = entry.isForgotten || !Self.hasPrefixCollision(paths) ? nil : DiffParser.headers(for: path, oldPath: entry.oldPath)
+        let paths = [entry.oldPath, path].compactMap(\.self), hasCollision = !entry.isForgotten && Self.hasPrefixCollision(paths)
+        var headers: Set<String>?
         func askDiff(_ options: [String], limit: Int? = nil) async throws -> Output {
             if entry.isForgotten { return try await ask(["diff"] + Self.plainDiff + options + ["HEAD:" + path, "--", path], in: folder, environment: Self.literally, limit: limit) }
+            if hasCollision, let oldPath = entry.oldPath {
+                let direct = try await ask(["diff"] + Self.plainDiff + options + ["HEAD:" + oldPath, "--", path], in: folder, environment: Self.literally, limit: limit)
+                if direct.succeeded { return direct }
+                headers = DiffParser.headers(for: path, oldPath: oldPath)
+            }
             return try await workingDiff(options, paths: paths, in: folder, limit: limit)
         }
         let output = try await askDiff(Self.asLines, limit: FileDiff.limit(force))

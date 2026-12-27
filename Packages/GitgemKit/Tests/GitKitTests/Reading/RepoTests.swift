@@ -522,6 +522,47 @@ import Testing
         #expect(moves.contains { $0.commit == signed && $0.kind == .commit })
     }
 
+    @Test func reftableCherryPickAndRevertOperations() async throws {
+        let path = sandbox.path("reftable-ops")
+        try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
+        try await sandbox.run("init", "-q", "--ref-format=reftable", "-b", "main", in: path)
+        try await sandbox.commit("Base", ["a": "1\n"], in: path)
+        try await sandbox.run("switch", "-qc", "feat", in: path)
+        let feat = try await sandbox.commit("Feat", ["a": "2\n"], in: path)
+        try await sandbox.run("switch", "-q", "main", in: path)
+        try await sandbox.commit("Main", ["a": "3\n"], in: path)
+        let wt = sandbox.path("reftable-ops-wt")
+        try await sandbox.run("worktree", "add", "-q", "-b", "wt", wt, "main", in: path)
+
+        func snapshot() throws -> [String: Date] {
+            let folder = path + "/.git"
+            return try Dictionary(uniqueKeysWithValues: FileManager.default.subpathsOfDirectory(atPath: folder).map { ($0, try FileManager.default.attributesOfItem(atPath: folder + "/" + $0)[.modificationDate] as? Date ?? .distantPast) })
+        }
+
+        // Single-commit cherry-pick conflict in main worktree (CHERRY_PICK_HEAD lives in the reftable, not as a loose file).
+        try await sandbox.run("cherry-pick", feat, in: path, isAllowedToFail: true)
+        for file in try FileManager.default.subpathsOfDirectory(atPath: path + "/.git") {
+            try FileManager.default.setAttributes([.modificationDate: Date.now - 100], ofItemAtPath: path + "/.git/" + file)
+        }
+        let before = try snapshot()
+        let duringPick = try await sandbox.read(path)
+        #expect(duringPick.main?.operation == .cherryPick)
+        #expect(duringPick.checkouts.first { $0.id == CheckoutID(wt) }?.operation == nil)
+        #expect(try await sandbox.git.checkout(at: path, of: RepoID(path), neverCommit: []).operation == .cherryPick)
+        #expect(try snapshot() == before)
+        try await sandbox.run("cherry-pick", "--abort", in: path)
+
+        // Single-commit revert conflict in linked worktree (REVERT_HEAD lives in the reftable, scoped to that worktree).
+        try await sandbox.run("revert", "--no-edit", "HEAD~1", in: wt, isAllowedToFail: true)
+        let duringRevert = try await sandbox.read(path)
+        #expect(duringRevert.main?.operation == nil)
+        #expect(duringRevert.checkouts.first { $0.id == CheckoutID(wt) }?.operation == .revert)
+        #expect(try await sandbox.git.checkout(at: wt, of: RepoID(path), neverCommit: []).operation == .revert)
+        try await sandbox.run("revert", "--abort", in: wt)
+
+        #expect(try await sandbox.read(path).checkouts.allSatisfy { $0.operation == nil })
+    }
+
     private func ref(_ name: String, age: Int = 0, target: String? = nil) -> BranchRef {
         BranchRef(full: name, tip: "1", tree: "1", date: Date(timeIntervalSince1970: 1_000_000 - Double(age)), track: .init(), target: target)
     }
