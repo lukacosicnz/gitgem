@@ -15,7 +15,7 @@ struct AppBundle {
         guard let data = FileManager.default.contents(atPath: path + "/Contents/Info.plist"), let info = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any], let id = info["CFBundleIdentifier"] as? String else { return nil }
         self.path = path
         self.id = id
-        executable = (info["CFBundleExecutable"] as? String).map { path + "/Contents/MacOS/" + $0 }
+        executable = (info["CFBundleExecutable"] as? String).flatMap { $0.isEmpty ? nil : path + "/Contents/MacOS/" + $0 }
         category = info["LSApplicationCategoryType"] as? String
         documents = info["CFBundleDocumentTypes"] as? [[String: Any]] ?? []
     }

@@ -58,8 +58,16 @@ private let developer = "public.app-category.developer-tools"
     @Test func theChosenOneIsThereWhateverItIs() throws {
         let place = try Temporary()
         let bundles = try [place.app("TextEdit.app", "com.apple.TextEdit"), place.app("Zed.app", "dev.zed.Zed")]
-        #expect(editors(bundles) == ["Zed"] && editors(bundles, chosen: "com.apple.TextEdit") == ["Zed", "TextEdit"] && editors(bundles, chosen: "dev.zed.Zed") == ["Zed"])
+        #expect(editors(bundles) == ["Zed"] && editors(bundles, chosen: "com.apple.TextEdit") == ["Zed", "TextEdit"] && editors(bundles, chosen: "com.apple.textedit") == ["Zed", "TextEdit"] && editors(bundles, chosen: "dev.zed.Zed") == ["Zed"])
         #expect(try AppFinder.choose(from: [place.app("Rio.app", "com.raphaelamorim.rio")], known: KnownApp.terminals, last: nil, chosen: "com.raphaelamorim.rio").map(\.name) == ["Rio"])
+    }
+
+    @Test func emptyBundleExecutableIsNil() throws {
+        let place = try Temporary()
+        try place.folder("EmptyExec.app/Contents")
+        let info: [String: Any] = ["CFBundleIdentifier": "org.empty", "CFBundleExecutable": ""]
+        try PropertyListSerialization.data(fromPropertyList: info, format: .binary, options: 0).write(to: URL(fileURLWithPath: place.path + "/EmptyExec.app/Contents/Info.plist"))
+        #expect(AppBundle(place.path + "/EmptyExec.app")?.executable == nil)
     }
 
     @Test func eachIsKnownOnce() {
@@ -175,5 +183,24 @@ private let developer = "public.app-category.developer-tools"
         #expect(try first("net.kovidgoyal.kitty", nil) == .start(["--single-instance", "--directory", "/my project"]) && first("net.kovidgoyal.kitty", "/s.command") == .start(["--single-instance", "--directory", "/my project", "/s.command"]))
         #expect(try first("org.alacritty", nil) == .start(["--working-directory", "/my project"]) && first("org.alacritty", "/s.command") == .start(["--working-directory", "/my project", "-e", "/s.command"]))
         #expect(try first("org.tabby", nil) == .start(["open", "/my project"]) && first("org.tabby", "/s.command") == .start(["run", "/s.command"]))
+    }
+
+    @Test @MainActor func xcodeHandlesRootAndTrailingSlash() throws {
+        let place = try Temporary()
+        try place.folder("repo/App.xcodeproj")
+        try place.write("repo/src/a.swift")
+        let launch = try first("com.apple.dt.Xcode", "/X.app", "src/a.swift", folder: place.path + "/repo/")
+        #expect(launch == .tool("/X.app/Contents/Developer/usr/bin/xed", ["--project", place.path + "/repo/App.xcodeproj", "--line", "12", place.path + "/repo/src/a.swift"], environment: ["DEVELOPER_DIR": "/X.app/Contents/Developer"]))
+        // Root folder must terminate rather than looping forever on "/".
+        let rootLaunch = try first("com.apple.dt.Xcode", "/X.app", nil, folder: "/")
+        #expect(rootLaunch == .tool("/X.app/Contents/Developer/usr/bin/xed", ["/"], environment: ["DEVELOPER_DIR": "/X.app/Contents/Developer"]))
+    }
+
+    @Test @MainActor func codeEditorSkipsEmptyAppNameAndDirectoriesInBin() throws {
+        let place = try Temporary(), file = try place.write("a.txt")
+        let app = try place.app("Odd.app", "org.odd", files: ["Resources/app/bin/z-real"])
+        try place.write("Odd.app/Contents/Resources/app/product.json", #"{"applicationName": ""}"#)
+        try place.folder("Odd.app/Contents/Resources/app/bin/a-subdir")
+        #expect(try first(app.id, app.path, "a.txt", folder: place.path) == .tool(app.path + "/Contents/Resources/app/bin/z-real", ["--goto", file + ":12", place.path]))
     }
 }

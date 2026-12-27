@@ -20,7 +20,10 @@ struct Surroundings: Sendable {
 
     func find(_ tool: String) throws -> String {
         guard let path else { return try Tools.find(tool) }
-        guard let found = path.map({ $0 + "/" + tool }).first(where: FileManager.default.isExecutableFile) else { throw CommandError.notFound(tool) }
+        guard let found = path.map({ $0 + "/" + tool }).first(where: { candidate in
+            var isDirectory: ObjCBool = false
+            return FileManager.default.isExecutableFile(atPath: candidate) && FileManager.default.fileExists(atPath: candidate, isDirectory: &isDirectory) && !isDirectory.boolValue
+        }) else { throw CommandError.notFound(tool) }
         return found
     }
 }

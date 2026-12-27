@@ -107,7 +107,7 @@ struct OpenCode: AgentTool {
         var parents: [String: String] = [:], records: [String: SessionRecord] = [:], ends: [String: Double] = [:]
         database.each("SELECT id, parent_id, title, directory, time_created, time_updated FROM session_v2", []) { row in
             guard let id = row.text(0), let folder = row.text(3) else { return }
-            if let parent = row.text(1) { parents[id] = parent }
+            if let parent = row.text(1), !parent.isEmpty { parents[id] = parent }
             guard row.text(2) != Self.title, row.integer(5) >= milliseconds else { return }
             records[id] = SessionRecord(session: id, title: row.text(2), folder: folder)
             records[id]?.worked(at: Double(row.integer(4)) / 1000, in: folder, on: nil)

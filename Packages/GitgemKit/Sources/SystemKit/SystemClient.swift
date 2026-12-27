@@ -31,7 +31,7 @@ public final class SystemClient: SystemService {
 
     /// What `open` tries, one after the other.
     static func launches(_ path: String?, line: Int?, folder: String, in app: InstalledApp) -> [Launch] {
-        let file = path.map { $0.hasPrefix("/") ? $0 : folder + "/" + $0 }
+        let file = path.map { $0.hasPrefix("/") ? $0 : (folder.hasSuffix("/") ? folder : folder + "/") + $0 }
         // A file that was deleted can't be shown, but its project can.
         let opening = Opening(app: app.path, folder: folder, file: file.flatMap { FileManager.default.fileExists(atPath: $0) ? $0 : nil }, line: line)
         let ways = (KnownApp.editors + [KnownApp.xcode]).first { $0.matches(app.id) }?.ways ?? Ways.ways(of: AppBundle(app.path))

@@ -16,8 +16,8 @@ public struct HubClient: HubService {
     }
 
     public func isReady() async -> Bool {
-        await gh.signIn.answer { [gh] in
-            guard Tools.has(gh.tool) else { return false }
+        guard Tools.has(gh.tool) else { return false }
+        return await gh.signIn.answer { [gh] in
             // Without a connection it still counts: gh would have said so if nobody were signed in.
             guard let output = try? await gh.look(["api", "--hostname", "github.com", "user", "--silent"], patience: .seconds(15)) else { return true }
             return !Refusal.isSignedOut(output)
@@ -131,7 +131,7 @@ public struct HubClient: HubService {
             try await Task.sleep(for: pause)
             output = try await gh.change(arguments)
         }
-        let wasMerged = output.errorText.contains("already merged")
+        let wasMerged = output.succeeded ? output.errorText.contains("was already merged") && !output.errorText.contains("✓ Merged pull request") : output.errorText.contains("already merged")
         guard !output.succeeded || wasMerged else { return }
 
         let trouble = Refusal.failure(output)
@@ -168,7 +168,8 @@ public struct HubClient: HubService {
         guard try await ask(["symbolic-ref", "--quiet", "HEAD"]).succeeded else { throw Failure("Not on a branch") }
         let hasCommits = try await ask(["rev-parse", "--verify", "--quiet", "HEAD"]).succeeded
 
-        let arguments = ["repo", "create", name, isPrivate ? "--private" : "--public", "--source", folder, "--remote", "origin"] + (hasCommits ? ["--push"] : [])
+        let flags = [isPrivate ? "--private" : "--public", "--source", folder, "--remote", "origin"] + (hasCommits ? ["--push"] : [])
+        let arguments = name.hasPrefix("-") ? ["repo", "create"] + flags + ["--", name] : ["repo", "create", name] + flags
         // However long it takes to send everything.
         let output = try await gh.change(arguments, in: folder, limit: .seconds(3600))
         guard output.succeeded else { throw Refusal.failure(output) }

@@ -5,18 +5,30 @@ enum JSON {
     static func decode<Value: Decodable>(_ type: Value.Type, _ text: some StringProtocol) -> Value? { try? JSONDecoder().decode(type, from: Data(text.utf8)) }
 
     /// The answer in what a model said, which may have put words or a code fence around it. The last one counts, because models think aloud first.
-    static func answer<Value: Decodable>(_ type: Value.Type, in text: String) -> Value? { decode(type, text) ?? objects(in: text).reversed().lazy.compactMap { decode(type, $0) }.first }
+    static func answer<Value: Decodable>(_ type: Value.Type, in text: String) -> Value? {
+        decode(type, text) ?? findAnswer(type, in: text[...], depth: 0)
+    }
+
+    private static func findAnswer<Value: Decodable>(_ type: Value.Type, in text: Substring, depth: Int) -> Value? {
+        for object in objects(in: text).reversed() {
+            if let value = decode(type, object) { return value }
+            if depth < 4, let inner = findAnswer(type, in: object.dropFirst().dropLast(), depth: depth + 1) { return inner }
+        }
+        return nil
+    }
 
     /// Every complete object that isn't inside of another one.
-    static func objects(in text: String) -> [Substring] {
+    static func objects(in text: some StringProtocol) -> [Substring] {
+        let text = Substring(text)
         let bytes = text.utf8
-        var found: [Substring] = [], start = bytes.startIndex, attempts = 0
+        var found: [Substring] = [], start = bytes.startIndex, unclosed = 0
         // Braces in prose never close. Trying from each of them would take forever in a long text.
-        while attempts < 50, let open = bytes[start...].firstIndex(of: UInt8(ascii: "{")) {
-            attempts += 1
-            var depth = 0, isInString = false, isEscaped = false, end: String.Index?
+        while unclosed < 50, let open = bytes[start...].firstIndex(of: UInt8(ascii: "{")) {
+            var depth = 0, isInString = false, isEscaped = false, sawClose = false, end: String.Index?
             for index in bytes[open...].indices {
-                switch bytes[index] {
+                let byte = bytes[index]
+                if byte == UInt8(ascii: "}") { sawClose = true }
+                switch byte {
                 case _ where isEscaped: isEscaped = false
                 case UInt8(ascii: "\\") where isInString: isEscaped = true
                 case UInt8(ascii: "\""): isInString.toggle()
@@ -28,8 +40,14 @@ enum JSON {
                 }
                 if end != nil { break }
             }
-            if let end { found.append(text[open..<end]) }
-            start = end ?? bytes.index(after: open)
+            if let end {
+                found.append(text[open..<end])
+                start = end
+            } else {
+                if !sawClose { break }
+                unclosed += 1
+                start = bytes.index(after: open)
+            }
         }
         return found
     }

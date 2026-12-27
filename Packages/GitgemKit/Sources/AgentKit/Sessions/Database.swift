@@ -12,6 +12,7 @@ final class Database {
         let isInUse = ["-wal", "-shm"].allSatisfy { FileManager.default.fileExists(atPath: path + $0) }
         guard sqlite3_open_v2("file:\(name)?mode=ro" + (isInUse ? "" : "&immutable=1"), &handle, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK else {
             sqlite3_close(handle)
+            handle = nil
             return nil
         }
         sqlite3_busy_timeout(handle, 300)

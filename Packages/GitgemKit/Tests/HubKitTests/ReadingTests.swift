@@ -147,4 +147,30 @@ import Testing
         #expect(failure?.title == "GitHub took too long")
         for _ in 0..<100 where hub.calls.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
     }
+
+    @Test func handlesNullNodesRateLimit429AndStdoutSignedOut() async throws {
+        let nullNodes = try FakeHub(found(["open": ["nodes": NSNull()], "ended": ["nodes": NSNull()]]))
+        #expect(try await nullNodes.client.pulls(of: "me/app").isEmpty)
+        let nullCommits = try FakeHub(found(["open": ["nodes": [hubPull(1, ["commits": ["nodes": NSNull()]])]], "ended": ["nodes": []]]))
+        #expect(try await nullCommits.client.pulls(of: "me/app").first?.check == Check.none)
+
+        let throttled = try FakeHub(.fails("gh: Too Many Requests (HTTP 429)"))
+        let failure = await #expect(throws: Failure.self) { try await throttled.client.pulls(of: "me/app") }
+        #expect(failure?.title == "GitHub’s limit is reached")
+
+        let stdoutAuth = try FakeHub(FakeHub.Answer(out: "Bad credentials (HTTP 401)", error: "", status: 1))
+        #expect(await !stdoutAuth.client.isReady())
+    }
+
+    @Test func cachesOfflineReadinessAndNoticesRemovedGh() async throws {
+        let offline = try FakeHub(.fails("error connecting to api.github.com"))
+        #expect(await offline.client.isReady())
+        #expect(await offline.client.isReady())
+        #expect(offline.calls.count == 1)
+
+        let removable = try FakeHub(.says(""))
+        #expect(await removable.client.isReady())
+        try FileManager.default.removeItem(atPath: removable.folder + "/gh")
+        #expect(await !removable.client.isReady())
+    }
 }

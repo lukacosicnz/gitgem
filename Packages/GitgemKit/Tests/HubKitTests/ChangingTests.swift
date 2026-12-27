@@ -157,4 +157,17 @@ import Testing
         let failure = await #expect(throws: Failure.self) { try await hub.client.publish(folder, name: "app", isPrivate: true) }
         #expect(failure?.title == "Name is taken" && failure?.detail.contains("createRepository") == true)
     }
+
+    @Test func mergesPRWhoseTitleMentionsAlreadyMerged() async throws {
+        let hub = try FakeHub(.fails("✓ Merged pull request me/app#5 (Skip already merged branches)", status: 0))
+        try await hub.client.merge(5, of: "me/app", method: .merge, head: hash(5))
+        #expect(hub.calls.count == 1)
+    }
+
+    @Test func publishesRepoWhoseNameStartsWithHyphen() async throws {
+        let hub = try FakeHub(.says("https://github.com/me/--public\n"))
+        let folder = try await repo(in: hub)
+        #expect(try await hub.client.publish(folder, name: "--public", isPrivate: true) == URL(string: "https://github.com/me/--public"))
+        #expect(hub.calls.map(\.arguments) == [["repo", "create", "--private", "--source", folder, "--remote", "origin", "--", "--public"]])
+    }
 }

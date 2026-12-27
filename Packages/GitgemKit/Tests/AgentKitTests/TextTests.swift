@@ -45,6 +45,13 @@ import Testing
         let start = ContinuousClock.now
         #expect(JSON.objects(in: String(repeating: "{ ", count: 100_000)).isEmpty)
         #expect(.now - start < .seconds(60))
+        // More than 50 closed brace blocks in prose must not hide the JSON answer at the end.
+        let manyClosed = String(repeating: "func f() { return 1 }\n", count: 60) + #"{"a": 2}"#
+        #expect(JSON.answer([String: Int].self, in: manyClosed) == ["a": 2])
+        // An outer unbalanced/prose brace pair around the JSON answer must not swallow it.
+        #expect(JSON.answer([String: Int].self, in: "In class Foo { see:\n```json\n{\"a\": 3}\n```\nclosing }") == ["a": 3])
+        // An unclosed brace with an unbalanced quote before valid JSON must not abort scanning.
+        #expect(JSON.answer([String: Int].self, in: "{ \"oops {\"a\": 4}") == ["a": 4])
     }
 
     @Test(arguments: [

@@ -21,7 +21,8 @@ enum UsualFolders {
         for _ in 0..<8 {
             guard let target = try? FileManager.default.destinationOfSymbolicLink(atPath: path) else { return false }
             path = URL(fileURLWithPath: target, relativeTo: URL(fileURLWithPath: path).deletingLastPathComponent()).standardized.path
-            if path.hasPrefix("/Volumes/") || guarded.contains(where: { path == home + "/" + $0 || path.hasPrefix(home + "/" + $0 + "/") }) { return true }
+            let lowered = path.lowercased(), homePrefix = (home.hasSuffix("/") ? home : home + "/").lowercased()
+            if lowered.hasPrefix("/volumes/") || guarded.contains(where: { let prefix = homePrefix + $0.lowercased(); return lowered == prefix || lowered.hasPrefix(prefix + "/") }) { return true }
         }
         return true
     }

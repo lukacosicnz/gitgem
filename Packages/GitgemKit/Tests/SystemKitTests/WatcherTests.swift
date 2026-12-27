@@ -231,4 +231,18 @@ private final class Reports {
         for index in 0..<15_000 where paths[index % 3].withUnsafeBufferPointer({ PathFilter.matters($0) }) { found += 1 }
         #expect(found == 5000 && .now - start < .seconds(3))
     }
+
+    @Test func ignoresEmptyFoldersEmptyPathsAndExtraTrailingSlashes() async throws {
+        #expect(try await reported([""], ["/anything/at/all"]).isEmpty)
+        #expect(try await reported(["/nowhere/work"], [""], kFSEventStreamEventFlagMustScanSubDirs).isEmpty)
+        #expect(try await reported(["/nowhere/work///"], ["/nowhere/work/a.txt"]) == ["/nowhere/work/a.txt"])
+
+        let reports = Reports(), changes = Changes(["/nowhere/work"], pause: .milliseconds(1), patience: .seconds(1)) { reports.all.append($0) }
+        changes.end()
+        changes.queue.sync {
+            "/nowhere/work/a.txt".withCString { text in withUnsafePointer(to: text) { list in withUnsafePointer(to: FSEventStreamEventFlags(0)) { changes.add(list, $0, 1) } } }
+        }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(reports.all.isEmpty)
+    }
 }

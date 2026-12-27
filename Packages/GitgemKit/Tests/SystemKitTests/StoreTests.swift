@@ -94,4 +94,11 @@ import Testing
     @Test func nothingWithoutAnyOfThem() throws {
         #expect(UsualFolders.withRepos(in: try Temporary().path).isEmpty && UsualFolders.withRepos(in: "/nowhere").isEmpty)
     }
+
+    @Test func ignoresCaseVariantGuardedSymlinks() throws {
+        let home = try Temporary()
+        try home.folder("Documents/work/repo/.git")
+        try FileManager.default.createSymbolicLink(atPath: home.path + "/work", withDestinationPath: "documents/work")
+        #expect(UsualFolders.withRepos(in: home.path).isEmpty)
+    }
 }

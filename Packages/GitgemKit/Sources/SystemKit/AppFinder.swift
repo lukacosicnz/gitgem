@@ -37,7 +37,8 @@ enum AppFinder {
             return found.map { InstalledApp(id: $0.id, name: app.name, path: $0.path) }
         }
         let first = known.compactMap(installed), end = last.flatMap(installed)
-        let others = best.values.map(\.bundle).filter { $0.id == chosen || (last != nil && isEditor($0)) }.map { InstalledApp(id: $0.id, name: $0.name, path: $0.path) }
+        let chosenID = chosen?.lowercased()
+        let others = best.values.map(\.bundle).filter { $0.id.lowercased() == chosenID || (last != nil && isEditor($0)) }.map { InstalledApp(id: $0.id, name: $0.name, path: $0.path) }
         return first + others.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending } + (end.map { [$0] } ?? [])
     }
 

@@ -18,8 +18,8 @@ struct Reply<Repository: Decodable>: Decodable {
 }
 
 struct Listed<Item: Decodable>: Decodable {
-    var nodes: [Item?]
-    var items: [Item] { nodes.compactMap { $0 } }
+    var nodes: [Item?]?
+    var items: [Item] { (nodes ?? []).compactMap { $0 } }
 }
 
 /// A commit with what all its checks together say.

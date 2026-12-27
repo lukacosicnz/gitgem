@@ -20,20 +20,24 @@ public enum Tools {
     /// The tool's full path. Throws `CommandError.notFound`.
     public static func find(_ tool: String) throws -> String {
         if tool.contains("/") {
-            guard FileManager.default.isExecutableFile(atPath: tool) else { throw CommandError.notFound((tool as NSString).lastPathComponent) }
+            guard isExecutable(tool) else { throw CommandError.notFound((tool as NSString).lastPathComponent) }
             return tool
         }
         // Looked up each time a command runs, and it's always the same few.
-        if let last = state.place(of: tool), FileManager.default.isExecutableFile(atPath: last) { return last }
+        if let last = state.place(of: tool), isExecutable(last) { return last }
         for directory in path {
             let candidate = directory + "/" + tool
-            var isDirectory: ObjCBool = false
-            if FileManager.default.isExecutableFile(atPath: candidate), FileManager.default.fileExists(atPath: candidate, isDirectory: &isDirectory), !isDirectory.boolValue {
+            if isExecutable(candidate) {
                 state.remember(candidate, for: tool)
                 return candidate
             }
         }
         throw CommandError.notFound(tool)
+    }
+
+    private static func isExecutable(_ path: String) -> Bool {
+        var isDirectory: ObjCBool = false
+        return FileManager.default.isExecutableFile(atPath: path) && FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) && !isDirectory.boolValue
     }
 
     public static func has(_ tool: String) -> Bool { (try? find(tool)) != nil }
@@ -84,9 +88,10 @@ public enum Tools {
 
         func prepare() async {
             guard lock.withLock({ overridden == nil && shellPath.isEmpty }) else { return }
-            let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
+            let shell = ProcessInfo.processInfo.environment["SHELL"].flatMap { $0.isEmpty ? nil : $0 } ?? "/bin/zsh"
             // Profiles may print things of their own, hence the markers.
-            let ask = Command(shell, ["-l", "-i", "-c", "printf '\\n<<gitgem:%s>>\\n' \"$PATH\""], in: NSHomeDirectory(), timeout: .seconds(6))
+            let script = (shell as NSString).lastPathComponent == "fish" ? "printf '\\n<<gitgem:%s>>\\n' (string join : $PATH)" : "printf '\\n<<gitgem:%s>>\\n' \"$PATH\""
+            let ask = Command(shell, ["-l", "-i", "-c", script], in: NSHomeDirectory(), timeout: .seconds(6))
             guard let text = try? await ask.run().text, let start = text.range(of: "<<gitgem:"), let end = text.range(of: ">>", range: start.upperBound..<text.endIndex) else { return }
             let found = text[start.upperBound..<end.lowerBound].split(separator: ":").map(String.init)
             lock.withLock {

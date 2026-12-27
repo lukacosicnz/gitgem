@@ -19,8 +19,11 @@ enum Ways {
         let resources = opening.app + "/Contents/Resources/app"
         let product = FileManager.default.contents(atPath: resources + "/product.json").flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
         let others = ((try? FileManager.default.contentsOfDirectory(atPath: resources + "/bin")) ?? []).filter { !$0.hasSuffix("-tunnel") }.sorted()
-        let names = [product?["applicationName"] as? String, "code"].compactMap { $0 } + others
-        guard let tool = names.map({ resources + "/bin/" + $0 }).first(where: FileManager.default.isExecutableFile) else { return [] }
+        let names = ([product?["applicationName"] as? String, "code"].compactMap { $0 } + others).filter { !$0.isEmpty && !$0.contains("/") }
+        guard let tool = names.map({ resources + "/bin/" + $0 }).first(where: { candidate in
+            var isDirectory: ObjCBool = false
+            return FileManager.default.isExecutableFile(atPath: candidate) && FileManager.default.fileExists(atPath: candidate, isDirectory: &isDirectory) && !isDirectory.boolValue
+        }) else { return [] }
         return [.tool(tool, (opening.line == nil ? [] : ["--goto"]) + opening.place + [opening.folder])]
     }
 
@@ -40,12 +43,19 @@ enum Ways {
 
     /// The Xcode project a file belongs to: the nearest one on the way up, but not outside of the folder.
     private static func project(around start: String, in folder: String) -> String? {
+        var root = folder
+        while root.count > 1, root.hasSuffix("/") { root.removeLast() }
         var place = start
-        while place == folder || place.hasPrefix(folder + "/") {
+        while place.count > 1, place.hasSuffix("/") { place.removeLast() }
+        while root == "/" ? place.hasPrefix("/") : (place == root || place.hasPrefix(root + "/")) {
             let names = ((try? FileManager.default.contentsOfDirectory(atPath: place)) ?? []).sorted()
-            if let name = names.first(where: { $0.hasSuffix(".xcworkspace") }) ?? names.first(where: { $0.hasSuffix(".xcodeproj") }) { return place + "/" + name }
+            if let name = names.first(where: { $0.hasSuffix(".xcworkspace") }) ?? names.first(where: { $0.hasSuffix(".xcodeproj") }) {
+                return (place == "/" ? "" : place) + "/" + name
+            }
             if names.contains("Package.swift") { return place }
-            place = (place as NSString).deletingLastPathComponent
+            let next = (place as NSString).deletingLastPathComponent
+            guard next != place, !next.isEmpty else { break }
+            place = next
         }
         return nil
     }

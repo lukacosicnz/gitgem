@@ -10,7 +10,7 @@ final class Watcher: Sendable {
     /// Reports once it has been quiet for `pause`, and at the latest after `patience`.
     init(_ folders: [String], pause: DispatchTimeInterval = .milliseconds(300), patience: DispatchTimeInterval = .seconds(2), report: @escaping @MainActor ([String]) -> Void) {
         changes = Changes(folders, pause: pause, patience: patience, report: report)
-        guard !folders.isEmpty else {
+        guard !changes.roots.isEmpty else {
             stream = nil
             return
         }
@@ -46,7 +46,9 @@ final class Changes: @unchecked Sendable {
         let path: String
         let bytes: [UInt8]
         init(_ name: String) {
-            self.name = name.count > 1 && name.hasSuffix("/") ? String(name.dropLast()) : name
+            var trimmed = name
+            while trimmed.count > 1, trimmed.hasSuffix("/") { trimmed.removeLast() }
+            self.name = trimmed
             path = Self.real(self.name)
             bytes = path == "/" ? [] : Array(path.utf8)
         }
@@ -63,7 +65,7 @@ final class Changes: @unchecked Sendable {
 
         func contains(_ path: UnsafeBufferPointer<UInt8>) -> Bool { path.count >= bytes.count && memcmp(path.baseAddress, bytes, bytes.count) == 0 && (path.count == bytes.count || path[bytes.count] == 0x2F) }
         /// /work is around /work/app, but not around /workshop.
-        func isInside(_ path: UnsafeBufferPointer<UInt8>) -> Bool { path.count < bytes.count && memcmp(path.baseAddress, bytes, path.count) == 0 && (path.count == 1 || bytes[path.count] == 0x2F) }
+        func isInside(_ path: UnsafeBufferPointer<UInt8>) -> Bool { !path.isEmpty && path.count < bytes.count && memcmp(path.baseAddress, bytes, path.count) == 0 && (path.count == 1 || bytes[path.count] == 0x2F) }
     }
 
     let roots: [Root]
@@ -80,7 +82,7 @@ final class Changes: @unchecked Sendable {
 
     init(_ folders: [String], pause: DispatchTimeInterval, patience: DispatchTimeInterval, report: @escaping @MainActor ([String]) -> Void) {
         // The innermost first, for folders inside each other.
-        roots = folders.map(Root.init).sorted { $0.bytes.count > $1.bytes.count }
+        roots = folders.filter { !$0.isEmpty }.map(Root.init).sorted { $0.bytes.count > $1.bytes.count }
         self.pause = pause
         self.patience = patience
         self.report = report
@@ -103,9 +105,11 @@ final class Changes: @unchecked Sendable {
     private static func folder(of path: String) -> String { path.utf8.lastIndex(of: 0x2F).map { $0 == path.startIndex ? "/" : String(path[..<$0]) } ?? "" }
 
     func add(_ list: UnsafePointer<UnsafePointer<CChar>>, _ flags: UnsafePointer<FSEventStreamEventFlags>, _ count: Int) {
+        guard !isOver.load(ordering: .relaxed) else { return }
         var isNew = false
         for index in 0..<count {
             var length = strlen(list[index])
+            guard length > 0 else { continue }
             if length > 1, list[index][length - 1] == 0x2F { length -= 1 }
             let path = UnsafeBufferPointer(start: UnsafeRawPointer(list[index]).assumingMemoryBound(to: UInt8.self), count: length)
             let isVague = flags[index] & Self.vague != 0
@@ -138,6 +142,7 @@ final class Changes: @unchecked Sendable {
     }
 
     private func deliver() {
+        guard !isOver.load(ordering: .relaxed) else { return }
         let all = paths.union(folders).sorted()
         paths.removeAll()
         folders.removeAll()
