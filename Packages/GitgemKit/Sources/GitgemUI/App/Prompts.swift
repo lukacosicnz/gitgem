@@ -121,25 +121,59 @@ struct ConfirmationSheet: NSViewRepresentable {
 
     final class Asker {
         var question: Question?
+        var presented: Question?
         var alert: NSAlert?
+        weak var view: NSView?
+        var model: AppModel?
+
+        func sync(_ question: Question?) {
+            guard question != self.question else { return }
+            self.question = question
+            presented = nil
+            // A sheet must not open or close in the middle of an update.
+            Task { [weak self] in
+                guard let self else { return }
+                if let open = alert?.window { open.sheetParent?.endSheet(open, returnCode: .abort) }
+                guard let question, self.question == question, presented != question, let window = view?.window else { return }
+                await present(question, in: window)
+            }
+        }
+        func retryIfNeeded() {
+            guard let question, presented != question, alert == nil, view?.window != nil else { return }
+            Task { [weak self] in
+                guard let self, self.question == question, presented != question, alert == nil, let window = view?.window else { return }
+                await present(question, in: window)
+            }
+        }
+        private func present(_ question: Question, in window: NSWindow) async {
+            presented = question
+            let alert = ConfirmationSheet.alert(question.text, isReversible: question.action?.isReversible ?? true)
+            self.alert = alert
+            let answer = await alert.beginSheetModal(for: window)
+            if self.alert === alert { self.alert = nil }
+            model?.answer(question, answer == .alertFirstButtonReturn ? .yes : answer == .alertSecondButtonReturn && question.text.other != nil ? .other : .no)
+        }
+    }
+    final class HostView: NSView {
+        weak var asker: Asker?
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window != nil { asker?.retryIfNeeded() }
+        }
     }
     func makeCoordinator() -> Asker { Asker() }
-    func makeNSView(context: Context) -> NSView { NSView() }
+    func makeNSView(context: Context) -> HostView {
+        let view = HostView()
+        view.asker = context.coordinator
+        context.coordinator.view = view
+        return view
+    }
 
-    func updateNSView(_ view: NSView, context: Context) {
-        let asker = context.coordinator, model = model, question = question
-        guard question != asker.question else { return }
-        asker.question = question
-        // A sheet must not open or close in the middle of an update.
-        Task {
-            if let open = asker.alert?.window { open.sheetParent?.endSheet(open, returnCode: .abort) }
-            guard let question, asker.question == question, let window = view.window else { return }
-            let alert = Self.alert(question.text, isReversible: question.action?.isReversible ?? true)
-            asker.alert = alert
-            let answer = await alert.beginSheetModal(for: window)
-            asker.alert = nil
-            model.answer(question, answer == .alertFirstButtonReturn ? .yes : answer == .alertSecondButtonReturn && question.text.other != nil ? .other : .no)
-        }
+    func updateNSView(_ view: HostView, context: Context) {
+        let asker = context.coordinator
+        asker.view = view
+        asker.model = model
+        asker.sync(question)
     }
 
     private static func alert(_ question: Confirmation, isReversible: Bool) -> NSAlert {

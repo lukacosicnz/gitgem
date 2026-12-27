@@ -188,6 +188,40 @@ nonisolated func painted(_ lines: [String], as name: Language.Name, from start: 
         #expect(CodeText.colored(code, path: "a.unknown") == AttributedString(code))
     }
 
+    @Test func colorsCRLFCodeOutsideOfADiff() {
+        let code = "// comment\r\nlet a = 1\r\n", text = CodeText.colored(code, path: "a.swift")
+        #expect(String(text.characters) == code)
+        let colored = text.runs.compactMap { run in run.foregroundColor.map { (String(text[run.range].characters), $0) } }
+        #expect(colored.map(\.0) == ["// comment", "let", "1"])
+        #expect(colored.map(\.1) == [TokenKind.comment, .keyword, .number].map(\.tone.color))
+
+        let script = "#!/usr/bin/env python3\r\n# note\r\nreturn 1\r\n", coloredScript = CodeText.colored(script, path: "run")
+        let scriptRuns = coloredScript.runs.compactMap { run in run.foregroundColor.map { (String(coloredScript[run.range].characters), $0) } }
+        #expect(scriptRuns.map(\.0).contains("return"))
+    }
+
+    @Test func rustLifetimesAndApostrophesDoNotSwallowFollowingByte() {
+        #expect(painted("fn f<'a>(x: &'a/*c*/ str, y: &'b\"hi\")", as: .rust) == ["«fn»k f<«'a»t>(x: &«'a»t«/*c*/»c «str»t, y: &«'b»t«\"hi\"»s)"])
+        #expect(painted("const s = `${don'}` + 1", as: .typescript) == ["«const»k s = «`${»sdon'«}`»s + «1»n"])
+        #expect(painted("content: a'\"hi\";", as: .scss) == ["«content»t: a'«\"hi\"»s;"])
+    }
+
+    @Test func markdownFencedDockerAndMakefileStayInTheirGrammar() {
+        #expect(painted("```dockerfile", "FROM node:22", "RUN npm ci", "COPY . .", "```", as: .markdown)
+            == ["«```dockerfile»s", "«FROM»k node:«22»n", "«RUN»k npm ci", "«COPY»k . .", "«```»s"])
+        #expect(painted("```makefile", "all: build", "build: src", "```", as: .markdown)
+            == ["«```makefile»s", "«all»t: build", "«build»t: src", "«```»s"])
+    }
+
+    @Test func liquidSingleLineSchemaEndsOnSameLine() {
+        #expect(painted("{% schema %}{\"a\":1}{% endschema %}<div>", "if", as: .liquid)
+            == ["{% «schema»k %}{«\"a\"»t:«1»n}{% «endschema»k %}<«div»k>", "if"])
+    }
+
+    @Test func yamlUnmatchedCloseBracketDoesNotBreakLaterFlow() {
+        #expect(painted("x: ] {a: 1}", as: .yaml) == ["«x»t: ] {«a»t: «1»n}"])
+    }
+
     @Test func neverFailsOnBrokenCode() {
         var random = SystemRandomNumberGenerator()
         let parts = ["\"", "'", "`", "${", "}", "{", "(", ")", "<", ">", "</", "/*", "*/", "//", "#", "\"\"\"", "\\", "<<EOF", "EOF", "{%", "%}", "{{", "}}", "$", "@", "é", "🙂", " ", "a", "1", ".", ":", "script", "<script>", "```", "|", "-", "\t", "%w[", "R\"(", "r#\"", "?>", "<?php", "$\"", "\0"]

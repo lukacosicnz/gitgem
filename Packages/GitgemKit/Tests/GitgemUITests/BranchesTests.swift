@@ -197,6 +197,14 @@ struct ConflictSideTests {
     func emptySidesSayWhy(kind: Conflict.Kind, words: [String]) {
         #expect(ConflictSide.all(of: Conflict(id: 0, path: "a", line: 1, kind: kind, trunk: [], branch: []), trunk: "main", by: "Claude").map(\.none) == words)
     }
+
+    @Test func stripsCarriageReturnsFromWindowsLines() {
+        let conflict = Conflict(id: 0, path: "a.swift", line: 1, trunk: ["    let a = 1\r", "    let b = 2\r"], branch: ["    let a = 2\r"], answer: ["    let a = 3\r"])
+        let sides = ConflictSide.all(of: conflict, trunk: "main", by: "Claude")
+        #expect(sides[0].lines == ["    let a = 1", "    let b = 2"])
+        #expect(sides[1].lines == ["    let a = 2"])
+        #expect(sides[2].lines == ["    let a = 3"])
+    }
 }
 
 struct HistoryTests {

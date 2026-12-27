@@ -330,4 +330,41 @@ import Testing
         bench.container.map.mouseDown(with: NSEvent.mouseEvent(with: .leftMouseDown, location: bench.container.map.convert(CGPoint(x: 5, y: height / 2), to: nil), modifierFlags: [], timestamp: 0, windowNumber: bench.window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!)
         #expect(abs(bench.document.viewport.midY - bench.document.frame.height / 2) < 200)
     }
+
+    @Test func gutterClickWhileScrolledSidewaysStartsAtLineStart() {
+        let diff = sample("+" + String(repeating: "abcdef ", count: 40))
+        let bench = Bench(diff, size: CGSize(width: 400, height: 200)), document = bench.document
+        document.scroll(to: CGPoint(x: 200, y: 0))
+        #expect(document.viewport.minX > 0)
+        // Click inside the fixed gutter on row 1 (viewport x = 20 -> document x = viewport.minX + 20).
+        bench.click(CGPoint(x: document.viewport.minX + 20, y: document.layout!.top(ofRow: 1) + 9))
+        #expect(document.selection?.range.lowerBound == TextPlace(row: 1, offset: 0))
+    }
+
+    @Test func pageKeysInShortViewportStillScrollDown() {
+        let bench = Bench(long(200), size: CGSize(width: 600, height: 30)), document = bench.document
+        bench.key(String(UnicodeScalar(NSPageDownFunctionKey)!))
+        #expect(document.viewport.minY > 0)
+    }
+
+    @Test func staleAccessibilityElementPastEndReturnsNilText() throws {
+        let bench = Bench(long(10)), document = bench.document
+        let last = try #require((document.accessibilityChildren() as? [RowElement])?.last)
+        #expect(last.text != nil)
+        bench.container.show(sample(" one"), mode: .unified, identity: "small")
+        #expect(last.text == nil)
+    }
+
+    @Test func keepsPlaceInShortViewportDoesNotCrash() {
+        let bench = Bench(long(200), size: CGSize(width: 600, height: 16)), document = bench.document
+        document.scroll(to: CGPoint(x: 0, y: 100))
+        bench.container.show(long(200), mode: .unified, identity: "Long.swift")
+        #expect(document.layout != nil)
+    }
+
+    @Test func voiceOverHandlesMaxCountOverflow() {
+        let bench = Bench(long(50)), document = bench.document
+        let tail = document.accessibilityArrayAttributeValues(.children, index: 5, maxCount: .max)
+        #expect(tail.count == 51 - 5)
+    }
 }

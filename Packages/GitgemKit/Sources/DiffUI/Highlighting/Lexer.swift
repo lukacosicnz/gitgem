@@ -223,7 +223,10 @@ nonisolated struct LineLexer {
 
     /// A command in a Dockerfile or Makefile is over, unless a string in it goes on.
     private mutating func leaveShell() {
-        if base.grammar == .docker || base.grammar == .make, case .code(.shell, _, _) = frames.last { frames.removeLast() }
+        guard case .code(.shell, _, _) = frames.last else { return }
+        let isOuterBuild = base.grammar == .docker || base.grammar == .make
+        let isFencedBuild = if case .fence(let name, _, _) = frames.dropLast().last { name == .dockerfile || name == .makefile } else { false }
+        if isOuterBuild || isFencedBuild { frames.removeLast() }
     }
 
     // MARK: Code
@@ -243,8 +246,9 @@ nonisolated struct LineLexer {
             }
             if byte.isDigit || (byte == "." && peek(1).isDigit && !afterValue) { number(); continue }
             if language.mayStart(with: byte) {
+                let before = at
                 if startComment(language) || startString(language) { return remember(&frames) }
-                if at >= end { break }
+                if at != before { continue }
             }
             switch byte {
             case "(", "[", "{":
@@ -296,6 +300,7 @@ nonisolated struct LineLexer {
         frames.removeLast()
         if case .string = frames.last { take(to: at + count, .string) } else { at += count }
         afterValue = true
+        findEnd()
     }
 
     /// True when it was the start of a string.

@@ -381,4 +381,14 @@ private extension Bench {
         await bench.tap("Done")
         #expect(bench.model.asks[SampleRepo.main] == nil)
     }
+
+    @Test func askPanelBlocksSecondaryCommitCommand() async {
+        let commands = Commands(), checkout = SampleRepo.repo([]).checkouts[0]
+        let bench = Bench(SampleRepo.repo([])) { model in
+            model.asks[checkout.id] = Ask(prompt: "Push it", choice: AIChoice(cli: .claude))
+            return AskPanel(checkout: checkout).environment(commands)
+        }
+        #expect(await bench.until { commands.primary != nil })
+        #expect(commands.secondary != nil && commands.secondary?.isEnabled == false)
+    }
 }

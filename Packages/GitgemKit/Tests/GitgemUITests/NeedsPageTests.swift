@@ -426,4 +426,9 @@ private extension Bench {
         let main = NeedRow.Wishes([need("an-organization/", "a-repo-with-quite-a-long-name-of-its-own", "main", "Commit & Push")]), columns = NeedRow.Columns(for: main, among: main, in: 566)
         #expect(columns.name > 260 && columns.name + main.detail <= 566 - columns.action - 124)
     }
+
+    @Test func narrowColumnsNeverHaveNegativeNameWidth() {
+        let columns = NeedRow.Columns(for: work, among: work, in: 100)
+        #expect(columns.name >= 0)
+    }
 }

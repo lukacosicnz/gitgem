@@ -61,9 +61,9 @@ struct AskPanel: View {
             }
         }
         .frame(width: 560)
-        // Always there, or ⌘↩ would reach the menu bar and commit while the user looks at this.
+        // Always there, or ⌘↩ / ⇧⌘↩ would reach the menu bar and commit while the user looks at this.
         .background { Button("") { proceed() }.keyboardShortcut(.return, modifiers: .command).opacity(0).accessibilityHidden(true) }
-        .pageCommands { PageCommands(primary: Command(title: mainTitle, isEnabled: ask.phase != .thinking && ask.phase != .running, run: proceed)) }
+        .pageCommands { PageCommands(primary: Command(title: mainTitle, isEnabled: ask.phase != .thinking && ask.phase != .running, run: proceed), secondary: Command(title: "Commit", isEnabled: false) {}) }
         .task {
             isTyping = true
             await moveCursorToEnd()

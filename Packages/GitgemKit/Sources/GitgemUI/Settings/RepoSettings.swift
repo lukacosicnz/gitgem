@@ -7,7 +7,7 @@ struct RepoSettings: View {
     @Environment(AppModel.self) private var model
     @Environment(Commands.self) private var commands: Commands?
     @State private var highlighted: RepoID?
-    @State private var customizing: RepoID?
+    @State private var customizing: Repo?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -19,15 +19,15 @@ struct RepoSettings: View {
                 ScrollView {
                     LazyVStack(spacing: 0) {
                         ForEach(model.visibleRepos) { repo in
-                            RepoRow(repo: repo) { customizing = repo.id }.background(repo.id == highlighted ? AnyShapeStyle(Palette.accentSoft) : AnyShapeStyle(.clear))
+                            RepoRow(repo: repo) { customizing = repo }.background(repo.id == highlighted ? AnyShapeStyle(Palette.accentSoft) : AnyShapeStyle(.clear))
                         }
                     }
                 }
                 .task(id: commands?.settingsRepo) { await showAsked(scroller) }
             }
         }
-        .sheet(isPresented: Binding { customizing != nil } set: { if !$0 { customizing = nil } }) {
-            if let repo = customizing.flatMap({ model.repos[$0] }) { StagesSheet(repo: repo, stages: model.stageNames(of: repo)) }
+        .sheet(item: $customizing) { repo in
+            StagesSheet(repo: repo, stages: model.stageNames(of: repo))
         }
     }
 

@@ -242,6 +242,37 @@ import Testing
         #expect(engine.ran.suffix(2) == [api, web])
     }
 
+    @Test func matesWithExtraCommitsAreNotPromotedTogether() async {
+        let apiRepo = repo(Self.api, waiting: [2, 6]), webRepo = repo(Self.web, waiting: [0, 3], extra: ["production": 1])
+        let bench = Bench([apiRepo, webRepo]) { model in
+            model.engine = engine
+            model.settings.rules[Self.api] = RepoRule(mates: [Self.web])
+            model.settings.rules[Self.web] = RepoRule(mates: [Self.api])
+            PromoteDesk.of[model].takesMates = true
+            return PromoteTab(checkout: apiRepo.checkouts[0])
+        }
+        await isRead(bench)
+        let api = Action.promote(Promotion(Self.api, from: "dev", to: "production"))
+        #expect(await bench.press("Promote 6"))
+        #expect(engine.ran == [api])
+    }
+
+    @Test func stageTableMatchesStagesByNameWhenLineLags() async {
+        let threeStages = repo(Self.api, waiting: [2, 6])
+        let bench = await page([threeStages])
+        #expect(bench.buttons.contains("Promote 6"))
+        // Hold back line reloading while the repo switches from 3 stages [main, dev, production] to 2 stages [main, production].
+        engine.isBusy = true
+        var twoStages = repo(Self.api, waiting: [4])
+        twoStages.revision = 2
+        bench.model.repos[Self.api] = twoStages
+        await bench.settle()
+        // The table cell for "production" must match "production" in the cached line by name (not stale index 1 = "dev").
+        #expect(bench.buttons.contains("Promote 4"))
+        #expect(!bench.buttons.contains("Promote 2"))
+        engine.answer()
+    }
+
     @Test func eachRepoHasItsLine() async {
         let bench = await page([repo(Self.api, waiting: [2, 6]), repo(Self.web, waiting: [0, 3])])
         #expect(bench.selected.contains("team/api") && bench.item("Promote 9") == nil)

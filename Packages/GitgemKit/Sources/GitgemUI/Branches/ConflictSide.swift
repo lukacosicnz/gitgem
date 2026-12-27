@@ -23,7 +23,7 @@ nonisolated struct ConflictSide: Identifiable, Hashable {
             + (conflict.answer.map { [side(.answer, by, $0, none: "nothing")] } ?? [])
     }
 
-    private static func spaced(_ line: String) -> String { line.replacing("\t", with: "    ") }
+    private static func spaced(_ line: String) -> String { (line.hasSuffix("\r") ? String(line.dropLast()) : line).replacing("\t", with: "    ") }
     /// Minified code is one line that goes on for pages.
     private static func shortened(_ line: Substring) -> String { line.utf8.count > 2000 ? String(line.prefix(600)) + "…" : String(line) }
     /// How much of the indentation that all lines share isn't worth showing. A little of it stays, so that one sees that it isn't at the margin.

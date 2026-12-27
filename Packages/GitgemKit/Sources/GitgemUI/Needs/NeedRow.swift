@@ -111,7 +111,7 @@ extension NeedRow {
             for (names, buttons) in [(all, all), (group, all), (group, group)] {
                 action = NeedRow.buttonGap + buttons.button + 39
                 // Without the margins, the glyph, the number and the age.
-                let space = width - action - 124
+                let space = max(0, width - action - 124)
                 name = min(names.name + 5, max(space - group.detail, space * (width < 500 ? 0.59 : 0.66)))
                 if name + group.detail <= space { break }
             }

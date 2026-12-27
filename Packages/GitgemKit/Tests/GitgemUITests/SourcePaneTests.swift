@@ -140,4 +140,16 @@ import Testing
         #expect(await bench.until { (8..<60).contains(bench.files.count) })
         #expect(!bench.lines.isEmpty)
     }
+
+    @Test func clearingSourceClearsPageCommandDiff() async {
+        let commands = Commands(), source = Knob<DiffSource?>(Self.working), engine = DiffEngine()
+        engine.changes = { _ in DiffEngine.files("a", "b") }
+        let bench = Bench(sampleRepo()) { model in
+            model.engine = engine
+            return Host(source: source, revision: Knob(0), limit: 3).environment(commands)
+        }
+        #expect(await bench.until { commands.diff == FullDiff(source: Self.working, path: "a") })
+        source.value = nil
+        #expect(await bench.until { commands.diff == nil })
+    }
 }

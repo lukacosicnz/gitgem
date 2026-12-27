@@ -91,4 +91,31 @@ import Testing
         let before = try picture(diff, dark: true).brightness(still), after = try picture(diff, dark: true) { $0.document.scroll(to: CGPoint(x: 300, y: 0)) }.brightness(still)
         #expect(before == after)
     }
+
+    @Test(arguments: [DiffMode.unified, .split]) func drawsInNarrowViewportWithoutCrashing(_ mode: DiffMode) throws {
+        let bench = Bench(twoHunks, mode, size: CGSize(width: 60, height: 120))
+        bench.window.appearance = NSAppearance(named: .darkAqua)
+        _ = try Picture(bench.container)
+    }
+
+    @Test func splitDividerDoesNotDrawBelowShortDiff() throws {
+        let bench = Bench(sample(" one"), .split, size: CGSize(width: 600, height: 200))
+        bench.window.appearance = NSAppearance(named: .darkAqua)
+        let rep = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 600, pixelsHigh: 200, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .calibratedRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        let graphics = try #require(NSGraphicsContext(bitmapImageRep: rep))
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = graphics
+        graphics.cgContext.translateBy(x: 0, y: 200)
+        graphics.cgContext.scaleBy(x: 1, y: -1)
+        bench.window.appearance?.performAsCurrentDrawingAppearance {
+            bench.document.draw(CGRect(x: 0, y: 0, width: 600, height: 200))
+            // Redraw only a region below layout.height (44): must not draw a negative-height divider above it.
+            bench.document.draw(CGRect(x: 0, y: 100, width: 600, height: 100))
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        let srgb = try #require(rep.converting(to: .sRGB, renderingIntent: .default))
+        var pixel = [Int](repeating: 0, count: 5)
+        srgb.getPixel(&pixel, atX: 299, y: 70)
+        #expect(isSame(Array(pixel.prefix(3)), try color(Palette.window, dark: true)))
+    }
 }

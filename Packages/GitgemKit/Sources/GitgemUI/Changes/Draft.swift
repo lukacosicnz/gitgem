@@ -44,7 +44,7 @@ final class Desk {
             guard let model else { return }
             jobs = model.jobs
             self.later = later
-            empty = drafts.filter { model.checkout($0).map { $0.count == 0 && $0.operation == nil } ?? false }
+            empty = drafts.filter { model.checkout($0).map { $0.isClean && $0.operation == nil } ?? false }
         }
     }
     private func follow(_ news: News) {
@@ -204,6 +204,7 @@ final class Draft {
     }
     fileprivate func clear() {
         if !leftOut.isEmpty { leftOut = [] }
+        if !takenIn.isEmpty { takenIn = [] }
         type("")
         basis = nil
     }

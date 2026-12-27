@@ -25,12 +25,12 @@ final class ChangeMap: NSView {
     /// Where the blocks are in a strip of this height. Each can be seen, and those that would touch become one. In a long diff
     /// some are at the same place. Then the last one counts, because it would be drawn over the others.
     static func marks(_ blocks: [DiffLayout.Block], length: CGFloat, height: CGFloat) -> [DiffLayout.Block] {
-        guard length > 0 else { return [] }
+        guard length > 0, height > 0 else { return [] }
         // A short diff isn't pulled apart to fill the strip.
         let scale = min(1, height / length)
         var marks: [DiffLayout.Block] = []
         for block in blocks {
-            let top = min((block.top * scale * 2).rounded() / 2, height - 2), bottom = max(top + 2, (block.bottom * scale * 2).rounded() / 2)
+            let top = max(0, min((block.top * scale * 2).rounded() / 2, height - 2)), bottom = max(top + 2, (block.bottom * scale * 2).rounded() / 2)
             if let last = marks.last, last.isAdded != block.isAdded, last.top >= top, last.bottom <= bottom { marks.removeLast() }
             if let last = marks.last, last.isAdded == block.isAdded, top <= last.bottom { marks[marks.count - 1].bottom = max(last.bottom, bottom) } else { marks.append(DiffLayout.Block(top: top, bottom: bottom, isAdded: block.isAdded)) }
         }
@@ -42,6 +42,7 @@ final class ChangeMap: NSView {
         bounds.fill()
         Palette.line.ns.setFill()
         NSRect(x: 0, y: 0, width: 1, height: bounds.height).fill()
+        guard bounds.width > 7 else { return }
         for mark in Self.marks(blocks, length: length, height: bounds.height) {
             (mark.isAdded ? Palette.added : Palette.removed).ns.setFill()
             NSBezierPath(roundedRect: NSRect(x: 4, y: mark.top, width: bounds.width - 7, height: mark.bottom - mark.top), xRadius: 1, yRadius: 1).fill()

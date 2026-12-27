@@ -38,7 +38,10 @@ extension DiffDocument {
     nonisolated override func accessibilityArrayAttributeValues(_ attribute: NSAccessibility.Attribute, index: Int, maxCount: Int) -> [Any] {
         guard attribute == .children else { return super.accessibilityArrayAttributeValues(attribute, index: index, maxCount: maxCount) }
         nonisolated(unsafe) var elements: [Any] = []
-        MainActor.assumeIsolated { elements = (max(0, index)..<max(index, 0, min(elementCount, index + maxCount))).map(element) }
+        MainActor.assumeIsolated {
+            let start = min(max(0, index), elementCount), count = max(0, min(elementCount - start, maxCount))
+            elements = (start..<(start + count)).map(element)
+        }
         return elements
     }
     nonisolated override func accessibilityIndex(ofChild child: Any) -> Int { (child as? RowElement)?.index ?? NSNotFound }
@@ -60,7 +63,7 @@ nonisolated final class RowElement: NSAccessibilityElement {
 
     /// The line is nil for a header.
     @MainActor private var place: (hunk: Int, line: Int?)? {
-        guard let layout = document?.layout, !layout.diff.hunks.isEmpty else { return nil }
+        guard index >= 0, let layout = document?.layout, !layout.diff.hunks.isEmpty else { return nil }
         // Before each hunk's lines there is one more element: its header.
         var low = 0, high = layout.diff.hunks.count - 1
         while low < high {
@@ -68,7 +71,8 @@ nonisolated final class RowElement: NSAccessibilityElement {
             if layout.number(hunk: middle, line: 0) + middle <= index { low = middle } else { high = middle - 1 }
         }
         let line = index - layout.number(hunk: low, line: 0) - low - 1
-        return (low, layout.diff.hunks[low].lines.indices.contains(line) ? line : nil)
+        if line == -1 { return (low, nil) }
+        return layout.diff.hunks[low].lines.indices.contains(line) ? (low, line) : nil
     }
 
     @MainActor var row: Int {

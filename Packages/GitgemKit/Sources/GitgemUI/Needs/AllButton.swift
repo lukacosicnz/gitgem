@@ -132,7 +132,7 @@ private struct MergeSheet: NSViewRepresentable {
             button.keyEquivalent = ""
             asker.alert = alert
             let result = await alert.beginSheetModal(for: window)
-            asker.alert = nil
+            if asker.alert === alert { asker.alert = nil }
             if asker.question == question { answer(result == .alertFirstButtonReturn) }
         }
     }

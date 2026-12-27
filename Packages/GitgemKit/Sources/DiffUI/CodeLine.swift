@@ -62,11 +62,31 @@ final class CodeLine {
             let isSimple = unit < 0x80 || CodeMetrics.glyph(unit) != 0
             let kind: Part.Kind = unit == 9 ? .tab : isReversed || !isSimple || (index + 1 < units.count && CodeMetrics.attaches(units[index + 1])) ? .text : .grid
             if let last = parts.last, last.kind == kind, kind != .tab {
-                guard kind == .text, index - last.start >= longest, !CodeMetrics.attaches(unit), !(0xDC00...0xDFFF).contains(unit), units[index - 1] != 0x200D else { continue }
+                guard kind == .text, index - last.start >= longest, !continuesCluster(at: index, in: units, since: last.start) else { continue }
             }
             parts.append(Part(start: index, kind: kind))
         }
         return parts
+    }
+
+    /// Whether `units[index]` continues a multi-unit grapheme cluster started before it.
+    private static func continuesCluster(at index: Int, in units: [UInt16], since start: Int) -> Bool {
+        let unit = units[index]
+        if CodeMetrics.attaches(unit) || (0xDC00...0xDFFF).contains(unit) || units[index - 1] == 0x200D { return true }
+        guard index + 1 < units.count else { return false }
+        let next = units[index + 1]
+        // Skin-tone modifier (U+1F3FB..U+1F3FF) or tag sequence character (U+E0020..U+E007F).
+        if (unit == 0xD83C && (0xDFFB...0xDFFF).contains(next)) || (unit == 0xDB40 && (0xDC20...0xDC7F).contains(next)) { return true }
+        // Regional indicator (U+1F1E6..U+1F1FF): pairs with an odd count of preceding regional indicators.
+        if unit == 0xD83C, (0xDDE6...0xDDFF).contains(next) {
+            var count = 0, cursor = index - 2
+            while cursor >= start, units[cursor] == 0xD83C, (0xDDE6...0xDDFF).contains(units[cursor + 1]) {
+                count += 1
+                cursor -= 2
+            }
+            return count % 2 == 1
+        }
+        return false
     }
 
     // MARK: Where things are

@@ -33,6 +33,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
         let window = window ?? make()
         self.window = window
         if !window.isVisible { state.visits += 1 }
+        if window.isMiniaturized { window.deminiaturize(nil) }
         window.makeKeyAndOrderFront(nil)
     }
 

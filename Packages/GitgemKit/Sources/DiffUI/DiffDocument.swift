@@ -37,6 +37,10 @@ final class DiffDocument: NSView {
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(accessibilityChanged), name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
     }
     @available(*, unavailable) required init?(coder: NSCoder) { nil }
+    isolated deinit {
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+        NotificationCenter.default.removeObserver(self)
+    }
 
     override var isFlipped: Bool { true }
     override var isOpaque: Bool { true }
@@ -209,16 +213,27 @@ final class DiffDocument: NSView {
         guard let layout else { return }
         let rows = layout.rows(from: dirty.minY, to: dirty.maxY).map { ($0, layout.row($0), layout.top(ofRow: $0)) }, left = viewport.minX
         for (index, column) in columns.enumerated() {
-            if index > 0 {
+            if index > 0, dirty.minY < layout.height {
                 context.setFillColor(inks.line)
                 context.fill(CGRect(x: left + column.left - 1, y: dirty.minY, width: 1, height: min(dirty.maxY, layout.height) - dirty.minY))
             }
-            drawBacks(rows, index, column, left, inks, context)
-            drawGutter(rows, index, column, left, inks, context)
-            context.saveGState()
-            context.clip(to: CGRect(x: left + column.code - 1, y: dirty.minY, width: column.right - column.code + 1, height: dirty.height))
-            drawCode(rows, index, column, left, inks, context)
-            context.restoreGState()
+            if column.right > column.left {
+                drawBacks(rows, index, column, left, inks, context)
+                if column.right < column.code {
+                    context.saveGState()
+                    context.clip(to: CGRect(x: left + column.left, y: dirty.minY, width: column.right - column.left, height: dirty.height))
+                    drawGutter(rows, index, column, left, inks, context)
+                    context.restoreGState()
+                } else {
+                    drawGutter(rows, index, column, left, inks, context)
+                }
+            }
+            if column.right > column.code {
+                context.saveGState()
+                context.clip(to: CGRect(x: left + column.code - 1, y: dirty.minY, width: column.right - column.code + 1, height: dirty.height))
+                drawCode(rows, index, column, left, inks, context)
+                context.restoreGState()
+            }
         }
     }
 
@@ -283,7 +298,7 @@ final class DiffDocument: NSView {
     }
 
     private func drawCode(_ rows: [DrawnRow], _ index: Int, _ column: Column, _ left: CGFloat, _ inks: Inks, _ context: CGContext) {
-        guard let layout else { return }
+        guard let layout, column.right > column.code else { return }
         // The view itself moves to the left when it scrolls, so code always starts at the same place in it.
         let start = column.code, visible = left...(left + column.right - column.code), scale = window?.backingScaleFactor ?? 2
         var glyphs = GlyphBatches()

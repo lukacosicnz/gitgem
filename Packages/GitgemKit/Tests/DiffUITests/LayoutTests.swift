@@ -124,6 +124,21 @@ struct LayoutTests {
         #expect(CodeMetrics.columns("日本") > 3)
         #expect(DiffLayout(sample("@@ 99998 1\n a\n b\n c"), .unified).digits == 6)
     }
+
+    @Test func changeMapMarksClampZeroAndTinyHeights() {
+        let blocks: [DiffLayout.Block] = [.init(top: 100, bottom: 118, isAdded: true)]
+        #expect(ChangeMap.marks(blocks, length: 1_000, height: 0).isEmpty)
+        #expect(ChangeMap.marks(blocks, length: 1_000, height: -10).isEmpty)
+        let tiny = ChangeMap.marks(blocks, length: 1_000, height: 1)
+        #expect(tiny.allSatisfy { $0.top >= 0 })
+    }
+
+    @Test(arguments: [DiffMode.unified, .split]) func rowsFromInvertedOrZeroHeightRangeIsEmpty(_ mode: DiffMode) {
+        let layout = DiffLayout(twoHunks, mode)
+        #expect(layout.rows(from: 200, to: 100).isEmpty)
+        #expect(layout.rows(from: 45, to: 45).isEmpty)
+        #expect(layout.rows(from: -10, to: 0).isEmpty)
+    }
 }
 
 private extension DiffLayout.Block {

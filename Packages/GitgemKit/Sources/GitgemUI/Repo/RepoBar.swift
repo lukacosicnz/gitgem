@@ -240,6 +240,7 @@ private struct OutsideWatcher: NSViewRepresentable {
             monitor.map(NSEvent.removeMonitor)
             monitor = window == nil ? nil : NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { [weak self] event in self?.handle(event) == true ? nil : event }
         }
+        isolated deinit { monitor.map(NSEvent.removeMonitor) }
 
         /// Whether that was all the event was for.
         private func handle(_ event: NSEvent) -> Bool {
