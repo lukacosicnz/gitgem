@@ -195,16 +195,25 @@ final class MenuBar {
 
     /// The commit of the selected checkout, as it was left on its page, when the page in front has nothing else to offer.
     private func commit(pushes: Bool) -> Command? {
-        guard let checkout = model.selected, let repo = model.repo(of: checkout.id) else { return nil }
+        guard model.fullDiff == nil, let checkout = model.selected, let repo = model.repo(of: checkout.id) else { return nil }
         let draft = Desk.of(model)[checkout.id]
         if let files = draft.files, !checkout.isClean || checkout.operation != nil {
-            let plan = CommitPlan(checkout, files, draft, in: model), isPossible = plan.isPossible && model.jobs[plan.action.job]?.isBusy != true
-            return pushes ? Command(title: plan.title, isEnabled: isPossible, run: plan.run) : Command(title: "Commit", isEnabled: isPossible && plan.commission.pushes, run: plan.runLocally)
+            let plan = CommitPlan(checkout, files, draft, in: model)
+            guard plan.kind != .nothing else { return nil }
+            return pushes ? Command(title: plan.title, isEnabled: plan.isReady, run: plan.run) : Command(title: "Commit", isEnabled: plan.isReadyLocally, run: plan.runLocally)
         }
         // Its files haven't been on screen yet, so nothing is left out.
         guard checkout.count > 0, checkout.operation == nil else { return nil }
-        let pushes = pushes && repo.remote != nil, action = Action.commit(checkout.id, Commission(pushes: pushes))
-        return Command(title: pushes ? "Commit & Push" : "Commit", isEnabled: model.jobs[action.job]?.isBusy != true) { self.model.request(action) }
+        let asksForBranch = model.settings.commitButton == .newBranch && checkout.head.branch == repo.trunk
+        let wouldPush = repo.remote != nil && model.settings.commitButton != .commit
+        let isFree = model.jobs[.checkout(checkout.id)]?.isBusy != true
+        if pushes {
+            let commission = Commission(pushes: wouldPush), title = asksForBranch ? "Commit to Branch…" : wouldPush ? "Commit & Push" : "Commit"
+            return Command(title: title, isEnabled: isFree) {
+                if asksForBranch { self.model.prompt = .commitToBranch(checkout.id, commission) } else { self.model.request(.commit(checkout.id, commission)) }
+            }
+        }
+        return Command(title: "Commit", isEnabled: isFree && (wouldPush || asksForBranch)) { self.model.request(.commit(checkout.id, Commission(pushes: false))) }
     }
 
     // MARK: Making them

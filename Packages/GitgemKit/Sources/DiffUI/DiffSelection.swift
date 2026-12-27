@@ -268,7 +268,11 @@ extension DiffDocument: NSMenuItemValidation {
         pasteboard.clearContents()
         pasteboard.setString(layout.text(of: selection), forType: .string)
     }
-    override func selectAll(_ sender: Any?) { selection = layout?.everything(column: selection?.column ?? (layout?.mode == .split ? 1 : 0)) }
+    override func selectAll(_ sender: Any?) {
+        guard let layout else { return }
+        let column = selection?.column ?? (layout.mode == .split ? 1 : 0)
+        selection = layout.everything(column: column) ?? (layout.mode == .split ? layout.everything(column: 1 - column) : nil)
+    }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {

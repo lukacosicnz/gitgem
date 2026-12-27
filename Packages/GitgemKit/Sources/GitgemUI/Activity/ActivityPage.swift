@@ -85,7 +85,7 @@ struct ActivityPage: View {
     private func header(_ desk: ActivityDesk, _ sessions: [AgentSession]) -> some View {
         PageHeader(title: "Activity") {
             HeaderFind { isFocused = true }
-            if model.sessions.contains(where: { $0.end > model.settings.seen }) { PushButton("Mark as Seen", height: 24) { model.settings.seen = .now } }
+            if model.hasUnseenActivity { PushButton("Mark as Seen", height: 24) { model.settings.seen = .now } }
             PopupButton(desk.span.title, label: "Range", height: 24) {
                 ActivitySpan.allCases.map { span in MenuEntry(span.title, isOn: span == desk.span) { desk.span = span } }
             }
@@ -106,4 +106,6 @@ extension AppModel {
         guard let there = repos[session.repo]?.checkouts.map(\.id) else { return nil }
         return session.checkout.flatMap { there.contains($0) ? $0 : nil } ?? there.first
     }
+    /// Whether any visible repo has a session newer than what the user last saw.
+    var hasUnseenActivity: Bool { sessions.contains { $0.end > settings.seen && !settings.rule(for: $0.repo).isHidden } }
 }

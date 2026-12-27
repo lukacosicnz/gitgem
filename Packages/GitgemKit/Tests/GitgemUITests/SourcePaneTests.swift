@@ -152,4 +152,24 @@ import Testing
         source.value = nil
         #expect(await bench.until { commands.diff == nil })
     }
+
+    @Test func titleAndCommandsDoNotExposePreviousSourceWhileLoadingNext() async {
+        let commands = Commands(), source = Knob<DiffSource?>(Self.working), gate = Knob(false), engine = DiffEngine()
+        engine.changes = { source in
+            if source == Self.commit { _ = await eventually { gate.value }; return DiffEngine.files("x") }
+            return DiffEngine.files("a", "b", "c", "d", "e")
+        }
+        let bench = Bench(sampleRepo()) { model in
+            model.engine = engine
+            return Host(source: source, revision: Knob(0), limit: 3).environment(commands)
+        }
+        #expect(await bench.until { bench.shows("5 files") && commands.diff == FullDiff(source: Self.working, path: "a") })
+        source.value = Self.commit
+        // Immediately after switching (before patience spinner clears files), title & commands must not show old source's data.
+        await bench.settle(2)
+        #expect(bench.shows("no files yet") && !bench.shows("5 files"))
+        #expect(commands.diff == nil)
+        gate.value = true
+        #expect(await bench.until { bench.shows("1 files") && commands.diff == FullDiff(source: Self.commit, path: "x") })
+    }
 }

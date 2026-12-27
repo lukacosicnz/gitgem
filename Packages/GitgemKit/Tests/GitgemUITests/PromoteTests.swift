@@ -359,4 +359,55 @@ import Testing
         commands.primary?.run()
         #expect(engine.ran == [.promote(Promotion(Self.api, from: "dev", to: "production", commit: "api4"))])
     }
+
+    @Test func stageTableAndMenuBarFollowLiveStagesWhileLineReloads() async {
+        let commands = Commands(), before = repo(Self.api, waiting: [2, 6])
+        let bench = Bench([before]) { model in
+            model.engine = engine
+            return PromotePage().environment(commands)
+        }
+        await isRead(bench)
+        #expect(bench.buttons.count { $0 == "Promote 6" } == 2 && commands.primary?.title == "Promote 6")
+
+        // Hold back CommitLine reload while live repo.stages changes.
+        engine.isBusy = true
+        var promoted = repo(Self.api, waiting: [2, 0])
+        promoted.revision = 2
+        bench.model.repos[Self.api] = promoted
+        await bench.settle()
+        #expect(!bench.buttons.contains("Promote 6"))
+        #expect(bench.buttons.count { $0 == "Promote 2" } == 2)
+        #expect(commands.primary?.title == "Promote 2")
+
+        var diverged = repo(Self.api, waiting: [2, 4], extra: ["production": 2])
+        diverged.revision = 3
+        bench.model.repos[Self.api] = diverged
+        await bench.settle()
+        #expect(!bench.buttons.contains("Promote 6") && !bench.buttons.contains("Promote 4"))
+        #expect(bench.buttons.count { $0 == "Merge Back" } == 2)
+        #expect(commands.primary?.title == "Merge Back")
+
+        var done = repo(Self.api, waiting: [0, 0])
+        done.revision = 4
+        bench.model.repos[Self.api] = done
+        await bench.settle()
+        #expect(!bench.buttons.contains { $0.hasPrefix("Promote") })
+        #expect(commands.primary == nil)
+        engine.answer()
+    }
+
+    @Test func promoteTabBlocksSecondaryCommitWhilePromotingOrLoading() async {
+        let commands = Commands(), staged = repo(Self.api, waiting: [2, 6], changes: 3)
+        engine.isBusy = true
+        let bench = Bench(staged) { model in
+            model.engine = engine
+            model.open(staged.checkouts[0].id, .promote)
+            return PromoteTab(checkout: staged.checkouts[0]).environment(commands)
+        }
+        await bench.until { commands.primary != nil }
+        #expect(commands.primary?.isEnabled == false && commands.secondary?.isEnabled == false)
+        engine.answer()
+        await bench.until { commands.primary?.title == "Promote 6" }
+        #expect(commands.primary?.isEnabled == true && commands.secondary?.isEnabled == false)
+    }
 }

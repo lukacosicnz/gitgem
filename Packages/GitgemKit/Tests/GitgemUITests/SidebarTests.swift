@@ -87,4 +87,28 @@ import Testing
         await bench.settle()
         #expect(bench.buttons == ["Add Folder…"])
     }
+
+    @Test func hiddenRepoUnseenSessionsDoNotShowActivityBadge() async {
+        let bench = await bench()
+        bench.model.settings.seen = .now.addingTimeInterval(-3600)
+        bench.model.settings.rules[web] = RepoRule(isHidden: true)
+        bench.model.sessions = [AgentSession(id: "hidden", agent: "Claude", repo: web, start: .now.addingTimeInterval(-60), end: .now, landed: .trunk, title: "Hidden work")]
+        await bench.settle()
+        #expect(bench.item("Activity")?.value == "")
+        bench.model.settings.rules[web]?.isHidden = false
+        await bench.settle()
+        #expect(bench.item("Activity")?.value == "New")
+    }
+
+    @Test func externalNavigationClearsFolderCursor() async {
+        let bench = await bench()
+        #expect(await bench.press("shop"))
+        bench.model.open(CheckoutID("/p/shop/api"))
+        await bench.settle()
+        #expect(bench.selected == ["api"])
+        #expect(await bench.press("shop"))
+        bench.model.go(to: .activity)
+        await bench.settle()
+        #expect(bench.selected == ["Activity"])
+    }
 }

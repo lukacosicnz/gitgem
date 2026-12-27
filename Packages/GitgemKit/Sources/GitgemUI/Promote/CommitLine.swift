@@ -151,6 +151,12 @@ nonisolated struct CommitLine: Hashable {
         return move
     }
 
+    /// What the button next to `stage` does, falling back to `stage` itself when this cached line hasn't caught up yet.
+    func move(of stage: Stage, _ range: LineRange?) -> StageMove? {
+        guard let index = index(of: stage.name), index > 0, stages[index] == stage else { return StageMove(stage) }
+        return move(index, range)
+    }
+
     // MARK: The diff
 
     /// Everything that would change in the stage. Going back takes away what the commits brought.

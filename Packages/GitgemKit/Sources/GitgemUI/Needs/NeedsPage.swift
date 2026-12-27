@@ -95,13 +95,20 @@ struct NeedsPage: View {
         if let row, isReady(row) { row.need.run(in: model, isShown: true) }
         return .handled
     }
-    private func isReady(_ row: NeedList.Row) -> Bool { model.fullDiff == nil && Desk.of(model).needs.isOpen(row, in: model) }
+    private func isReady(_ row: NeedList.Row) -> Bool {
+        guard model.fullDiff == nil, Desk.of(model).needs.isOpen(row, in: model) else { return false }
+        switch row.need.solving(in: model) {
+        case .open: return model.hasAI
+        case .resolving: return false
+        case .solved, nil: return true
+        }
+    }
 
     /// The menu bar is about the selected row.
     private func commands(for row: NeedList.Row?) -> PageCommands {
         guard let row else { return PageCommands() }
         let isReady = isReady(row)
-        var commands = PageCommands(primary: Command(title: row.need.solving(in: model) == .solved ? "Merge Back" : row.need.title, isEnabled: isReady && (row.need.solving(in: model) != .open || model.hasAI)) { row.need.run(in: model, isShown: true) }, checkout: row.need.checkout(in: model), diff: shown)
+        var commands = PageCommands(primary: Command(title: row.need.solving(in: model) == .solved ? "Merge Back" : row.need.title, isEnabled: isReady) { row.need.run(in: model, isShown: true) }, checkout: row.need.checkout(in: model), diff: shown)
         if case .commit = row.need.action { commands.secondary = Command(title: "Commit", isEnabled: isReady) { model.request(row.need.action(in: model, isShown: true, pushes: false)) } }
         return commands
     }

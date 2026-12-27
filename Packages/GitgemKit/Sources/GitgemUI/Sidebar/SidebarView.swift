@@ -60,7 +60,10 @@ struct SidebarView: View {
             .onChange(of: isFocused) { if !isFocused, keepsKeyboard > .now { isFocused = true } }
             .onKeyPress(keys: [.upArrow, .downArrow, .leftArrow, .rightArrow, .space, .return]) { press in press.modifiers.isDisjoint(with: [.command, .option, .control]) ? handle(press.key, sections, scroller) : .ignored }
             .onKeyPress(characters: .alphanumerics.union(CharacterSet(charactersIn: "-_.")), phases: .down) { press in press.modifiers.isDisjoint(with: [.command, .control]) ? type(press.characters, sections, scroller) : .ignored }
-            .onChange(of: model.place) { if let line = sections.flatMap(\.lines).first(where: isSelected) { scroller.scrollTo(line.id) } }
+            .onChange(of: model.place) {
+                cursor = nil
+                if let line = sections.flatMap(\.lines).first(where: matches) { scroller.scrollTo(line.id) }
+            }
             HStack {
                 if model.isAdding { Spinner(11).frame(width: 24, height: 24) } else { IconButton(.plus, "Add Folder", size: 13) { model.askForFolders() } }
                 Spacer()
@@ -80,10 +83,11 @@ struct SidebarView: View {
         model.openWorkspaces.map { Block(workspace: $0, lines: SidebarTree.lines(of: $0.nodes, folded: arrangement.folded) { model.settings.rule(for: $0).isHidden }) }
     }
     /// A folded folder stands for what is in it.
-    private func isSelected(_ line: SidebarLine) -> Bool {
-        guard cursor == nil, case .checkout(let id) = model.place else { return false }
+    private func matches(_ line: SidebarLine) -> Bool {
+        guard case .checkout(let id) = model.place else { return false }
         return line.node.checkout == id || (line.isFolded && line.node.contains(id))
     }
+    private func isSelected(_ line: SidebarLine) -> Bool { cursor == nil && matches(line) }
     private func fold(_ line: SidebarLine) {
         guard line.canFold else { return }
         if line.isFolded { arrangement.folded.remove(line.id) } else { arrangement.folded.insert(line.id) }

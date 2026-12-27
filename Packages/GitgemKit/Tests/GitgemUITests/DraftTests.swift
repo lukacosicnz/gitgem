@@ -292,6 +292,9 @@ private func model(_ repo: Repo, message: Settings.MessageSource = .ai) -> (AppM
         let merging = sampleRepo(count: 2) { $0.checkouts[0].operation = .merge }
         let (open, _, _) = plan(merging, [file("a", .conflicted), file("b")])
         #expect(open.title == "Commit" && !open.isPossible)
+        // Before changed files load, checkout.conflicts still prevents committing an unresolved merge.
+        let unresolved = sampleRepo(count: 2) { $0.checkouts[0].operation = .merge; $0.checkouts[0].conflicts = 2 }
+        #expect(!plan(unresolved, []).0.isPossible)
         // Boxes that were unchecked before don't matter now.
         let (solved, _, engine) = plan(merging, [file("a"), file("b")]) { $0.include([file("b")], false) }
         #expect(solved.isPossible && solved.commission == Commission(pushes: false) && !solved.isReadyLocally)

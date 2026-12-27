@@ -100,7 +100,7 @@ struct CommitPlan {
         bareCommission = Commission(paths: paths, pushes: pushes, includesSecrets: others.contains(where: \.isSecret), includesLarge: includesLarge)
         kind = .commit
         bareAction = .commit(checkout.id, bareCommission)
-        isPossible = isUnfinished ? files.conflicts.isEmpty : count > 0
+        isPossible = isUnfinished ? checkout.conflicts == 0 && files.conflicts.isEmpty : count > 0
         let number = isUnfinished || count == 0 ? "" : " " + count.grouped
         title = asksForBranch ? "Commit\(number) to Branch…" : checkout.operation?.next ?? (pushes ? "Commit & Push" : "Commit") + number
     }
