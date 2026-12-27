@@ -240,4 +240,19 @@ private func needs(_ repos: Repo..., settings: Settings = Settings()) -> [Need] 
         model.dismiss(job)
         #expect(model.jobs[job] == nil)
     }
+
+    @Test func requestWithSeenBuildsConfirmationFromSeenSnapshot() {
+        let model = model(), id = CheckoutID("/p/shop/api"), repo = RepoID("/p/shop/api")
+        model.repos[repo]?.checkouts[0].count = 1
+        model.repos[repo]?.checkouts[0].secrets = [".env"]
+        let seen = model.repos
+        // An agent adds more files and another secret after `seen` was captured.
+        model.repos[repo]?.checkouts[0].count = 4
+        model.repos[repo]?.checkouts[0].secrets = [".env", ".env.prod"]
+
+        model.request(.commit(id, Commission(includesSecrets: true)), seen: seen)
+        #expect(model.question?.text.detail == ".env")
+        model.request(.discard(id, paths: nil), seen: seen)
+        #expect(model.question?.text.title == "Discard 1 change?")
+    }
 }

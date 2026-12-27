@@ -202,6 +202,9 @@ extension LiveEngine {
             guard pushes, self.model.isGitHubReady, let slug = repo.remote?.slug, let pull = repo.pull(of: branch) else {
                 return short(try await self.git.merge(branch.name, into: repo, method: method, resolution: resolution, pushes: pushes && repo.remote != nil))
             }
+            if let seen = run.seen[repo.id]?.branch(branch.name), (seen.remoteTip != branch.remoteTip && branch.remoteTip != branch.tip) || seen.onlyThere != branch.onlyThere {
+                throw Failure(self.remoteName(of: branch, in: repo), "has moved on")
+            }
             try await self.merge(pull, branch, method, resolution, in: repo, slug)
             return "#\(pull.number)"
         }
@@ -287,22 +290,29 @@ extension LiveEngine {
     }
 
     private func move(_ session: AgentSession, to name: String, opensPull: Bool, _ run: Run) async throws -> String? {
-        let result: String? = try await change(session.repo, for: run) { repo in
-            guard let checkout = repo.checkouts.first(where: { $0.id == session.checkout }) ?? repo.main else { throw Failure("Folder is gone") }
-            try await self.git.moveToBranch(session.commits, name: name, in: checkout, of: repo)
-            guard opensPull else { return nil }
-            do {
-                // The branch wasn't there when the repo was read.
-                return try await self.openPull(name, in: try await self.git.repo(at: repo.id.path, group: repo.group, settings: self.settings))
-            } catch {
-                try Task.checkCancellation()
-                let failure = Failure(from: error)
-                throw Failure("Moved, no pull request", detail: [failure.title, failure.detail].filter { !$0.isEmpty }.joined(separator: "\n"), remedy: failure.remedy ?? .openPull(BranchKey(repo.id, name)))
+        var moved = false
+        do {
+            let result: String? = try await change(session.repo, for: run) { repo in
+                guard let checkout = repo.checkouts.first(where: { $0.id == session.checkout }) ?? repo.main else { throw Failure("Folder is gone") }
+                try await self.git.moveToBranch(session.commits, name: name, in: checkout, of: repo)
+                moved = true
+                guard opensPull else { return nil }
+                do {
+                    // The branch wasn't there when the repo was read.
+                    return try await self.openPull(name, in: try await self.git.repo(at: repo.id.path, group: repo.group, settings: self.settings))
+                } catch {
+                    try Task.checkCancellation()
+                    let failure = Failure(from: error)
+                    throw Failure("Moved, no pull request", detail: [failure.title, failure.detail].filter { !$0.isEmpty }.joined(separator: "\n"), remedy: failure.remedy ?? .openPull(BranchKey(repo.id, name)))
+                }
             }
+            // Its row only goes away when the sessions are known again.
+            await activity.now(Once(), for: Once())
+            return result
+        } catch {
+            if moved { await activity.now(Once(), for: Once()) }
+            throw error
         }
-        // Its row only goes away when the sessions are known again.
-        await activity.now(Once(), for: Once())
-        return result
     }
 
     /// Where a commit can be taken back: a working tree that has it. The one that the user looks at comes first, then the trunk's.
