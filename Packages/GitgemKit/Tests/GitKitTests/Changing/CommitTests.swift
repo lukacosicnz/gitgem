@@ -835,4 +835,23 @@ struct CommitTests {
         #expect(!lab.exists("new.txt", in: sha256))
         #expect(try await lab.status(in: sha256).isEmpty)
     }
+
+    @Test func amendingSignedCommitWithShowSignatureDoesNotCorruptMessage() async throws {
+        let lab = try await ChangingLab(hasServer: false)
+        let original = try await lab.commit("Original\n\nCo-Authored-By: Ada <ada@example.com>", ["b.txt": "b\n"])
+        let raw = try await lab.run("cat-file", "commit", original)
+        let parts = raw.split(separator: "\n\n", maxSplits: 1, omittingEmptySubsequences: false)
+        let signedRaw = "\(parts[0])\ngpgsig -----BEGIN PGP SIGNATURE-----\n fake\n -----END PGP SIGNATURE-----\n\n\(parts[1])\n"
+        let signed = try await lab.run("hash-object", "-t", "commit", "-w", "--stdin", input: signedRaw)
+        try await lab.run("reset", "-q", "--hard", signed)
+
+        let gpg = lab.root + "/fake-gpg.sh"
+        try "#!/bin/sh\necho 'gpg: Signature made Sun Dec 27' >&2\necho 'gpg: Good signature from \"Tester\"' >&2\nexit 0\n".write(toFile: gpg, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: gpg)
+        try await lab.run("config", "gpg.program", gpg)
+        try await lab.run("config", "log.showSignature", "true")
+
+        _ = try await commit(Commission(amends: true), "Better title", in: lab)
+        #expect(try await lab.message() == "Better title\n\nCo-Authored-By: Ada <ada@example.com>")
+    }
 }

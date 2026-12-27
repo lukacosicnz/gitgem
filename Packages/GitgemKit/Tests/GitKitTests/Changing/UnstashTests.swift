@@ -260,4 +260,51 @@ struct UnstashTests {
         try await unstash(stash, in: lab)
         #expect(try FileManager.default.destinationOfSymbolicLink(atPath: lab.repo + "/.env") == "missing-one")
     }
+
+    @Test func untrackedFileDirectoryCollisionConflictsWithoutDeletingTrackedFiles() async throws {
+        // Untracked file `dir` in stash^3 vs tracked `dir/tracked.txt` in HEAD.
+        let lab1 = try await ChangingLab(files)
+        try lab1.write("untracked\n", to: "dir")
+        try await lab1.run("stash", "push", "-q", "-u")
+        let stash1 = try await stash(in: lab1)
+        _ = try await lab1.commit("Add dir", ["dir/tracked.txt": "keep\n"])
+        try await fails("1 file conflicts", stash1, in: lab1)
+        #expect(lab1.text("dir/tracked.txt") == "keep\n")
+        #expect(try await list(lab1).count == 1)
+
+        // Untracked `file/nested.txt` in stash^3 vs tracked file `file` in HEAD.
+        let lab2 = try await ChangingLab(files)
+        try lab2.write("nested\n", to: "file/nested.txt")
+        try await lab2.run("stash", "push", "-q", "-u")
+        let stash2 = try await stash(in: lab2)
+        _ = try await lab2.commit("Add file", ["file": "keep\n"])
+        try await fails("1 file conflicts", stash2, in: lab2)
+        #expect(lab2.text("file") == "keep\n")
+        #expect(try await list(lab2).count == 1)
+    }
+
+    @Test func reftableStashesCanBeAppliedAndDropped() async throws {
+        let lab = try await ChangingLab(hasServer: false), reftable = lab.root + "/reftable"
+        try FileManager.default.createDirectory(atPath: reftable, withIntermediateDirectories: true)
+        try await lab.run("init", "-q", "--ref-format=reftable", "-b", "main", in: reftable)
+        try await lab.run("config", "user.name", "Tester", in: reftable)
+        try await lab.run("config", "user.email", "tester@example.com", in: reftable)
+        try await lab.commit("First", files, in: reftable)
+
+        try lab.write("first stash\n", to: "a.txt", in: reftable)
+        try await lab.git.stash(try await lab.checkout(in: reftable))
+        try lab.write("second stash\n", to: "b.txt", in: reftable)
+        try await lab.git.stash(try await lab.checkout(in: reftable))
+
+        let repo = try await lab.read(in: reftable)
+        #expect(repo.stashes.count == 2)
+        try await lab.git.unstash(repo.stashes[0], in: try await lab.checkout(in: reftable), drops: true)
+        #expect(lab.text("b.txt", in: reftable) == "second stash\n")
+        #expect(try await lab.read(in: reftable).stashes.count == 1)
+
+        let remaining = try await lab.read(in: reftable)
+        try await lab.git.dropStash(remaining.stashes[0], in: remaining)
+        #expect(try await lab.read(in: reftable).stashes.isEmpty)
+        #expect(try await lab.lines("for-each-ref", "--format=%(objectname)", "refs/gitgem/discarded", in: reftable) == [remaining.stashes[0].id])
+    }
 }

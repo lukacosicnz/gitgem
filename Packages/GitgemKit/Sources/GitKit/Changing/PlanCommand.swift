@@ -245,7 +245,7 @@ struct PlanCommand: Sendable {
     /// "main", "+HEAD:refs/heads/x", ":x". What this app keeps for itself doesn't go anywhere, and only branches and tags are changed.
     private static func isRefspec(_ text: String, writes: Bool) -> Bool {
         let parts = text.drop { $0 == "+" }.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false).map(String.init), target = parts.last ?? ""
-        guard !target.isEmpty, !parts.contains(where: { $0.contains(":") || isInternalRef($0) }) else { return false }
+        guard !target.isEmpty, !parts.contains(where: { $0.contains(":") || $0.drop { $0 == "^" }.hasPrefix("-") || isInternalRef($0) }) else { return false }
         let isKnown = !target.hasPrefix("refs/") || ["refs/heads/", "refs/tags/"].contains(where: target.hasPrefix) || (!writes && (parts.count == 1 || target.hasPrefix("refs/remotes/")))
         return isKnown && !(writes && text.contains("*"))
     }

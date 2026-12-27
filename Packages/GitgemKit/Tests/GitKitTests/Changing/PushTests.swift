@@ -614,4 +614,44 @@ struct PushTests {
         let mergeFailure = try await lab.fails("Merge in progress") { try await lab.git.push("feat", in: try await lab.read()) }
         #expect(mergeFailure.remedy == .abort(CheckoutID(lab.repo)))
     }
+
+    @Test func reftableRewrittenBranchDetectionAndRebase() async throws {
+        let lab = try await ChangingLab(hasServer: false), reftable = lab.root + "/reftable", remote = lab.root + "/reftable-remote.git"
+        try FileManager.default.createDirectory(atPath: reftable, withIntermediateDirectories: true)
+        try await lab.run("init", "-q", "--bare", "-b", "main", remote, in: lab.root)
+        try await lab.run("init", "-q", "--ref-format=reftable", "-b", "main", in: reftable)
+        try await lab.run("config", "user.name", "Tester", in: reftable)
+        try await lab.run("config", "user.email", "tester@example.com", in: reftable)
+        try await lab.run("remote", "add", "origin", remote, in: reftable)
+        try await lab.commit("First", ["a.txt": "1\n"], in: reftable)
+        try await lab.run("push", "-q", "-u", "origin", "main", in: reftable)
+
+        // Push a commit, amend it locally: normal push must report rewritten instead of duplicating.
+        _ = try await lab.commit("Mine", ["b.txt": "b\n"], in: reftable)
+        try await lab.git.push(try await lab.checkout(in: reftable), in: try await lab.read(in: reftable), force: false)
+        try lab.write("better\n", to: "b.txt", in: reftable)
+        try await lab.run("commit", "-q", "-a", "--amend", "-m", "Better", in: reftable)
+        let failure = try await lab.fails("main was rewritten", in: reftable) {
+            try await lab.git.push(try await lab.checkout(in: reftable), in: try await lab.read(in: reftable), force: false)
+        }
+        #expect(failure.remedy == .forcePush(CheckoutID(reftable)))
+
+        // Force-pushing our own amended commit must succeed without creating a spurious replaced/ ref.
+        try await lab.git.push(try await lab.checkout(in: reftable), in: try await lab.read(in: reftable), force: true)
+        #expect(try await lab.find("refs/heads/main", in: remote) == lab.hash("HEAD", in: reftable))
+        #expect(try await lab.lines("for-each-ref", "refs/gitgem/replaced", in: reftable).isEmpty)
+
+        // Amending a feature branch and rebasing it onto main must recognize the old tip in the reftable reflog.
+        try await lab.run("switch", "-q", "-c", "feat", in: reftable)
+        _ = try await lab.commit("Feat", ["f.txt": "f1\n"], in: reftable)
+        try await lab.run("push", "-q", "-u", "origin", "feat", in: reftable)
+        try lab.write("f2\n", to: "f.txt", in: reftable)
+        try await lab.run("commit", "-q", "-a", "--amend", "-m", "Feat amended", in: reftable)
+        try await lab.run("switch", "-q", "main", in: reftable)
+        _ = try await lab.commit("Main next", ["m.txt": "m\n"], in: reftable)
+        try await lab.run("push", "-q", "origin", "main", in: reftable)
+        try await lab.git.rebase("feat", in: try await lab.read(in: reftable))
+        #expect(try await lab.find("refs/heads/feat", in: remote) == lab.hash("feat", in: reftable))
+        #expect(try await lab.titles("main..feat", in: reftable) == ["Feat amended"])
+    }
 }

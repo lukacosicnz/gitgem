@@ -233,7 +233,9 @@ extension Workbench {
         case .revert: "/REVERT_HEAD"
         case .rebase, .bisect: FileFacts(at: own + "/rebase-apply") == nil ? "/REBASE_HEAD" : "/rebase-apply/original-commit"
         }
-        for theirs in ((try? String(contentsOfFile: own + name, encoding: .utf8)) ?? "").split(whereSeparator: \.isNewline).map(String.init) where theirs.isHash {
+        var incoming = ((try? String(contentsOfFile: own + name, encoding: .utf8)) ?? "").split(whereSeparator: \.isNewline).map(String.init).filter(\.isHash)
+        if incoming.isEmpty, ["/CHERRY_PICK_HEAD", "/REVERT_HEAD", "/REBASE_HEAD"].contains(name), let oid = await hash(String(name.dropFirst())) { incoming = [oid] }
+        for theirs in incoming {
             let base = operation == .merge ? try await ask(["merge-base", head, theirs]).text : await hash(theirs + "^") ?? ""
             brought.formUnion(try await steps(from: base.isEmpty ? try await emptyTree() : base, to: theirs).map(\.path))
         }
@@ -268,7 +270,7 @@ extension Workbench {
     /// Messages are shown without trailers like "Co-Authored-By". When somebody writes one anew, that doesn't mean they should go.
     fileprivate func keepingTrailers(of commit: String, in message: String) async throws -> String {
         guard !message.isEmpty else { return message }
-        let missing = try await text(["log", "--max-count=1", "--format=%(trailers:only,unfold)", commit]).split(whereSeparator: \.isNewline).filter { !message.contains($0) }
+        let missing = try await text(["log", "--max-count=1", "--no-show-signature", "--format=%(trailers:only,unfold)", commit]).split(whereSeparator: \.isNewline).filter { !message.contains($0) }
         guard !missing.isEmpty else { return message }
         let hasOwn = try await !text(["interpret-trailers", "--parse", "--no-divider"], input: Data(message.utf8)).isEmpty
         return message + (hasOwn ? "\n" : "\n\n") + missing.joined(separator: "\n")

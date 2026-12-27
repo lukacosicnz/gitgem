@@ -557,4 +557,79 @@ struct RunTests {
             #expect(try await lab.onServer("feat") == theirs, "\(command)")
         }
     }
+
+    @Test func plusPrefixedPushOptionCannotExecuteCodeOrBypassLease() async throws {
+        let lab = try await fork()
+        let theirs = try await lab.pushFromElsewhere(["theirs.txt": "theirs\n"], to: "feat")
+        let marker = lab.root + "/rce-marker"
+        for args in [
+            ["git", "push", "origin", "+--exec=touch \(marker)", "feat"],
+            ["git", "push", "origin", "+--receive-pack=touch \(marker)", "feat"],
+            ["git", "push", "origin", "+--force", "feat"],
+            ["git", "push", "origin", "+--mirror"],
+        ] {
+            try await lab.fails("Not allowed") { try await lab.git.run(args, in: lab.repo) }
+            #expect(!FileManager.default.fileExists(atPath: marker))
+            #expect(try await lab.onServer("feat") == theirs)
+        }
+    }
+
+    @Test func pullBlockedByIgnoredFileDoesNotMoveLocalBranch() async throws {
+        let lab = try await fork()
+        try await lab.run("branch", "other")
+        let otherBefore = try await lab.hash("other")
+        try await lab.pushFromElsewhere(["ignored.local": "remote\n"], to: "feat")
+        try lab.write("ignored.local\n", to: ".git/info/exclude")
+        try lab.write("keep me\n", to: "ignored.local")
+        try await fails("git pull origin +feat:other", "Local changes in the way", in: lab)
+        #expect(try await lab.hash("other") == otherBefore)
+        #expect(lab.text("ignored.local") == "keep me\n")
+    }
+
+    @Test func reftableRunCommandStashBackupConflictRollbackAndPushRemote() async throws {
+        let lab = try await ChangingLab(hasServer: false), reftable = lab.root + "/reftable", fork = lab.root + "/fork.git", origin = lab.root + "/origin.git"
+        try FileManager.default.createDirectory(atPath: reftable, withIntermediateDirectories: true)
+        try await lab.run("init", "-q", "--ref-format=reftable", "-b", "main", in: reftable)
+        try await lab.run("config", "user.name", "Tester", in: reftable)
+        try await lab.run("config", "user.email", "tester@example.com", in: reftable)
+        try await lab.commit("First", ["a.txt": "base\n"], in: reftable)
+
+        // 1. Stash drop must back up the dropped stash and Undo must restore it on reftable repos.
+        try lab.write("wip\n", to: "a.txt", in: reftable)
+        try await lab.run("stash", "push", "-q", "-m", "saved", in: reftable)
+        let stashID = try await lab.hash("refs/stash", in: reftable)
+        let point = try await lab.git.remember(try await lab.read(in: reftable), try await lab.checkout(in: reftable))
+        try await run("git stash drop", in: lab, folder: reftable)
+        #expect(try await lab.find("refs/stash", in: reftable) == nil)
+        #expect(try await lab.lines("for-each-ref", "--format=%(objectname)", "refs/gitgem/discarded", in: reftable) == [stashID])
+        try await lab.git.restore(point)
+        #expect(try await lab.find("refs/stash", in: reftable) == stashID)
+
+        // 2. Conflicting cherry-pick must roll back CHERRY_PICK_HEAD and AUTO_MERGE in reftable.
+        try await lab.run("switch", "-q", "-c", "feat", in: reftable)
+        let feat = try await lab.commit("Feat", ["a.txt": "feat\n"], in: reftable)
+        try await lab.run("switch", "-q", "main", in: reftable)
+        _ = try await lab.commit("Main", ["a.txt": "main\n"], in: reftable)
+        await #expect(throws: Failure.self) { try await run("git cherry-pick \(feat)", in: lab, folder: reftable) }
+        #expect(try await lab.find("CHERRY_PICK_HEAD", in: reftable) == nil)
+        #expect(try await lab.find("AUTO_MERGE", in: reftable) == nil)
+        #expect(try await lab.status(in: reftable).isEmpty)
+
+        // 3. Force push without naming a remote must resolve branch.<name>.pushRemote on reftable repos.
+        try await lab.run("init", "-q", "--bare", "-b", "main", origin, in: lab.root)
+        try await lab.run("init", "-q", "--bare", "-b", "main", fork, in: lab.root)
+        try await lab.run("remote", "add", "origin", origin, in: reftable)
+        try await lab.run("remote", "add", "fork", fork, in: reftable)
+        try await lab.run("push", "-q", "-u", "origin", "main", in: reftable)
+        try await lab.run("push", "-q", "fork", "main", in: reftable)
+        try await lab.run("config", "branch.main.pushRemote", "fork", in: reftable)
+        let initialFork = try await lab.find("refs/heads/main", in: fork)
+        let pushPoint = try await lab.git.remember(try await lab.read(in: reftable), try await lab.checkout(in: reftable))
+        _ = try await lab.commit("Push to fork", ["f.txt": "f\n"], in: reftable)
+        try await run("git push", in: lab, folder: reftable)
+        #expect(try await lab.find("refs/heads/main", in: fork) == lab.hash("HEAD", in: reftable))
+        #expect(try await lab.find("refs/heads/main", in: origin) == initialFork)
+        try await lab.git.restore(pushPoint)
+        #expect(try await lab.find("refs/heads/main", in: fork) == initialFork)
+    }
 }

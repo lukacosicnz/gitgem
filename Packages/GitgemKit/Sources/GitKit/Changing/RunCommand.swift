@@ -328,8 +328,12 @@ extension Workbench {
             if !plan.has("no-overwrite-ignore"), !plan.has("abort", "continue", "quit") { plan.add("no-overwrite-ignore") }
         case "push": settings += try await prepare(push: &plan, now)
         case "pull":
-            // What comes is only known once it's here.
-            _ = try await write(["fetch", "--quiet"] + plan.operands, timeout: .seconds(3600))
+            // What comes is only known once it's here. Fetch only into FETCH_HEAD so no local branch moves before the pull runs.
+            let sources = plan.operands.prefix(1) + plan.operands.dropFirst().compactMap { refspec -> String? in
+                let source = String(refspec.drop { $0 == "+" }.prefix { $0 != ":" })
+                return source.isEmpty ? nil : source
+            }
+            _ = try await write(["fetch", "--quiet", "--no-tags"] + sources, timeout: .seconds(3600))
         case "worktree add":
             // From a temporary folder, "../x" would be next to that.
             let main = (try place.common as NSString).deletingLastPathComponent, base = try home.isTemporary ? try await home.note()?.note.point.checkout.path ?? main : home.folder
@@ -492,7 +496,7 @@ extension Workbench {
     private func lease(for name: String, on remote: String, _ now: Facts) async throws -> String {
         let branch = name.hasPrefix("refs/heads/") ? String(name.dropFirst(11)) : name
         if !name.hasPrefix("refs/tags/"), let known = now.things[.ref("refs/remotes/\(remote)/\(branch)")]?.first { return "refs/heads/\(branch):\(known)" }
-        let lines = try await text(["ls-remote", "--refs", remote, name]).split(separator: "\n").map { $0.split(separator: "\t").map(String.init) }
+        let lines = try await text(["ls-remote", "--refs", "--end-of-options", remote, name]).split(separator: "\n").map { $0.split(separator: "\t").map(String.init) }
         if let tag = lines.first(where: { $0.count == 2 && ["refs/tags/" + name, name].contains($0[1]) && $0[1].hasPrefix("refs/tags/") }) { return "\(tag[1]):\(tag[0])" }
         // Not there, or somebody else's that nobody here has seen.
         return (name.hasPrefix("refs/") ? name : "refs/heads/" + name) + ":"
@@ -564,7 +568,8 @@ extension Workbench {
     /// The server it goes to when none is named.
     private func pushed(by plan: PlanCommand) async throws -> String? {
         if let remote = plan.operands.first { return remote }
-        let branch = try place.branch ?? "", known = Set(try await text(["remote"]).split(separator: "\n").map(String.init))
+        let current = try await head(), branch = current?.hasPrefix("refs/heads/") == true ? String(current!.dropFirst(11)) : ""
+        let known = Set(try await text(["remote"]).split(separator: "\n").map(String.init))
         for key in ["branch.\(branch).pushRemote", "remote.pushDefault", "branch.\(branch).remote"] {
             let remote = try await ask(["config", "--get", key]).text
             if known.contains(remote) { return remote }

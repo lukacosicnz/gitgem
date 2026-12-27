@@ -28,7 +28,7 @@ extension GitClient {
                 guard open.isEmpty else { throw Failure.conflict(open) }
                 try await bench.takeAway(entries, from: status) { tree in
                     let stash = try await bench.pack(entries, tree, from: status, separatesNew: true)
-                    try await bench.write(["stash", "store", "--quiet", "--message", bench.text(["log", "--max-count=1", "--format=%s", stash]), stash])
+                    try await bench.write(["stash", "store", "--quiet", "--message", bench.text(["log", "--max-count=1", "--no-show-signature", "--format=%s", stash]), stash])
                     return { _ = try? await bench.drop(stash) }
                 }
             }
