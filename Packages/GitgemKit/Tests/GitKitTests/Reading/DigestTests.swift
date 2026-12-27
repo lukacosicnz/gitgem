@@ -178,4 +178,30 @@ import Testing
         #expect(text.contains("\nwith\ttab\n@@\n-1\n+2"), "\(text)")
         #expect(text.contains("\nback\\slash\n@@\n-1\n+2"), "\(text)")
     }
+
+    @Test func directoryCollisionNeverLeaksSecrets() async throws {
+        let path = try await sandbox.makeRepo()
+        try await sandbox.commit("One", [
+            "dir/secret.pem": "DIR_SECRET_TOKEN\n",
+            "old": "1\n2\n3\n4\n5\n",
+            "foo": "a\nb\nc\nd\ne\n",
+        ], in: path)
+
+        try FileManager.default.removeItem(atPath: path + "/dir")
+        try sandbox.write("plain\n", to: "dir", in: path)
+        try await sandbox.run("mv", "old", "new", in: path)
+        try sandbox.write("1\n2\n3\n4\n5\n6\n", to: "new", in: path)
+        try sandbox.write("OLD_SECRET_TOKEN\n", to: "old/secret.pem", in: path)
+        try sandbox.write("visible\n", to: "old/child.txt", in: path)
+        try FileManager.default.removeItem(atPath: path + "/foo")
+        try sandbox.write("a\nb\nc\nd\ne\nf\n", to: "foo/index.js", in: path)
+        try sandbox.write("FOO_SECRET_TOKEN\n", to: "foo/secret.pem", in: path)
+        try await sandbox.run("add", "-A", in: path)
+
+        let text = try await digest(path).text
+        for secret in ["DIR_SECRET_TOKEN", "OLD_SECRET_TOKEN", "FOO_SECRET_TOKEN", "secret.pem"] {
+            #expect(!text.contains(secret), "\(secret) leaked in:\n\(text)")
+        }
+        #expect(text.contains("+plain") && text.contains("+6") && text.contains("+f") && text.contains("+visible"))
+    }
 }

@@ -102,9 +102,10 @@ extension GitClient {
         // Of a secret file it doesn't matter how large it is.
         let large = ((try? await large(there.map(\.0.path), there.map(\.1), in: tree.path)) ?? []).filter { !secrets.matches($0.path) }, heavy = Set(large.map(\.path))
         // Names that aren't text can't be passed on to git.
-        let files = entries.count > 5_000 ? nil : entries.filter { ($0.kind == .deleted || !(secrets.matches($0.path) || heavy.contains($0.path))) && !$0.path.contains("\u{FFFD}") }.flatMap { [$0.path] + ($0.oldPath.map { [$0] } ?? []) }
+        let files = entries.count > 5_000 ? nil : entries.filter { ($0.kind == .deleted || !(secrets.matches($0.path) || heavy.contains($0.path))) && !$0.path.contains("\u{FFFD}") && $0.oldPath?.contains("\u{FFFD}") != true }.flatMap { [$0.path] + ($0.oldPath.map { [$0] } ?? []) }
         // A worktree that was only just made hasn't been lying around since the last commit.
-        let rested = [await last?.date, tree.isMain ? nil : tree.moved].compactMap(\.self).max()
+        let moved: Date? = if tree.isMain { nil } else if tree.folder.isReftable { await reflog("HEAD", in: tree.path, limit: 1).first?.date } else { tree.moved }
+        let rested = [await last?.date, moved].compactMap(\.self).max()
         // Some tools need a repo to hold on to and make one with an empty commit. There is nothing in it to publish.
         let isEmpty = await last.map { Self.emptyTrees.contains($0.tree) } ?? true
         let checkout = Checkout(id: CheckoutID(tree.path), repo: repo, isMain: tree.isMain, name: tree.name(in: repo), head: head, upstream: await upstream,
@@ -125,7 +126,7 @@ extension GitClient {
     /// The branch that this one follows. When both have commits of their own, those there may just be what these were before.
     private func upstream(_ status: Status, in tree: WorkingTree) async -> Checkout.Upstream? {
         guard var upstream = status.upstream, upstream.ahead > 0, upstream.behind > 0, let branch = status.head.branch, let there = await hash(of: "refs/remotes/" + upstream.name, in: tree.path) else { return status.upstream }
-        upstream.isRewritten = Self.had(there, on: branch, in: tree.folder)
+        upstream.isRewritten = await had(there, on: branch, in: tree.folder, repo: tree.path)
         return upstream
     }
 

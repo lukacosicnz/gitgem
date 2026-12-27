@@ -6,19 +6,30 @@ extension GitClient {
     public func moves(in repo: Repo, since: Date) async -> [HeadMove] {
         guard let folder = GitFolder(of: repo.id.path) else { return [] }
         let spelling = Spelling(of: repo.id.path), worktrees = folder.common + "/worktrees", realCommon = Spelling.real(folder.common) + "/"
-        var places = [(checkout: repo.id.path, own: folder.common)]
+        var places = [(checkout: repo.id.path, own: folder.common, ref: "HEAD")]
         for name in (try? FileManager.default.contentsOfDirectory(atPath: worktrees)) ?? [] {
             let own = worktrees + "/" + name
             guard let link = GitFolder.line(own + "/gitdir") else { continue }
             let path = spelling.restore((GitFolder.resolve(link, from: own) as NSString).deletingLastPathComponent)
-            if !path.hasPrefix(folder.common + "/"), !Spelling.real(path).hasPrefix(realCommon) { places.append((path, own)) }
+            if !path.hasPrefix(folder.common + "/"), !Spelling.real(path).hasPrefix(realCommon) { places.append((path, own, "worktrees/\(name)/HEAD")) }
         }
-        return places.flatMap { Self.moves(of: CheckoutID($0.checkout), in: $0.own, since: since) }.sorted { $0.date > $1.date }
+        guard folder.isReftable else {
+            return places.flatMap { Self.moves(of: CheckoutID($0.checkout), in: $0.own, since: since) }.sorted { $0.date > $1.date }
+        }
+        var all: [HeadMove] = []
+        for place in places {
+            let lines = await reflog(place.ref, in: repo.id.path)
+            guard !lines.isEmpty else { continue }
+            let current = await branch(of: place.ref, in: repo.id.path)
+            all += Self.moves(from: lines, of: CheckoutID(place.checkout), branch: current, since: since)
+        }
+        return all.sorted { $0.date > $1.date }
     }
 
     static func moves(of checkout: CheckoutID, in own: String, since: Date) -> [HeadMove] {
         guard let facts = FileFacts(at: own + "/logs/HEAD"), facts.modified >= since, let data = FileManager.default.contents(atPath: own + "/logs/HEAD") else { return [] }
-        let head = GitFolder.line(own + "/HEAD"), current = head.flatMap { $0.hasPrefix("ref: refs/heads/") ? String($0.dropFirst(16)) : nil }
+        let head = GitFolder.line(own + "/HEAD")
+        let current = head.flatMap { $0.hasPrefix("ref: refs/heads/") ? String($0.dropFirst(16)) : nil }.flatMap { $0 == ".invalid" ? nil : $0 }
         return moves(in: String(decoding: data, as: UTF8.self), of: checkout, branch: current, since: since)
     }
 
@@ -31,6 +42,11 @@ extension GitClient {
             if line.date < since - 86_400 { break }
             lines.append(line)
         }
+        return moves(from: lines, of: checkout, branch: current, since: since)
+    }
+
+    private static func moves(from all: [ReflogLine], of checkout: CheckoutID, branch current: String?, since: Date) -> [HeadMove] {
+        let lines = Array(all.prefix { $0.date >= since - 86_400 })
         var moves: [HeadMove] = [], branch = current, renamed: [String: String] = [:], next: Substring?
         for (line, machine) in zip(lines, ReflogLine.machines(of: lines)) {
             let names = line.names
@@ -57,12 +73,50 @@ extension GitClient {
         }
     }
 
+    func had(_ commit: String, on branch: String, in folder: GitFolder, repo: String) async -> Bool {
+        guard folder.isReftable else { return Self.had(commit, on: branch, in: folder) }
+        return await reflog("refs/heads/" + branch, in: repo).contains { $0.old == commit || $0.new == commit }
+    }
+
     /// The other machine that a branch was made on, by the full name of its ref. When it is only on the server, that is where it was pushed from.
     static func machine(of ref: String, in folder: GitFolder) -> String? {
         guard let text = GitFolder.text(folder.common + "/logs/" + ref) else { return nil }
-        let lines = text.split(whereSeparator: \.isNewline).reversed().compactMap(ReflogLine.init)
+        return machine(of: ref, in: text.split(whereSeparator: \.isNewline).reversed().compactMap(ReflogLine.init))
+    }
+
+    func machine(of ref: String, in folder: GitFolder, repo: String) async -> String? {
+        guard folder.isReftable else { return Self.machine(of: ref, in: folder) }
+        return Self.machine(of: ref, in: await reflog(ref, in: repo))
+    }
+
+    private static func machine(of ref: String, in lines: [ReflogLine]) -> String? {
         // Whoever fetches it has nothing to do with it.
-        return ref.hasPrefix("refs/remotes/") ? lines.first { $0.message.hasPrefix("update by push") }?.machine : ReflogLine.machines(of: lines).first ?? nil
+        ref.hasPrefix("refs/remotes/") ? lines.first { $0.message.hasPrefix("update by push") }?.machine : ReflogLine.machines(of: lines).first ?? nil
+    }
+
+    /// The branch a symbolic ref points to, for reftable repos where HEAD doesn't store it as plain text.
+    func branch(of ref: String, in folder: String) async -> String? {
+        guard let output = try? await ask(["symbolic-ref", "--quiet", ref], in: folder), output.succeeded, output.text.hasPrefix("refs/heads/") else { return nil }
+        return String(output.text.dropFirst(11))
+    }
+
+    /// Reflog entries of a ref, newest first, read through git for reftable repos that don't keep loose files under `.git/logs`.
+    func reflog(_ ref: String, in folder: String, limit: Int? = nil) async -> [ReflogLine] {
+        let cap = limit.map { ["--max-count=\($0)"] } ?? []
+        guard let output = try? await ask(["log", "-g", "-z", "--no-show-signature", "--date=raw", "--format=tformat:%H%x00%gd%x00%ge%x00%gs"] + cap + ["--end-of-options", ref, "--"], in: folder), output.succeeded else { return [] }
+        let fields = output.stdout.texts(), count = 4
+        var entries: [(new: String, address: String, date: Date, zone: Int?, message: String)] = []
+        for start in stride(from: 0, to: fields.count - count + 1, by: count) {
+            let hash = fields[start], selector = fields[start + 1]
+            guard hash.isHash, let open = selector.lastIndex(of: "{"), selector.hasSuffix("}") else { continue }
+            let parts = selector[selector.index(after: open)..<selector.index(before: selector.endIndex)].split(separator: " ")
+            guard parts.count == 2, let seconds = Double(parts[0]) else { continue }
+            entries.append((hash, fields[start + 2], Date(timeIntervalSince1970: seconds), ReflogLine.zone(parts[1]), fields[start + 3]))
+        }
+        return entries.indices.map { index in
+            let entry = entries[index], old = index + 1 < entries.count ? entries[index + 1].new : String(repeating: "0", count: entry.new.count)
+            return ReflogLine(old: old[...], new: entry.new[...], address: entry.address[...], date: entry.date, zone: entry.zone, message: entry.message[...])
+        }
     }
 }
 
@@ -77,6 +131,10 @@ struct ReflogLine: Sendable {
     var zone: Int?
     /// "commit: Title". Empty when whoever moved HEAD gave no reason.
     var message: Substring
+
+    init(old: Substring, new: Substring, address: Substring, date: Date, zone: Int?, message: Substring) {
+        (self.old, self.new, self.address, self.date, self.zone, self.message) = (old, new, address, date, zone, message)
+    }
 
     init?(_ line: Substring) {
         let halves = line.split(separator: "\t", maxSplits: 1, omittingEmptySubsequences: false), words = halves[0].split(separator: " ")

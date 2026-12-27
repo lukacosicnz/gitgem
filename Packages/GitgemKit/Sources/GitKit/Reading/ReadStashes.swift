@@ -3,9 +3,15 @@ import GitgemModel
 
 extension GitClient {
     /// The newest first. What `git stash list` says is in this log, and most repos don't have one.
-    func stashes(in folder: GitFolder) -> [Stash] {
-        guard let log = GitFolder.text(folder.common + "/logs/refs/stash") else { return [] }
-        return log.split(whereSeparator: \.isNewline).reversed().compactMap { ReflogLine($0) }.map { line in
+    func stashes(in folder: GitFolder, repo: String) async -> [Stash] {
+        let lines: [ReflogLine] = if folder.isReftable {
+            await reflog("refs/stash", in: repo)
+        } else if let log = GitFolder.text(folder.common + "/logs/refs/stash") {
+            log.split(whereSeparator: \.isNewline).reversed().compactMap { ReflogLine($0) }
+        } else {
+            []
+        }
+        return lines.map { line in
             let (branch, title) = Self.stashed(String(line.message))
             return Stash(id: String(line.new), branch: branch, title: title, date: line.date)
         }

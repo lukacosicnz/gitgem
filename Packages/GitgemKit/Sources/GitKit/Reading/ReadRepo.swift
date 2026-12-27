@@ -10,7 +10,8 @@ extension GitClient {
         async let looks = trees.concurrentMap { try await look(at: $0) }
 
         let list = try await listing, refs = list.refs, remotes = try await settled, home = await home(of: remotes, in: path, branches: refs)
-        let layout = BranchLayout(refs, home: home?.name, current: folder.branch, stages: rule.stages)
+        let current = folder.isReftable ? await branch(of: "HEAD", in: path) : folder.branch
+        let layout = BranchLayout(refs, home: home?.name, current: current, stages: rule.stages)
         async let distances = distances(from: layout.bases.map(\.tip), in: path)
         async let line = line(of: layout.stages, in: path)
         async let pushes = pushStates(in: layout, home: home, folder: path)
@@ -27,25 +28,27 @@ extension GitClient {
         let apart = try await distances, lead = layout.localTrunk.flatMap { apart[$0.full]?.last ?? nil }
         let isLocal = layout.remoteTrunk == nil || lead.map { $0.ahead > 0 && $0.behind == 0 } ?? false
         let order = try await line
-        var repo = Repo(id: id, name: (path as NSString).lastPathComponent, group: group, remote: home, trunk: layout.trunk, trunkRef: layout.trunk, checkouts: checkouts, stages: order.stages, stashes: stashes(in: folder))
+        var repo = Repo(id: id, name: (path as NSString).lastPathComponent, group: group, remote: home, trunk: layout.trunk, trunkRef: layout.trunk, checkouts: checkouts, stages: order.stages, stashes: await stashes(in: folder, repo: path))
         if let home {
             if !isLocal { repo.trunkRef = home.name + "/" + layout.trunk }
-            repo.fetched = lastContact(folder, trees, home: home, trunk: layout.trunk)
+            repo.fetched = await lastContact(folder, trees, home: home, trunk: layout.trunk, repo: path)
         }
         repo.usuallyWorksOnTrunk = try await isDirect
         repo.user = remotes.user
         repo.problem = try await looks.lazy.compactMap(\.problem).first ?? list.problem ?? order.problem
 
         let fixed = Set(repo.stages.map(\.name) + [repo.trunk]), states = try await pushes
-        repo.branches = layout.branches.compactMap { branch -> Branch? in
+        var result: [Branch] = []
+        for branch in layout.branches {
             let ref = branch.ref, distance = apart[ref.full]?[isLocal ? 0 : layout.bases.count - 1], isFixed = fixed.contains(branch.name)
-            guard ref.isLocal || isFixed || distance?.ahead != 0 else { return nil }
+            guard ref.isLocal || isFixed || distance?.ahead != 0 else { continue }
             // The trunk and the stages never are something to clean up.
-            let merge: Branch.Merge = isFixed ? .clean : distance?.ahead != 0 ? .unknown : isNew(branch.name, in: folder, home: home) ? .clean : .merged
-            return Branch(name: branch.name, tip: ref.tip, date: ref.date, isLocal: ref.isLocal, ahead: distance?.ahead ?? 0, behind: distance?.behind ?? 0, remote: states[branch.name] ?? .none, remoteTip: layout.published[branch.name]?.tip, merge: merge,
-                          checkout: places[branch.name], agent: ref.agent, machine: ref.date.timeIntervalSinceNow > -30 * 86_400 ? Self.machine(of: ref.full, in: folder) : nil)
+            let merge: Branch.Merge = if isFixed { .clean } else if distance?.ahead != 0 { .unknown } else if await isNew(branch.name, in: folder, home: home, repo: path) { .clean } else { .merged }
+            let machine = ref.date.timeIntervalSinceNow > -30 * 86_400 ? await machine(of: ref.full, in: folder, repo: path) : nil
+            result.append(Branch(name: branch.name, tip: ref.tip, date: ref.date, isLocal: ref.isLocal, ahead: distance?.ahead ?? 0, behind: distance?.behind ?? 0, remote: states[branch.name] ?? .none, remoteTip: layout.published[branch.name]?.tip, merge: merge,
+                                 checkout: places[branch.name], agent: ref.agent, machine: machine))
         }
-        .sorted { ($0.date, $1.name) > ($1.date, $0.name) }
+        repo.branches = result.sorted { ($0.date, $1.name) > ($1.date, $0.name) }
         repo.revision = revision(of: repo, readings)
         return repo
     }
@@ -78,7 +81,7 @@ extension GitClient {
         let head: Checkout.Head = if let name = tree.folder.branch ?? tree.folder.suspended {
             branches.contains { $0.localName == name } ? .branch(name) : .unborn(name)
         } else {
-            .detached(GitFolder.line(tree.folder.own + "/HEAD") ?? "")
+            .detached(GitFolder.line(tree.folder.own + "/HEAD").flatMap { $0.hasPrefix("ref: ") ? nil : $0 } ?? "")
         }
         let checkout = Checkout(id: CheckoutID(tree.path), repo: repo, isMain: tree.isMain, name: tree.name(in: repo), head: head, operation: tree.folder.operation, isLocked: tree.folder.isLocked)
         return CheckoutReading(checkout: checkout, fingerprint: 0)

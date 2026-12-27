@@ -24,7 +24,7 @@ extension GitClient {
                     guard git.common.hasSuffix("/.git"), FileFacts(at: git.common + "/HEAD") != nil else { return .repos }
                     // Git may leave a folder out on purpose. And some have a repo in their home that only knows a few files.
                     if !isInside, path != folder, let files = try? await read(["ls-files", "-z", "--", "."], in: folder, limit: 1), files.text.isEmpty { return .noRepo(inside: CheckoutID(path)) }
-                    return .part(of: RepoID(String(git.common.dropLast(5))), checkout: CheckoutID(path))
+                    return .part(of: RepoID(Spelling(of: path).restore(String(git.common.dropLast(5)))), checkout: CheckoutID(path))
                 }
                 // A submodule. It belongs to the repo around it.
                 isInside = true
