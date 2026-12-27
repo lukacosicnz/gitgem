@@ -17,6 +17,8 @@ import SwiftUI
 final class Commands {
     /// The checkout whose ask panel is open.
     var asking: CheckoutID?
+    /// Whether an Ask panel is open on the current checkout.
+    func isAsking(in model: AppModel) -> Bool { asking != nil && asking == model.selected?.id }
     /// The repo the settings should show, when they are opened for one.
     var settingsRepo: RepoID?
 

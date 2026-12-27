@@ -225,10 +225,20 @@ import Testing
 
         // While FullDiffView covers the window (even with a non-text binary diff), Return must not open the prompt behind it.
         bench.model.jobs = [:]
+        bench.model.isSearching = true
+        bench.model.search = "Fix"
+        await bench.settle()
+        // Move focus back to the session list while search remains active, then open FullDiffView.
+        #expect(await bench.press("team/api, Fix login"))
         bench.model.fullDiff = FullDiff(source: .range(Self.api, from: "parent0", to: "Fix login0"), path: "logo.png")
-        #expect(await bench.until { bench.shows("Binary, 10 bytes → 20 bytes") })
+        #expect(await bench.until { bench.item("Full-Screen Diff") != nil })
+        await bench.settle()
         window.type("\r")
         await bench.settle()
         #expect(bench.model.prompt == nil)
+        // Escape must dismiss FullDiffView rather than ending search behind it.
+        window.type("\u{1B}")
+        #expect(await bench.until { bench.model.fullDiff == nil })
+        #expect(bench.model.isSearching && bench.model.search == "Fix")
     }
 }

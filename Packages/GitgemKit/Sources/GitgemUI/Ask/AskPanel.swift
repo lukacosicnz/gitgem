@@ -10,6 +10,7 @@ struct AskPanel: View {
     @Environment(\.closeAsk) private var close
     let checkout: Checkout
     @FocusState private var isTyping: Bool
+    @State private var spot = ViewSpot()
 
     /// What the plan is an answer to. After a change it is out of date.
     private struct Question: Equatable { var prompt: String, choice: AIChoice }
@@ -40,6 +41,7 @@ struct AskPanel: View {
                     .focused($isTyping)
                     .onSubmit(send)
                     .disabled(ask.phase == .running || model.fullDiff != nil)
+                    .viewSpot(spot)
                     .accessibilityLabel("Ask \(agent.agent)")
                 PopupButton(agent.agent, label: "AI", menu: tools).disabled(ask.phase == .running || model.fullDiff != nil)
             }
@@ -77,7 +79,17 @@ struct AskPanel: View {
             if self.ask.phase == .idle, question.prompt.isEmpty { model.asks[checkout.id] = nil }
         }
         .onExitCommand { if model.fullDiff == nil { close() } }
-        .onChange(of: model.fullDiff) { _, full in if full == nil { isTyping = true } }
+        .onChange(of: model.fullDiff != nil) { _, isFull in
+            if isFull {
+                isTyping = false
+            } else {
+                Task {
+                    guard model.fullDiff == nil, ask.phase != .running else { return }
+                    isTyping = true
+                    await moveCursorToEnd()
+                }
+            }
+        }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Ask")
         .accessibilityAction(.escape) { close() }
@@ -128,7 +140,9 @@ struct AskPanel: View {
     private func moveCursorToEnd() async {
         for _ in 0..<8 {
             try? await Task.sleep(for: .milliseconds(30))
-            let editor = NSApp.windows.lazy.filter(\.isKeyWindow).compactMap { $0.firstResponder as? NSTextView }.first { $0.string == ask.prompt }
+            guard model.fullDiff == nil else { return }
+            let editor = (spot.view?.window?.firstResponder as? NSTextView).flatMap { $0.string == ask.prompt ? $0 : nil }
+                ?? NSApp.windows.lazy.filter(\.isKeyWindow).compactMap { $0.firstResponder as? NSTextView }.first { $0.string == ask.prompt }
             if let editor { return editor.moveToEndOfDocument(nil) }
         }
     }

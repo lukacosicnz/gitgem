@@ -177,4 +177,58 @@ import Testing
         #expect(watcher.handle(escape))
         #expect(commands.asking == nil)
     }
+
+    @Test func askPanelRetainsFocusAndCursorAtEndAfterClosingFullScreenDiffOnChangesTab() async throws {
+        let commands = Commands(), found = WindowReader.Found(), engine = DiffEngine(), id = id, repo = repo
+        engine.changes = { _ in DiffEngine.files("src/a.cs") }
+        struct Host: View {
+            @Environment(AppModel.self) private var model
+            let id: CheckoutID
+            let found: WindowReader.Found
+            var body: some View {
+                VStack(spacing: 0) {
+                    if let checkout = model.checkout(id) {
+                        RepoBar(checkout: checkout).zIndex(1)
+                        ChangesTab(checkout: checkout)
+                    }
+                }
+                .overlay { if let full = model.fullDiff { FullDiffView(full: full) } }
+                .background(WindowReader(found: found))
+            }
+        }
+        let item = Repo(id: repo, name: "api", group: "shop", remote: Remote(name: "origin", url: "", slug: "me/api"),
+                        checkouts: [Checkout(id: id, repo: repo, name: "api", head: .branch("main"), count: 1)])
+        let bench = Bench(item, size: CGSize(width: 1000, height: 600)) { model in
+            model.engine = engine
+            model.settings.message = .blank
+            return Host(id: id, found: found).environment(commands)
+        }
+        bench.model.open(id, .changes)
+        #expect(await bench.until { found.window != nil && bench.item("Changed Files") != nil })
+        await bench.settle()
+        let window = try #require(found.window)
+
+        // Open AskPanel over ChangesTab with a ready plan.
+        bench.model.asks[id] = Ask(prompt: "squash last two", choice: AIChoice(cli: .claude), phase: .ready,
+                                   steps: [Ask.Step(id: 0, command: "git reset --soft HEAD~2")])
+        commands.asking = id
+        #expect(await bench.until(5) { (window.firstResponder as? NSTextView)?.string == "squash last two" })
+
+        // Open a text full-screen diff (DiffDocument takes firstResponder), then dismiss it via Escape.
+        bench.model.fullDiff = FullDiff(source: .working(id), path: "src/a.cs")
+        #expect(await bench.until(5) { bench.item("Full-Screen Diff") != nil && !(window.firstResponder is NSTextView) })
+        await bench.settle()
+        window.type("\u{1B}")
+        #expect(await bench.until(5) { bench.model.fullDiff == nil })
+
+        // Focus must return to AskPanel's editor (not ChangesTab's FileList) with cursor at the end so typing appends.
+        let restored = await bench.until(3) {
+            guard let editor = window.firstResponder as? NSTextView, editor.string == "squash last two" else { return false }
+            return editor.selectedRange() == NSRange(location: "squash last two".utf16.count, length: 0)
+        }
+        #expect(restored)
+        let editor = try #require(window.firstResponder as? NSTextView)
+        editor.insertText(" more", replacementRange: editor.selectedRange())
+        #expect(editor.string == "squash last two more")
+    }
 }

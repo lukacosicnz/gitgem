@@ -5,6 +5,7 @@ import SwiftUI
 /// A repo's commits on their way to production, with the stages as markers on the line.
 struct CommitLineView: View {
     @Environment(AppModel.self) private var model
+    @Environment(Commands.self) private var commands: Commands?
     let repo: Repo
     let line: CommitLine
     let desk: PromoteDesk
@@ -34,7 +35,7 @@ struct CommitLineView: View {
             .focusable(model.fullDiff == nil, interactions: .edit)
             .focusEffectDisabled()
             .focused($isFocused)
-            .takesFreeKeys { if takesFocus, model.fullDiff == nil { isFocused = true } }
+            .takesFreeKeys { if takesFocus, model.fullDiff == nil, commands?.isAsking(in: model) != true { isFocused = true } }
             .onKeyPress(keys: KeyPress.walking) { key in
                 guard model.fullDiff == nil else { return .ignored }
                 guard let next = line.step(key.steps(page: Int(height / Metrics.row)), in: rows, from: desk.pick(in: repo.id)) else { return .handled }
@@ -43,8 +44,8 @@ struct CommitLineView: View {
                 return .handled
             }
         }
-        .onChange(of: takesFocus, initial: true) { _, takesFocus in if takesFocus, model.fullDiff == nil { isFocused = true } }
-        .onChange(of: model.fullDiff) { _, full in if full != nil { isFocused = false } else if takesFocus { isFocused = true } }
+        .onChange(of: takesFocus, initial: true) { _, takesFocus in if takesFocus, model.fullDiff == nil, commands?.isAsking(in: model) != true { isFocused = true } }
+        .onChange(of: model.fullDiff) { _, full in if full != nil { isFocused = false } else if takesFocus, commands?.isAsking(in: model) != true { isFocused = true } }
     }
 
     /// Shows through while rows trade places.

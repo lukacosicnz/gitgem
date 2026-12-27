@@ -464,6 +464,48 @@ struct NextStepTests {
         await bench.settle()
         #expect(engine.actions.isEmpty && bench.model.confirming == nil)
     }
+
+    @Test func closingNonTextFullScreenDiffRestoresBranchListFocus() async throws {
+        let found = WindowReader.Found(), engine = DiffEngine()
+        engine.changes = { _ in DiffEngine.files("logo.png") }
+        engine.diffs = { path, _ in FileDiff(path: path, kind: .modified, note: .binary(old: 100, new: 200)) }
+        let repoID = RepoID("/tmp/restore-focus-branch-repo"), mainID = CheckoutID("/tmp/restore-focus-branch-repo")
+        let one = Branch(name: "one", tip: "b1", date: .now, isLocal: true, ahead: 1, merge: .clean)
+        let two = Branch(name: "two", tip: "b2", date: .now.addingTimeInterval(-60), isLocal: true, ahead: 1, merge: .clean)
+        let repo = Repo(id: repoID, name: "repo", group: "", checkouts: [Checkout(id: mainID, repo: repoID, name: "repo", head: .branch("main"))], branches: [one, two], revision: 1)
+        struct Host: View {
+            @Environment(AppModel.self) private var model
+            let checkout: Checkout
+            let found: WindowReader.Found
+            var body: some View {
+                BranchesTab(checkout: checkout)
+                    .overlay { if let full = model.fullDiff { FullDiffView(full: full) } }
+                    .background(WindowReader(found: found))
+            }
+        }
+        let bench = Bench(repo, size: CGSize(width: 1000, height: 600)) { model in
+            model.engine = engine
+            model.open(mainID, .branches)
+            return Host(checkout: repo.checkouts[0], found: found)
+        }
+        #expect(await bench.until { found.window != nil && bench.selected.contains("one") })
+        let window = try #require(found.window)
+        // Focus the branch list, open a non-text full-screen diff, then dismiss it via Escape.
+        bench.model.isSearching = true
+        #expect(await bench.until { bench.buttons.contains("End Search") })
+        #expect(await bench.press("End Search"))
+        bench.model.fullDiff = FullDiff(source: .branch(repo.id, "one"), path: "logo.png")
+        #expect(await bench.until { bench.item("Full-Screen Diff") != nil })
+        await bench.settle()
+        window.type("\u{1B}")
+        #expect(await bench.until { bench.model.fullDiff == nil })
+        await bench.settle()
+
+        // Arrow keys must work again in KeyList without clicking first.
+        let down = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: String(UnicodeScalar(NSDownArrowFunctionKey)!), charactersIgnoringModifiers: String(UnicodeScalar(NSDownArrowFunctionKey)!), isARepeat: false, keyCode: 125))
+        window.sendEvent(down)
+        #expect(await bench.until(3) { bench.selected.contains("two") })
+    }
 }
 
 struct ConflictSideTests {

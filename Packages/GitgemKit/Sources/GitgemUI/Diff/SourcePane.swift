@@ -87,6 +87,7 @@ struct SourcePane<Title: View, Actions: View, Above: View>: View {
 /// The changed files above a diff: the first few, or all of them in a list that scrolls. Arrow keys walk through them.
 private struct SourceFiles: View {
     @Environment(AppModel.self) private var model
+    @Environment(Commands.self) private var commands: Commands?
     let source: DiffSource
     let files: [FileChange]
     @Binding var path: String?
@@ -148,7 +149,7 @@ private struct SourceFiles: View {
             guard isLending else { return }
             isLending = false
             // At the same moment the page takes the keys for its own list. They were here before, so they come back after that.
-            Task { isFocused = true }
+            Task { if model.fullDiff == nil, commands?.isAsking(in: model) != true { isFocused = true } }
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Changed Files")
