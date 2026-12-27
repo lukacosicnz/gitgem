@@ -332,4 +332,40 @@ import Testing
         #expect(writer.known["fp"] == "Written 2")
         #expect(await writer.message(for: digest, recent: [], in: "/w/a", fresh: false) == "Written 2")
     }
+
+    @Test func stoppingACommitThatSharesADraftDoesNotWaitForTheOtherReader() async {
+        let world = await world(.ai)
+        world.agents.script.close("message")
+        let prefill = Task { await world.engine.message(for: main, paths: nil, fresh: false) }
+        await until("prefill is asking") { world.agents.script.isRunning("message") }
+        let commit = Action.commit(main, Commission())
+        world.engine.run(commit)
+        await until("commit joined shared draft") { world.git.script.count("commits") == 2 }
+        await aMoment()
+        #expect(world.agents.script.count("message") == 1)
+
+        world.engine.stop(commit.job)
+        await until("commit stopped without waiting for prefill") { world.phase(commit) == nil }
+        #expect(world.agents.script.isRunning("message") && world.git.script.count("commit") == 0)
+
+        world.agents.script.open("message")
+        #expect(await prefill.value == "Written 1")
+        #expect(world.git.script.count("commit") == 0)
+
+        // When every reader of a shared draft cancels, the underlying AI call is cancelled too.
+        world.agents.script.close("message")
+        world.git.setNote("/w/a", "v2")
+        let first = Task { await world.engine.message(for: main, paths: nil, fresh: false) }
+        await until("second draft started") { world.agents.script.isRunning("message") }
+        let second = Task { await world.engine.message(for: main, paths: nil, fresh: false) }
+        await until("second reader joined") { world.git.script.count("commits") == 4 }
+        await aMoment()
+        first.cancel()
+        #expect(await first.value == "")
+        #expect(world.agents.script.isRunning("message"))
+        second.cancel()
+        #expect(await second.value == "")
+        await until("underlying AI call cancelled") { !world.agents.script.isRunning("message") }
+        world.agents.script.open("message")
+    }
 }

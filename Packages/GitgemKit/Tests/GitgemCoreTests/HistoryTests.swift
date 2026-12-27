@@ -172,4 +172,43 @@ import Testing
         await until("refresh finished") { !world.engine.activity.isBusy(Once()) }
         #expect(world.model.sessions.isEmpty)
     }
+
+    @Test func failedMoveToBranchPublishesUpdatedSessions() async throws {
+        let now = Date(timeIntervalSinceReferenceDate: 819_999_000)
+        let work = Commit(id: "c1", title: "Prices", date: now, parents: ["0"], agent: "Claude")
+        let world = World(.make("/w/a") { $0.branches[0].date = now; $0.branches[0].remote = .none }) { $0.undoSeconds = 0 }
+        world.git.setLog("origin/main", in: "/w/a", [work])
+        world.git.setMoves("/w/a", [HeadMove(checkout: main, date: now, commit: "c1", branch: "main", kind: .commit)])
+        await world.start()
+        let session = try #require(world.model.sessions.first)
+        #expect(session.landed == .trunk && session.branch == "main")
+
+        // Moving the commits succeeds, then opening the PR fails after sessions were refreshed while the row was held.
+        world.hub.script.close("openPull")
+        world.hub.script.fail("openPull", Failure("No permission", detail: "HTTP 403"))
+        let move = Action.moveToBranch(session, name: "feat/new", opensPull: true)
+        world.engine.run(move)
+        await until("openPull started") { world.hub.script.isRunning("openPull") }
+        world.agents.setLogs([SessionLog(id: "l", agent: "Codex", folder: "/w/a", branch: "feat/new", start: now, end: now.addingTimeInterval(200), title: "After move")])
+        await world.engine.activity.now(Once(), for: Once())
+        #expect(world.engine.sessions.contains { $0.title == "After move" })
+        #expect(!world.model.sessions.contains { $0.title == "After move" })
+
+        world.hub.script.open("openPull")
+        await until("move failed") { if case .failed = world.phase(move) { true } else { false } }
+        #expect(world.model.sessions.contains { $0.title == "After move" })
+
+        // A long-running moveToBranch whose hold expires after 5s also publishes queued session updates.
+        world.hub.script.fail("openPull", nil)
+        world.hub.script.close("openPull")
+        world.engine.run(move)
+        await until("second openPull started") { world.hub.script.isRunning("openPull") }
+        world.agents.setLogs([SessionLog(id: "l2", agent: "Codex", folder: "/w/a", branch: "feat/new", start: now, end: now.addingTimeInterval(300), title: "During long move")])
+        await world.engine.activity.now(Once(), for: Once())
+        #expect(!world.model.sessions.contains { $0.title == "During long move" })
+        await world.time.pass(5)
+        await until("sessions published after patience") { world.model.sessions.contains { $0.title == "During long move" } }
+        world.hub.script.open("openPull")
+        await until("second move done") { world.phase(move) == .done("#32") }
+    }
 }

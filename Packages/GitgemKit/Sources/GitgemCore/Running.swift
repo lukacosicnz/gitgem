@@ -88,6 +88,7 @@ extension LiveEngine {
             try await surroundings.sleep(5)
             try Task.checkCancellation()
             release(run)
+            publishSessions()
         }
         do {
             let result = try await perform(run)
@@ -103,6 +104,7 @@ extension LiveEngine {
             if error is CancellationError || (Task.isCancelled && !failure.isUnsettled) { return end(run) }
             show(.failed(failure), for: run)
             if runs[run.action.job] === run { runs[run.action.job] = nil }
+            publishSessions()
         }
     }
 

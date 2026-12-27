@@ -114,7 +114,7 @@ extension AppModel {
     public func request(_ action: Action) { request(action, seen: repos) }
     /// `seen`: what the user saw when they decided that.
     public func request(_ action: Action, seen: [RepoID: Repo]) {
-        if let text = confirmation(for: action) { question = Question(action, text, seen: seen) } else { run(action, seen: seen) }
+        if let text = confirmation(for: action, in: seen) { question = Question(action, text, seen: seen) } else { run(action, seen: seen) }
     }
     public func answer(_ question: Question, _ answer: Confirmation.Answer) {
         if self.question == question { self.question = nil }
@@ -137,7 +137,10 @@ extension AppModel {
     public func ask(in checkout: CheckoutID) -> Ask { asks[checkout] ?? Ask(choice: choice) }
 
     /// What to ask before something that can't be taken back. nil: just do it.
-    public func confirmation(for action: Action) -> Confirmation? {
+    public func confirmation(for action: Action) -> Confirmation? { confirmation(for: action, in: repos) }
+
+    private func confirmation(for action: Action, in repos: [RepoID: Repo]) -> Confirmation? {
+        func checkout(_ id: CheckoutID) -> Checkout? { repos.values.lazy.flatMap(\.checkouts).first { $0.id == id } }
         switch action {
         case .discard(let id, let paths):
             let count = paths?.count ?? checkout(id)?.count ?? 0

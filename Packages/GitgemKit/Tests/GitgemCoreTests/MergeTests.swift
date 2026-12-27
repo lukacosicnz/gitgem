@@ -176,6 +176,41 @@ import Testing
         #expect(interesting(world).isEmpty)
     }
 
+    @Test func aPullRequestWhoseRemoteMovedOnIsLeftAlone() async {
+        let world = await world(.make("feat/x", remote: .present(ahead: 0, behind: 0), merge: .clean)) { $0.branches[1].remoteTip = "tip-feat/x" }
+        world.model.settings.undoSeconds = 3
+        let merge = Action.merge(key, .merge, pushes: true)
+        world.engine.run(merge)
+        world.git.setLog("origin/feat/x", in: "/w/a", [Commit(id: "theirs", title: "Theirs", date: .now)])
+        world.git.change("/w/a") {
+            $0.branches[1].remote = .present(ahead: 0, behind: 1)
+            $0.branches[1].remoteTip = "theirs"
+        }
+        world.system.change("/w/a/.git/refs/remotes/origin/feat/x")
+        await world.time.pass(1)
+        await until("remote was read") { world.engine.library.repos[a]?.branch("feat/x")?.remoteTip == "theirs" }
+        world.time.skip(2)
+        await until("it is over") { switch world.phase(merge) { case .done, .failed: true; default: false } }
+        #expect(world.phase(merge) == .failed(Failure("origin/feat/x has moved on")) && world.hub.script.count("merge") == 0)
+    }
+
+    @Test func aPullRequestStillMergesWhenRemoteOnlyCatchesUpToSeenTip() async {
+        let world = await world(.make("feat/x", remote: .present(ahead: 1, behind: 0), merge: .clean)) { $0.branches[1].remoteTip = "older" }
+        world.model.settings.undoSeconds = 3
+        let merge = Action.merge(key, .merge, pushes: true)
+        world.engine.run(merge)
+        world.git.change("/w/a") {
+            $0.branches[1].remote = .present(ahead: 0, behind: 0)
+            $0.branches[1].remoteTip = "tip-feat/x"
+        }
+        world.system.change("/w/a/.git/refs/remotes/origin/feat/x")
+        await world.time.pass(1)
+        await until("remote caught up") { world.engine.library.repos[a]?.branch("feat/x")?.remoteTip == "tip-feat/x" }
+        world.time.skip(2)
+        await until("it merged") { world.phase(merge) == .done("#31") }
+        #expect(world.hub.script.all("merge") == ["merge 31 merge tip-feat/x"])
+    }
+
     // MARK: Pull requests
     @Test func aPullRequestSaysWhatIsInIt() async {
         let world = await world(pull: nil)
