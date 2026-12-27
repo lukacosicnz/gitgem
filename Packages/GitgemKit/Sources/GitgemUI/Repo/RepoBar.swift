@@ -23,7 +23,11 @@ struct RepoBar: View {
                 .layoutPriority(-1)
                 Spacer(minLength: 0)
                 SyncButton(repo: repo, checkout: checkout)
-                IconButton(.terminal, "Ask \(model.ai.agent)", box: 26) { commands?.asking = isAsking ? nil : checkout.id }.viewSpot(askButton)
+                HStack(spacing: 2) {
+                    IconButton(.terminal, "Open in \(model.terminal?.name ?? "Terminal")", box: 26) { model.engine?.openTerminal(in: checkout.id, running: nil) }
+                    IconButton(.folder, "Open in Finder", box: 26) { model.engine?.reveal(nil, in: checkout.id) }
+                    IconButton(.sparkles, "Ask \(model.ai.agent)", box: 26) { commands?.asking = isAsking ? nil : checkout.id }.viewSpot(askButton)
+                }
             }
             .padding(.leading, max(14, inset))
             .padding(.trailing, 8)

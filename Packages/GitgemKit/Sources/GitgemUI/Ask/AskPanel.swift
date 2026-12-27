@@ -3,7 +3,7 @@ import GitgemDesign
 import GitgemModel
 import SwiftUI
 
-/// Opens below the terminal icon in the repo bar. One says what should happen, the AI answers with commands, and
+/// Opens below its icon in the repo bar. One says what should happen, the AI answers with commands, and
 /// nothing runs before one says so. What is in it stays when it is closed; only Cancel and Done empty it.
 struct AskPanel: View {
     @Environment(AppModel.self) private var model
@@ -32,7 +32,7 @@ struct AskPanel: View {
         VStack(spacing: 0) {
             // Everything lines up with the first line of the text, however many there are.
             HStack(alignment: .top, spacing: 9) {
-                IconView(.terminal, size: 12).foregroundStyle(Palette.secondary).frame(height: 22)
+                IconView(.sparkles, size: 12).foregroundStyle(Palette.secondary).frame(height: 22)
                 TextField("Ask \(agent.agent)…", text: Binding { ask.prompt } set: { prompt in change { $0.prompt = prompt } }, axis: .vertical)
                     .textFieldStyle(.plain)
                     .font(.row)

@@ -230,7 +230,9 @@ public protocol SystemService: AnyObject {
     /// Opens a file at a line, with its project folder where the editor knows projects. `path` nil: just the folder.
     func open(_ path: String?, line: Int?, folder: String, in app: InstalledApp)
     func openTerminal(at folder: String, in app: InstalledApp, running command: String?)
+    /// Selects it in the folder that it is in.
     func reveal(_ path: String)
+    func openInFinder(_ folder: String)
     func open(_ url: URL)
     func trash(_ paths: [String]) throws
     /// Reports paths that changed, gathered over a moment, until the result is released.

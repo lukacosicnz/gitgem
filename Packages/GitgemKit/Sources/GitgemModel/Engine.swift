@@ -66,6 +66,7 @@ public protocol Engine: AnyObject {
     /// Opens a file, or the working tree when `path` is nil. `app` nil: the default editor.
     func open(_ path: String?, line: Int?, in checkout: CheckoutID, with app: InstalledApp?)
     func openTerminal(in checkout: CheckoutID, running command: String?)
+    /// Shows where a file is, or what is in the folder when `path` is nil.
     func reveal(_ path: String?, in checkout: CheckoutID)
     /// The repo's page, or that of a branch, commit or pull request.
     func openOnGitHub(_ repo: RepoID, _ page: HubPage)

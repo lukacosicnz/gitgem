@@ -107,6 +107,16 @@ import Testing
         #expect(bench.item("Ask") == nil)
     }
 
+    @Test func theFolderOpensInOtherApps() async {
+        let bench = await bench()
+        #expect(await bench.press("Open in Terminal"))
+        #expect(await bench.press("Open in Finder"))
+        #expect(bench.engine.asked == ["terminal -", "reveal -"])
+        bench.model.terminals = [InstalledApp(id: "com.mitchellh.ghostty", name: "Ghostty", path: "/Applications/Ghostty.app")]
+        await bench.settle()
+        #expect(bench.buttons.contains("Open in Ghostty") && !bench.buttons.contains("Open in Terminal"))
+    }
+
     @Test func aWorktreeSaysWhichOneItIs() async {
         let bench = await bench { $0.checkouts[0].isMain = false; $0.checkouts[0].name = "v3-price" }
         #expect(bench.item("shop/api, worktree v3-price") != nil)

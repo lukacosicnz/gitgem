@@ -220,7 +220,7 @@ struct Menus {
         guard let repo = model.repo(of: checkout.id) else { return [] }
         let opening: [MenuEntry] = [MenuEntry("Open in \(model.editor?.name ?? "Editor")", isOn: false, isEnabled: model.editor != nil) { model.engine?.open(nil, line: nil, in: checkout.id, with: nil) },
                                     MenuEntry("Open in \(model.terminal?.name ?? "Terminal")", isOn: false) { model.engine?.openTerminal(in: checkout.id, running: nil) },
-                                    MenuEntry("Show in Finder", isOn: false) { model.engine?.reveal(nil, in: checkout.id) },
+                                    MenuEntry("Open in Finder", isOn: false) { model.engine?.reveal(nil, in: checkout.id) },
                                     MenuEntry("Open on GitHub", isOn: false, isEnabled: repo.remote?.slug != nil) { model.engine?.openOnGitHub(repo.id, .repo) }]
         guard checkout.isMain else { return opening + [.divider, .run("Remove Worktree", .removeWorktrees(repo.id, [checkout.id]), in: model, isOn: false, isEnabled: checkout.isClean && !checkout.isLocked)] }
         let allows = model.settings.allowsTrunk(repo)

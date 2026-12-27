@@ -54,6 +54,9 @@ public final class SystemClient: SystemService {
 
     public func reveal(_ path: String) { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: Self.nearest(path))]) }
 
+    /// Not by opening it: a folder that is an app would start.
+    public func openInFinder(_ folder: String) { NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: Self.nearest(folder)) }
+
     /// The file, or the innermost folder around it that is still there.
     static func nearest(_ path: String) -> String {
         var path = path

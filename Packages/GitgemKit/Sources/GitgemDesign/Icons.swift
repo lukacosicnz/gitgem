@@ -6,7 +6,7 @@ public nonisolated enum Icon: String, Sendable {
     case needs = "tray.fill"
     case activity = "clock"
     case promote = "point.bottomleft.forward.to.point.topright.scurvepath"
-    case folder, plus, terminal, magnifyingglass, checkmark, xmark, ellipsis, lock, cloud, trash
+    case folder, plus, terminal, sparkles, magnifyingglass, checkmark, xmark, ellipsis, lock, cloud, trash
     case gear = "gearshape"
     case branch = "arrow.triangle.branch"
     case down = "chevron.down"

@@ -53,7 +53,9 @@ extension LiveEngine {
         if let terminal = model.terminal { system.openTerminal(at: checkout.path, in: terminal, running: command) }
     }
 
-    public func reveal(_ path: String?, in checkout: CheckoutID) { system.reveal(path.map { full($0, in: checkout) } ?? checkout.path) }
+    public func reveal(_ path: String?, in checkout: CheckoutID) {
+        if let path { system.reveal(full(path, in: checkout)) } else { system.openInFinder(checkout.path) }
+    }
 
     public func openOnGitHub(_ repo: RepoID, _ page: HubPage) {
         if let url = library.repos[repo].flatMap(page.url) { system.open(url) }

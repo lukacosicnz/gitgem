@@ -107,7 +107,7 @@ extension Menus {
             return promote(repo, to: name, count: stage.waiting, mates: desk.needs.mates.contains(id), setMates: { desk.needs.set(mates: $0, of: id) }) { need.open(in: model) }
         case .merged(let repos): return deleteMerged(repos)
         case .worktrees(let repo, let ids):
-            return [.run("Remove", .removeWorktrees(repo, ids), in: model, badge: "\(ids.count)"), MenuEntry("Show in Finder") { ids.first.map { model.engine?.reveal(nil, in: $0) } }]
+            return [.run("Remove", .removeWorktrees(repo, ids), in: model, badge: "\(ids.count)"), MenuEntry("Open in Finder") { ids.first.map { model.engine?.reveal(nil, in: $0) } }]
         }
     }
 }

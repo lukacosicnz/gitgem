@@ -164,7 +164,7 @@ final class MenuBar {
                 item.title = "Open in \(self.model.terminal?.name ?? "Terminal")"
                 return true
             }) { self.model.engine?.openTerminal(in: $0.id, running: nil) },
-            about("Show in Finder", "e", [.command, .shift]) { self.model.engine?.reveal(nil, in: $0.id) },
+            about("Open in Finder", "e", [.command, .shift]) { self.model.engine?.reveal(nil, in: $0.id) },
             about("Open on GitHub", "g", [.command, .shift], if: { _, _, repo in repo.remote?.slug != nil }) { self.model.engine?.openOnGitHub($0.repo, .repo) },
             .separator(),
             about("Ask…", "k", if: { item, _, _ in

@@ -71,7 +71,7 @@ struct WorkspaceRow: View {
     private func menu() -> [MenuEntry] {
         let hidden = SidebarTree.repos(in: workspace.nodes).filter { model.settings.rule(for: $0).isHidden }
         func show(_ repos: [RepoID]) { for repo in repos { model.settings.rules[repo]?.isHidden = false } }
-        var entries = [MenuEntry("Show in Finder") { model.engine?.reveal(nil, in: CheckoutID(workspace.path)) }]
+        var entries = [MenuEntry("Open in Finder") { model.engine?.reveal(nil, in: CheckoutID(workspace.path)) }]
         if hidden.count == 1 { entries.append(MenuEntry("Show Hidden Repos") { show(hidden) }) }
         if hidden.count > 1 {
             entries.append(MenuEntry("Show Hidden Repos", children: hidden.map { id in MenuEntry(model.repos[id]?.fullName ?? (id.path as NSString).lastPathComponent) { show([id]) } } + [.divider, MenuEntry("All") { show(hidden) }]))
@@ -155,7 +155,7 @@ struct SidebarRow: View {
     }
 
     private func menu() -> [MenuEntry] {
-        guard let checkout = node.checkout.flatMap(model.checkout) else { return [MenuEntry("Show in Finder") { model.engine?.reveal(nil, in: CheckoutID(node.path)) }] }
+        guard let checkout = node.checkout.flatMap(model.checkout) else { return [MenuEntry("Open in Finder") { model.engine?.reveal(nil, in: CheckoutID(node.path)) }] }
         return Menus(model).checkout(checkout) {
             commands?.settingsRepo = checkout.repo
             openSettings(.repos)

@@ -379,6 +379,7 @@ final class FakeSystem: SystemService {
     func open(_ path: String?, line: Int?, folder: String, in app: InstalledApp) { script.note("open \(path ?? "-") \(line.map(String.init) ?? "-") \(folder) \(app.name)") }
     func openTerminal(at folder: String, in app: InstalledApp, running command: String?) { script.note("terminal \(folder) \(app.name) \(command ?? "-")") }
     func reveal(_ path: String) { script.note("reveal \(path)") }
+    func openInFinder(_ folder: String) { script.note("finder \(folder)") }
     func open(_ url: URL) { script.note("url \(url.absoluteString)") }
     func trash(_ paths: [String]) throws {
         script.note("trash \(paths.joined(separator: ","))")

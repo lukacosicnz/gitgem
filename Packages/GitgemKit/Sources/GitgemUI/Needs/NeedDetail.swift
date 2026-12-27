@@ -258,7 +258,7 @@ private struct WorktreesPane: View {
                     Text(checkout.touched?.age() ?? "").font(.small).monospacedDigit().foregroundStyle(Palette.secondary)
                 } button: {
                     ActionButton(title: "Remove", action: .removeWorktrees(repo, [checkout.id]), height: 21) {
-                        [.run("Remove", .removeWorktrees(repo, [checkout.id]), in: model), MenuEntry("Show in Finder") { model.engine?.reveal(nil, in: checkout.id) }]
+                        [.run("Remove", .removeWorktrees(repo, [checkout.id]), in: model), MenuEntry("Open in Finder") { model.engine?.reveal(nil, in: checkout.id) }]
                     }
                 }
             }

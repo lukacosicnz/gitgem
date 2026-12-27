@@ -230,7 +230,7 @@ import Testing
         world.engine.reveal(nil, in: main)
         world.engine.openOnGitHub(a, .pull(31))
         world.engine.openOnGitHub(RepoID("/w/none"), .repo)
-        #expect(world.system.script.all.suffix(7) == ["open /w/a/src/a.swift 12 /w/a Xcode", "open /w/a/b.swift - /w/a Zed", "open - - /w/a Xcode", "terminal /w/a Terminal claude", "reveal /w/a/src/a.swift", "reveal /w/a", "url https://github.com/me/a/pull/31"])
+        #expect(world.system.script.all.suffix(7) == ["open /w/a/src/a.swift 12 /w/a Xcode", "open /w/a/b.swift - /w/a Zed", "open - - /w/a Xcode", "terminal /w/a Terminal claude", "reveal /w/a/src/a.swift", "finder /w/a", "url https://github.com/me/a/pull/31"])
         world.model.editors = []
         world.engine.open("src/a.swift", line: 12, in: main, with: nil)
         #expect(world.system.script.all.last == "reveal /w/a/src/a.swift")
