@@ -56,7 +56,7 @@ import Testing
         world.git.change(main) { $0.operation = .merge }
         world.system.change("/w/a/.git/MERGE_HEAD")
         await world.time.pass(1)
-        await until("it was read") { world.engine.library.repos[a]?.main?.operation == .merge }
+        await until("it was read") { world.model.checkout(main)?.operation == .merge }
         #expect(await world.engine.message(for: main, paths: nil, fresh: false) == "Merge branch 'x'")
         _ = await world.finish(.commit(main, Commission(pushes: false)))
         #expect(world.git.script.all("commit") == ["commit a “Merge branch 'x'”"] && world.agents.script.all.isEmpty)
@@ -113,6 +113,12 @@ import Testing
         let world = await world()
         _ = await world.finish(.commit(main, Commission(paths: [".env"], includesSecrets: true)))
         #expect(world.agents.script.all.isEmpty && world.git.script.all("commit") == ["commit a “Add .env”"])
+        // Prefilling a commit message for explicit secret paths must not ask the AI either.
+        #expect(await world.engine.message(for: main, paths: [".env"], fresh: false) == "Add .env")
+        #expect(await world.engine.message(for: main, paths: ["src/a.swift", ".env"], fresh: false) == "Update a.swift and .env")
+        #expect(world.agents.script.all.isEmpty)
+        // Non-secret paths still use AI even when a secret file exists in the working tree.
+        #expect(await world.engine.message(for: main, paths: ["src/a.swift"], fresh: false) == "Written 1")
     }
 
     // MARK: No time lost, nothing asked twice

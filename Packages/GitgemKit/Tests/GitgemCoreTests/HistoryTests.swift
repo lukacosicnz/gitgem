@@ -92,13 +92,19 @@ import Testing
     }
 
     @Test func onlyWhatMattersLeadsToLoadingAgain() {
-        let repo = Repo.make("/w/a", branches: [branch("feat/x")]), mark = History.Mark(repo)
+        let repo = Repo.make("/w/a", branches: [branch("feat/x")]) {
+            $0.branches[0].remote = .present(ahead: 0, behind: 1)
+            $0.branches[0].remoteTip = "remote-1"
+        }, mark = History.Mark(repo)
         var other = repo
         other.checkouts[0].count = 5
         other.branches[1].merge = .conflicts(["x"])
         other.branches[1].behind = 9
         other.fetched = .now
         #expect(History.Mark(other) == mark)
+        var rewritten = repo
+        rewritten.branches[0].remoteTip = "remote-2"
+        #expect(History.Mark(rewritten) != mark)
         other.branches[1].merge = .merged
         #expect(History.Mark(other) != mark)
     }

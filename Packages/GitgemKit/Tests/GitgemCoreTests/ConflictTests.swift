@@ -264,4 +264,25 @@ import Testing
         await until("reload and resolve settled") { world.model.resolutions[key]?.conflicts.map(\.id) == [2] && world.engine.resolving[key] == nil }
         #expect(picks(world) == ["2 answer answer 2"] && world.model.resolutions[key]?.phase == .open)
     }
+
+    @Test func mergeCheckMarkingBranchMergedForgetsResolutionAndStopsResolve() async {
+        let world = await loaded(Self.conflict(1))
+        world.agents.script.close("resolve")
+        world.engine.resolve(key, with: claude)
+        await until("resolving") { world.agents.script.isRunning("resolve") }
+
+        // Trunk gets a squash commit that merges feat/x: git.repo leaves branch.merge as .unknown, and git.merges finds .merged.
+        world.git.setMerge("feat/x", .merged)
+        world.git.change("/w/a") {
+            $0.branches[0].tip = "squashed-main"
+            $0.branches[1].merge = .unknown
+        }
+        world.system.change("/w/a/.git/refs/heads/main")
+        await world.time.pass(1)
+        await until("branch marked merged") { world.repo("a")?.branch("feat/x")?.merge == .merged }
+        await until("resolution forgotten and resolve cancelled") {
+            world.model.resolutions[key] == nil && !world.agents.script.isRunning("resolve")
+        }
+        world.agents.script.open("resolve")
+    }
 }

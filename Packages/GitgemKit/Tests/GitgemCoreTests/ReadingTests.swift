@@ -306,6 +306,31 @@ import Testing
         await until("it was tried") { world.repo("a")?.branch("feat/x")?.merge == .merged }
     }
 
+    @Test func rewrittenRemoteTrunkAtSameDistanceRetriesMergesAndReloadsConflicts() async {
+        let key = BranchKey(a, "feat/x")
+        let world = World(.make("/w/a", branches: [.make("feat/x", merge: .conflicts(["a.txt"]))]) {
+            $0.branches[0].remote = .present(ahead: 0, behind: 1)
+            $0.branches[0].remoteTip = "remote-1"
+        })
+        world.git.setMerge("feat/x", .conflicts(["a.txt"]))
+        world.git.setConflicts("feat/x", Resolution(conflicts: [Conflict(id: 1, path: "a.txt", line: 1, trunk: ["old"], branch: ["b"])], trunkTip: "remote-1", branchTip: "tip-feat/x"))
+        await world.start()
+        world.engine.loadConflicts(of: key)
+        await until("conflicts loaded") { world.model.resolutions[key]?.trunkTip == "remote-1" }
+        world.git.script.forget()
+
+        // Remote trunk is force-pushed to a different commit while keeping the same ahead/behind count and local tip.
+        world.git.setMerge("feat/x", .clean)
+        world.git.setConflicts("feat/x", Resolution(conflicts: [Conflict(id: 1, path: "a.txt", line: 1, trunk: ["new"], branch: ["b"])], trunkTip: "remote-2", branchTip: "tip-feat/x"))
+        world.git.change("/w/a") { $0.branches[0].remoteTip = "remote-2" }
+        world.system.change("/w/a/.git/refs/remotes/origin/main")
+        await world.time.pass(1)
+        await until("merges retried and conflicts reloaded") {
+            world.repo("a")?.branch("feat/x")?.merge == .clean && world.model.resolutions[key]?.trunkTip == "remote-2"
+        }
+        #expect(world.git.script.count("merges") == 1 && world.git.script.count("conflicts") == 1)
+    }
+
     // MARK: Revisions
     @Test func everyChangeCounts() async {
         let world = World(.make("/w/a"))
