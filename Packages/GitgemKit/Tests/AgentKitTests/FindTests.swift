@@ -34,4 +34,10 @@ import Testing
             #expect(await error { try await play.client.message(for: "", recent: [], with: AIChoice(cli: kind), in: play.folder) } == .missing(kind))
         }
     }
+
+    @Test func ignoresDirectoriesNamedLikeTools() throws {
+        let play = try Playground()
+        try FileManager.default.createDirectory(atPath: play.folder + "/bin/claude", withIntermediateDirectories: true)
+        #expect(throws: (any Error).self) { try play.surroundings().find("claude") }
+    }
 }

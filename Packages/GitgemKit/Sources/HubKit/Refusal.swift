@@ -8,7 +8,11 @@ enum Refusal {
 
     static func failure(_ words: String, title: String? = nil) -> Failure { Failure(title ?? self.title(of: words) ?? "Rejected by GitHub", detail: withoutAdvice(words)) }
 
-    static func isSignedOut(_ output: Output) -> Bool { output.status == 4 || title(of: output.errorText) == signedOut }
+    static func isSignedOut(_ output: Output) -> Bool {
+        guard !output.succeeded else { return false }
+        let words = output.errorText.isEmpty ? output.text : output.errorText
+        return output.status == 4 || title(of: words) == signedOut
+    }
 
     /// nil when it is about the thing itself and not about getting through to GitHub.
     static func title(of words: String) -> String? { signs.first { $0.signs.contains { words.range(of: $0, options: .caseInsensitive) != nil } }?.title }
@@ -18,7 +22,7 @@ enum Refusal {
         ("No connection", ["error connecting to", "check your internet connection", "dial tcp", "proxyconnect", "no such host", "connection refused", "connection reset", "network is unreachable", "network is down", "handshake timeout", "i/o timeout", "unexpected EOF", "Could not resolve host"]),
         ("Organization wants a sign-in", ["SAML", "Authorize in your web browser"]),
         (signedOut, ["gh auth login", "HTTP 401", "Bad credentials", "Authentication failed for"]),
-        ("GitHub’s limit is reached", ["rate limit", "abuse detection"]),
+        ("GitHub’s limit is reached", ["rate limit", "abuse detection", "HTTP 429", "too many requests"]),
         ("GitHub isn’t responding", ["HTTP 500", "HTTP 502", "HTTP 503", "HTTP 504", "Something went wrong while executing your query"]),
         ("Pull request changed", ["Head branch was modified", "Head branch is out of date"]),
         ("Merge method isn’t allowed", ["are not allowed on this repository"]),

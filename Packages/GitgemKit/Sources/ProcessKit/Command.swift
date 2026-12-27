@@ -73,7 +73,7 @@ extension Command {
     /// somebody else does need one of their own, or none, so that git never waits for them.
     public func run(gate: Gate? = .processes, onLine: (@Sendable (String) -> Void)? = nil) async throws -> Output {
         let path = try Tools.find(tool)
-        await gate?.enter()
+        if let gate { try await gate.enterCancellable() }
         defer { if let gate { Task { await gate.leave() } } }
         try Task.checkCancellation()
         let child = Child()
@@ -96,7 +96,7 @@ extension Command {
     }
 }
 
-/// A running tool. It gets a process group of its own, so that stopping it also stops what it started.
+/// A running tool. It gets a session and process group of its own, so it can't stall on the parent's terminal and stopping it also stops what it started.
 private final class Child: @unchecked Sendable {
     enum End { case cancelled, timedOut, hasSaidEnough }
     private let lock = NSLock()
@@ -147,9 +147,9 @@ private final class Child: @unchecked Sendable {
         posix_spawnattr_init(&attributes)
         defer { posix_spawnattr_destroy(&attributes) }
         // Everything not named above stays closed in the child. Without that, tools started at the same time would
-        // hold on to each other's pipes, and reading would never end.
-        posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK))
-        posix_spawnattr_setpgroup(&attributes, 0)
+        // hold on to each other's pipes, and reading would never end. A new session also detaches any controlling terminal,
+        // so interactive shells (such as zsh -l -i) aren't stopped by SIGTTIN/SIGTTOU when launched from a terminal.
+        posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSID | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK))
         var signals = sigset_t()
         sigemptyset(&signals)
         posix_spawnattr_setsigmask(&attributes, &signals)
@@ -274,8 +274,20 @@ public actor Gate {
     /// Enough to keep every core busy, few enough to leave the Mac usable while thirty repos are read at once.
     public static let processes = Gate(max(8, ProcessInfo.processInfo.activeProcessorCount))
 
+    private enum Waiter {
+        case plain(CheckedContinuation<Void, Never>)
+        case cancellable(UUID, CheckedContinuation<Bool, Never>)
+
+        func resume(entered: Bool) {
+            switch self {
+            case .plain(let continuation): continuation.resume()
+            case .cancellable(_, let continuation): continuation.resume(returning: entered)
+            }
+        }
+    }
+
     private var free: Int
-    private var waiting: [CheckedContinuation<Void, Never>] = []
+    private var waiting: [Waiter] = []
 
     public init(_ limit: Int) { free = limit }
 
@@ -284,9 +296,35 @@ public actor Gate {
             free -= 1
             return
         }
-        await withCheckedContinuation { waiting.append($0) }
+        await withCheckedContinuation { waiting.append(.plain($0)) }
     }
+
+    nonisolated func enterCancellable() async throws {
+        try Task.checkCancellation()
+        let id = UUID()
+        let entered = await withTaskCancellationHandler {
+            await acquire(id: id)
+        } onCancel: {
+            Task { await self.cancelWaiter(id: id) }
+        }
+        guard entered else { throw CancellationError() }
+    }
+
+    private func acquire(id: UUID) async -> Bool {
+        guard !Task.isCancelled else { return false }
+        if free > 0 {
+            free -= 1
+            return true
+        }
+        return await withCheckedContinuation { waiting.append(.cancellable(id, $0)) }
+    }
+
+    private func cancelWaiter(id: UUID) {
+        guard let index = waiting.firstIndex(where: { if case .cancellable(id, _) = $0 { true } else { false } }) else { return }
+        waiting.remove(at: index).resume(entered: false)
+    }
+
     public func leave() {
-        if waiting.isEmpty { free += 1 } else { waiting.removeFirst().resume() }
+        if waiting.isEmpty { free += 1 } else { waiting.removeFirst().resume(entered: true) }
     }
 }

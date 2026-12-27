@@ -88,6 +88,11 @@ actor SignIn {
         let question = Task { await ask() }
         self.question = question
         defer { self.question = nil }
-        return await question.value
+        let result = await question.value
+        if .now >= expires {
+            isSignedIn = result
+            expires = .now + .seconds(15)
+        }
+        return result
     }
 }

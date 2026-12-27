@@ -234,4 +234,54 @@ import Testing
         with("2024-02-29T23:59:59.999Z") { line in #expect(line.time(at: 0) == 1_709_251_199) }
         for wrong in ["2026-13-01T00:00:00.000Z", "2026-01-01 at midnight...", "yesterday, or some time", "2026-01-01T00:00"] { with(wrong) { line in #expect(line.time(at: 0) == nil, "\(wrong)") } }
     }
+
+    @Test func unopenableDatabaseDoesNotCrash() async throws {
+        let play = try Playground()
+        let dbPath = play.home + "/.local/share/opencode/opencode.db"
+        try FileManager.default.createDirectory(atPath: dbPath, withIntermediateDirectories: true)
+        #expect(Database(reading: dbPath) == nil)
+        #expect(await Self.sessions(play.client, play).isEmpty)
+    }
+
+    @Test func handlesRootFoldersSameSecondBranchSwitchesAndChosenTitles() async throws {
+        let play = try Playground(), app = play.folder + "/work/app"
+        try FileManager.default.createDirectory(atPath: app, withIntermediateDirectories: true)
+        // Two branch switches at the same timestamp, plus a subagent AI title that must not clobber the user's custom title.
+        try play.write("home/.claude/projects/p/one.jsonl", [
+            #"{"type":"custom-title","customTitle":"Chosen title","sessionId":"s"}"# + "\n",
+            Self.claude(10, app, "main"),
+            Self.claude(10, app, "feat/a"),
+            Self.claude(10, app, "main"),
+        ].joined())
+        try play.write("home/.claude/projects/p/one/subagents/agent-1.jsonl", [
+            #"{"type":"ai-title","aiTitle":"Subagent summary","sessionId":"s"}"# + "\n",
+            Self.claude(10, app, "feat/b"),
+        ].joined())
+
+        let belowWork = await play.client.sessions(since: Self.date(0), below: [play.folder + "/work"])
+        #expect(belowWork.count == 4)
+        #expect(Set(belowWork.map(\.id)).count == belowWork.count)
+        #expect(belowWork.allSatisfy { $0.title == "Chosen title" })
+
+        // Watching "/" must terminate without hanging and match sessions below it; "~other" must not expand as "~".
+        let belowRoot = await play.client.sessions(since: Self.date(0), below: ["/"])
+        #expect(belowRoot.contains { $0.folder == app })
+        #expect(await play.client.sessions(since: Self.date(0), below: ["~other"]).isEmpty)
+    }
+
+    @Test func emptyOpenCodeParentIDIsIgnored() async throws {
+        let play = try Playground(), app = play.folder + "/work/app"
+        try FileManager.default.createDirectory(atPath: play.home + "/.local/share/opencode", withIntermediateDirectories: true)
+        var database: OpaquePointer?
+        #expect(sqlite3_open(play.home + "/.local/share/opencode/opencode.db", &database) == SQLITE_OK)
+        let now = Int64((Self.day + 600) * 1000)
+        for query in [
+            "CREATE TABLE session_v2 (id TEXT, parent_id TEXT, directory TEXT, title TEXT, time_created INTEGER, time_updated INTEGER)",
+            "CREATE TABLE session_message (id TEXT, session_id TEXT, time_created INTEGER, data TEXT)",
+            "INSERT INTO session_v2 VALUES ('sess-1', '', '\(app)', 'Keep me', \(now), \(now))",
+        ] { #expect(sqlite3_exec(database, query, nil, nil, nil) == SQLITE_OK) }
+        sqlite3_close(database)
+        let logs = await play.client.sessions(since: Self.date(0), below: [play.folder + "/work"])
+        #expect(logs.count == 1 && logs[0].title == "Keep me" && logs[0].id.hasPrefix("sess-1 "))
+    }
 }

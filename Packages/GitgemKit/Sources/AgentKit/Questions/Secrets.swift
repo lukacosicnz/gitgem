@@ -18,7 +18,7 @@ struct Secrets: Sendable {
     }
 
     /// What means something else in the rules of some tool becomes ?, which fits any character in all of them.
-    static func plain(_ text: String) -> String { text.replacing(/[ "'(),{}\[\]\\]/, with: "?") }
+    static func plain(_ text: String) -> String { text.replacing(/[ "'(),{}\[\]\\\n\r\t]/, with: "?") }
 
     /// Not every tool can be kept from reading a file. All of them are told.
     var warning: String { "never at those that hold secrets" + (patterns.isEmpty ? "" : ": " + patterns.joined(separator: ", ")) }

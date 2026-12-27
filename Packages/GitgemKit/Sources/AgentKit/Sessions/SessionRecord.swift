@@ -42,9 +42,12 @@ extension SessionLog {
     /// Puts together what several logs say about the same sessions. Only what happened since `since` below `folders` is left.
     static func all(from records: [SessionRecord], by agent: String, since: Date, below folders: [String]) -> [SessionLog] {
         struct Place: Hashable { var session: String, folder: String }
-        var titles: [String: String] = [:], places: [Place: [SessionRecord.Stretch]] = [:], roots: [String: String?] = [:]
+        var titles: [String: String] = [:], chosenTitles = Set<String>(), places: [Place: [SessionRecord.Stretch]] = [:], roots: [String: String?] = [:]
         for record in records {
-            if let title = record.title { titles[record.session] = title }
+            if let title = record.title, record.hasChosenTitle || !chosenTitles.contains(record.session) {
+                titles[record.session] = title
+                if record.hasChosenTitle { chosenTitles.insert(record.session) }
+            }
             for var stretch in record.stretches {
                 let known = roots[stretch.folder] ?? workingTree(of: stretch.folder, below: folders)
                 roots[stretch.folder] = known
@@ -53,11 +56,14 @@ extension SessionLog {
                 places[Place(session: record.session, folder: folder), default: []].append(stretch)
             }
         }
+        var seenIDs = Set<String>()
         return places.flatMap { place, stretches in
             stretches.sorted { ($0.start, $0.end) < ($1.start, $1.end) }.reduce(into: [SessionRecord.Stretch]()) { merged, next in
                 if let last = merged.last, next.continues(last) { merged[merged.count - 1].include(next) } else { merged.append(next) }
             }.filter { $0.end >= since.timeIntervalSince1970 }.map { stretch in
-                SessionLog(id: "\(place.session) \(Int(stretch.start)) \(place.folder)", agent: agent, folder: place.folder, branch: stretch.branch, start: Date(timeIntervalSince1970: stretch.start), end: Date(timeIntervalSince1970: stretch.end), title: titles[place.session])
+                var id = "\(place.session) \(Int(stretch.start)) \(place.folder)" + (stretch.branch.map { " \($0)" } ?? "")
+                while !seenIDs.insert(id).inserted { id += "'" }
+                return SessionLog(id: id, agent: agent, folder: place.folder, branch: stretch.branch, start: Date(timeIntervalSince1970: stretch.start), end: Date(timeIntervalSince1970: stretch.end), title: titles[place.session])
             }
         }
     }
@@ -71,15 +77,23 @@ extension SessionLog {
             guard real != root, folder == real || folder.hasPrefix(real + "/") else { continue }
             folder = root + folder.dropFirst(real.count)
         }
-        func isWanted(_ folder: String) -> Bool { folders.contains { folder == $0 || folder.hasPrefix($0 + "/") } }
+        func isWanted(_ folder: String) -> Bool {
+            folders.contains { $0 == "/" ? folder.hasPrefix("/") : (folder == $0 || folder.hasPrefix($0 + "/")) }
+        }
         func exists(_ path: String) -> Bool { FileManager.default.fileExists(atPath: path) }
         func parent(_ path: String) -> String { (path as NSString).deletingLastPathComponent }
         guard isWanted(folder) else { return nil }
         guard exists(folder) else {
             // Most likely all of its working tree was removed. That began where nothing is anymore.
-            while isWanted(parent(folder)), !folders.contains(parent(folder)), !exists(parent(folder)) { folder = parent(folder) }
+            while true {
+                let up = parent(folder)
+                guard up != folder, !up.isEmpty, isWanted(up), !folders.contains(up), !exists(up) else { break }
+                folder = up
+            }
             return folder
         }
-        return sequence(first: folder, next: parent).prefix(while: isWanted).first { exists($0 + "/.git") } ?? folder
+        return sequence(first: folder, next: { let up = parent($0); return up == $0 || up.isEmpty ? nil : up })
+            .prefix(while: isWanted)
+            .first { exists(($0 == "/" ? "" : $0) + "/.git") } ?? folder
     }
 }

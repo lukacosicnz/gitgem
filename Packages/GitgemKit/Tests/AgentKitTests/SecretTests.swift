@@ -20,6 +20,10 @@ import Testing
     /// Codex takes no rule twice.
     @Test func haveEachRuleOnce() { #expect(Secrets(patterns: ["b", "a(b", "a[b", "/", "", "b"]).globs == ["a?b", "b"]) }
 
+    @Test func sanitizesControlCharactersForRules() {
+        #expect(Secrets.plain("a\nb\rc\td") == "a?b?c?d")
+    }
+
     // MARK: Each tool
     private func ask(_ kind: CLIKind, _ secrets: [String], _ play: Playground, in folder: String = "repo") async throws {
         try play.tool(kind, #"printf %s "$OPENCODE_CONFIG_CONTENT" > "$PLAY/settings""# + "\n" + QuestionTests.says(kind, #"{"commands":["git push"],"note":""}"#))

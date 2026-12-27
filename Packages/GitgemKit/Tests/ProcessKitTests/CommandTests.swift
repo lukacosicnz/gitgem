@@ -94,6 +94,13 @@ import Testing
         #expect(try Tools.find(tool) == first.path + "/" + tool)
         try FileManager.default.moveItem(at: first.appending(path: tool), to: second.appending(path: tool))
         #expect(try Tools.find(tool) == second.path + "/" + tool)
+        // A cached tool replaced by a directory of the same name must not match.
+        try FileManager.default.copyItem(atPath: "/usr/bin/true", toPath: first.appending(path: tool).path)
+        Tools.override(path: [first.path, second.path, "/usr/bin", "/bin", "/usr/sbin"])
+        #expect(try Tools.find(tool) == first.path + "/" + tool)
+        try FileManager.default.removeItem(at: first.appending(path: tool))
+        try FileManager.default.createDirectory(at: first.appending(path: tool), withIntermediateDirectories: true)
+        #expect(try Tools.find(tool) == second.path + "/" + tool)
         Tools.override(path: ["/usr/bin", "/bin", "/usr/sbin"], environment: ["GITGEM_TEST": "1"])
         #expect(!Tools.has(tool) && Tools.environment["GITGEM_TEST"] == "1")
     }
@@ -101,6 +108,38 @@ import Testing
     @Test func missingToolsAndFailuresSaySo() async {
         await #expect(throws: CommandError.notFound("no-such-tool")) { try await Command("no-such-tool", []).run() }
         await #expect(throws: CommandError.failed(tool: "sh", status: 1, message: "nope")) { try await Command("/bin/sh", ["-c", "echo nope >&2; exit 1"]).output() }
+    }
+
+    @Test func detachesControllingTerminalForInteractiveShells() async throws {
+        let home = FileManager.default.temporaryDirectory.appending(path: "gitgem-zsh-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let output = try await Command("/bin/zsh", ["-l", "-i", "-c", "printf 'ok:%s' \"$(ps -o tty= -p $$)\""], in: home.path, environment: ["HOME": home.path, "ZDOTDIR": home.path], timeout: .seconds(5)).run()
+        #expect(output.succeeded && output.text.contains("ok:") && output.text.contains("??"))
+    }
+
+    @Test func cancellingWhileWaitingOnGateDoesNotHang() async throws {
+        let full = Gate(0)
+        let queued = Task { try await Command("/bin/echo", ["queued"]).run(gate: full).text }
+        try await Task.sleep(for: .milliseconds(50))
+        let start = ContinuousClock.now
+        queued.cancel()
+        await #expect(throws: CancellationError.self) { try await queued.value }
+        #expect(.now - start < .seconds(2))
+
+        // Cancelling a queued waiter must not consume a slot when one later opens.
+        let next = Task { try await Command("/bin/echo", ["next"]).run(gate: full).text }
+        try await Task.sleep(for: .milliseconds(50))
+        await full.leave()
+        #expect(try await next.value == "next")
+    }
+
+    @Test func directoriesAreNotFoundAsTools() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "gitgem-dirtool-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        #expect(!Tools.has(folder.path))
+        #expect(throws: CommandError.notFound(folder.lastPathComponent)) { try Tools.find(folder.path) }
     }
 }
 
