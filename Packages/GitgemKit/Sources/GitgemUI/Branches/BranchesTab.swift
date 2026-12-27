@@ -46,9 +46,9 @@ struct BranchesTab: View {
 
     private func commands(_ rows: BranchRows, in repo: Repo) -> PageCommands {
         if selection.ids.count > 1 {
-            let free = Menus.free(rows.names.filter(selection.ids.contains), in: repo), delete = Action.delete(repo.id, branches: free, Menus.deleteScope(free, in: repo))
-            let isPossible = model.fullDiff == nil && !free.isEmpty && (model.jobs[delete.job].map { !$0.isBusy && !$0.action.deletes(free, in: repo.id) } ?? true)
-            return PageCommands(primary: Command(title: "Delete \(free.count)", isEnabled: isPossible) { model.request(delete) }, secondary: Command(title: "Commit", isEnabled: false) {})
+            let free = Menus.free(rows.names.filter(selection.ids.contains), in: repo), offer = Menus.defaultDelete(free, in: repo)
+            let isPossible = model.fullDiff == nil && !free.isEmpty && (model.jobs[offer.action.job].map { !$0.isBusy && !$0.action.deletes(free, in: repo.id) } ?? true)
+            return PageCommands(primary: Command(title: offer.title, isEnabled: isPossible) { model.request(offer.action) }, secondary: Command(title: "Commit", isEnabled: false) {})
         }
         guard let branch = selection.lead.flatMap(repo.branch) else { return PageCommands() }
         return NextStep(branch, in: repo, model).commands(for: BranchKey(repo.id, branch.name), in: model)
@@ -126,7 +126,8 @@ struct DeleteButton: View {
     var body: some View {
         let free = Menus.free(names, in: repo)
         if !free.isEmpty {
-            SharedJobButton(title: "Delete \(free.count)", action: .delete(repo.id, branches: free, Menus.deleteScope(free, in: repo)), kind: kind, height: height, isOwn: { $0.deletes(free, in: repo.id) }, menu: { Menus(model).delete(free, in: repo) })
+            let offer = Menus.defaultDelete(free, in: repo)
+            SharedJobButton(title: offer.title, action: offer.action, kind: kind, height: height, isOwn: { $0.deletes(free, in: repo.id) }, menu: { Menus(model).delete(free, in: repo) })
         }
     }
 }
@@ -164,9 +165,14 @@ extension Menus {
     /// Branches that can be deleted: git refuses while they are checked out.
     static func free(_ names: [String], in repo: Repo) -> [String] { names.filter { repo.branch($0)?.checkout == nil } }
 
-    /// Local when every branch exists here; otherwise also on GitHub so remote-only branches can be deleted.
-    static func deleteScope(_ names: [String], in repo: Repo) -> DeleteScope {
-        names.allSatisfy { repo.branch($0)?.isLocal == true } ? .local : .localAndRemote
+    /// Default delete for free branches: `.localAndRemote` when remote-only branches are selected without any local+remote branches;
+    /// otherwise stays local so local+remote branches are never silently deleted on GitHub.
+    static func defaultDelete(_ names: [String], in repo: Repo) -> (title: String, action: Action) {
+        let local = names.filter { repo.branch($0)?.isLocal == true }
+        guard local.count < names.count else { return ("Delete \(names.count)", .delete(repo.id, branches: names, .local)) }
+        let hasLocalWithRemote = names.contains { repo.branch($0).map { $0.isLocal && $0.remote.isPresent } == true }
+        if hasLocalWithRemote { return ("Delete \(local.count) Local", .delete(repo.id, branches: local, .local)) }
+        return ("Delete \(names.count)", .delete(repo.id, branches: names, .localAndRemote))
     }
 
     /// For several branches at once.

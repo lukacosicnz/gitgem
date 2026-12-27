@@ -353,6 +353,12 @@ private func model(_ repo: Repo, message: Settings.MessageSource = .ai) -> (AppM
         let (nothing, _, _) = plan(clean, [])
         #expect(nothing.kind == .nothing && !nothing.isPossible)
         #expect(AllDone(clean.checkouts[0], hasRemote: true).text == "Nothing to commit")
+
+        // Local-tracking upstreams without a remote still report commits to pull, while detached HEAD does not.
+        let localBehind = sampleRepo(hasRemote: false, count: 0) {
+            $0.checkouts[0].upstream = Checkout.Upstream(name: "main", behind: 2)
+        }
+        #expect(AllDone(localBehind.checkouts[0], hasRemote: false).text == "Nothing to commit, 2 commits to pull")
     }
 }
 

@@ -277,6 +277,51 @@ struct NextStepTests {
         #expect(await bench.press("Delete 2"))
         #expect(bench.model.confirming == .delete(repo.id, branches: ["remote-only", "local-only"], .localAndRemote))
     }
+
+    @Test func mixedLocalWithRemoteAndRemoteOnlyDoesNotSilentlyDeleteFromGitHub() async throws {
+        let commands = Commands(), found = WindowReader.Found()
+        let repoID = RepoID("/tmp/mixed-remote-repo"), mainID = CheckoutID("/tmp/mixed-remote-repo")
+        let localAndRemote = Branch(name: "feat/shared", tip: "s1", date: .now, isLocal: true, ahead: 1, remote: .present(ahead: 0, behind: 0), merge: .clean)
+        let remoteOnly = Branch(name: "feat/remote-only", tip: "r1", date: .now, isLocal: false, ahead: 1, remote: .present(ahead: 0, behind: 0), merge: .clean)
+        let repo = Repo(id: repoID, name: "repo", group: "", remote: Remote(name: "origin", url: "https://github.com/a/b", slug: "a/b"), trunkRef: "origin/main",
+                        checkouts: [Checkout(id: mainID, repo: repoID, name: "repo", head: .branch("main"))], branches: [localAndRemote, remoteOnly], stages: [], fetched: nil, revision: 1)
+        let bench = Bench(repo, size: CGSize(width: 1000, height: 600)) { model in
+            model.open(mainID)
+            return BranchesTab(checkout: repo.checkouts[0]).environment(commands).background(WindowReader(found: found))
+        }
+        await bench.until { commands.primary != nil && found.window != nil }
+        func dismissQuestion() { if let question = bench.model.question { bench.model.answer(question, .no) } }
+
+        // Focus the list and select both the local+remote branch and the remote-only branch.
+        bench.model.isSearching = true
+        #expect(await bench.until { bench.buttons.contains("End Search") })
+        #expect(await bench.press("End Search"))
+        let window = try #require(found.window)
+        _ = window.firstResponder?.tryToPerform(#selector(NSResponder.selectAll(_:)), with: nil)
+        #expect(await bench.until { commands.primary?.title == "Delete 1 Local" && commands.primary?.isEnabled == true })
+
+        // Default ⌘↩ command deletes only the local subset locally (never deletes feat/shared from GitHub).
+        commands.primary?.run()
+        #expect(bench.model.confirming == .delete(repo.id, branches: ["feat/shared"], .local))
+        dismissQuestion()
+
+        // Pressing Delete key also deletes only the local subset locally.
+        window.type(String(UnicodeScalar(NSBackspaceCharacter)!))
+        await bench.settle()
+        #expect(bench.model.confirming == .delete(repo.id, branches: ["feat/shared"], .local))
+        dismissQuestion()
+
+        // Clicking the primary Delete button in BranchPile also deletes only the local subset locally.
+        #expect(await bench.until { bench.buttons.contains("Delete 1 Local") })
+        #expect(await bench.press("Delete 1 Local"))
+        #expect(bench.model.confirming == .delete(repo.id, branches: ["feat/shared"], .local))
+        dismissQuestion()
+
+        // Explicit "Delete Local & GitHub" in the menu still deletes both locally and on GitHub.
+        #expect(await bench.press("More for Delete 1 Local"))
+        #expect(await bench.choose("Delete Local & GitHub"))
+        #expect(bench.model.confirming == .delete(repo.id, branches: ["feat/shared", "feat/remote-only"], .localAndRemote))
+    }
 }
 
 struct ConflictSideTests {
