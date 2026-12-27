@@ -155,10 +155,9 @@ extension Workbench {
         let place = try place
         if place.isReftable {
             if let kind = place.operation, kind == .rebase || kind == .merge { return (kind, place.suspended) }
-            if let refs = try? await text(["for-each-ref", "--include-root-refs", "--format=%(refname)", "CHERRY_PICK_HEAD", "REVERT_HEAD"]).split(separator: "\n") {
-                if refs.contains("CHERRY_PICK_HEAD") { return (.cherryPick, nil) }
-                if refs.contains("REVERT_HEAD") { return (.revert, nil) }
-            }
+            let refs = try await text(["for-each-ref", "--include-root-refs", "--format=%(refname)", "CHERRY_PICK_HEAD", "REVERT_HEAD"]).split(separator: "\n")
+            if refs.contains("CHERRY_PICK_HEAD") { return (.cherryPick, nil) }
+            if refs.contains("REVERT_HEAD") { return (.revert, nil) }
         }
         if let kind = place.operation { return (kind, place.suspended) }
         // Between two commits of a longer series there is only a list of what's left.
@@ -236,7 +235,7 @@ extension Workbench {
         if all == nil { all = try await self.trees() }
         for tree in all ?? [] where !tree.isMissing {
             if let branch = tree.branch { used[branch] = Use(folder: tree.path) }
-            if let operation = try? await Workbench(git, tree.path).operation(), let branch = operation.branch { used[branch] = Use(folder: tree.path, operation: operation.kind) }
+            if let place = GitFolder(of: tree.path), let kind = place.operation, let branch = place.suspended { used[branch] = Use(folder: tree.path, operation: kind) }
         }
         return used
     }

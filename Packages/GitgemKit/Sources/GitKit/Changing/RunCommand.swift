@@ -419,9 +419,9 @@ extension Workbench {
             let targets: [String]
             if plan.operands.isEmpty {
                 let defaultsToUpstream = try await ask(["config", "--type=bool", "--get", "merge.defaultToUpstream"]).text != "false"
-                targets = defaultsToUpstream ? ["@{upstream}"] : try fetchHeadTargets()
+                targets = defaultsToUpstream ? ["@{upstream}"] : []
             } else {
-                targets = plan.operands.map(ref)
+                targets = try plan.operands.flatMap { $0 == "FETCH_HEAD" ? try fetchHeadTargets() : [ref($0)] }
             }
             // Its own option for this only works as long as it doesn't have to make a commit.
             for name in targets {

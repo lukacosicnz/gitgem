@@ -768,13 +768,17 @@ struct RunTests {
         try await lab.run("commit", "-qm", "Diverge main and drop data.txt")
         try await lab.run("branch", "--set-upstream-to=other", "main")
 
-        // 1. `git merge` (no operands, merging @{upstream} or FETCH_HEAD when merge.defaultToUpstream=false) must not overwrite ignored.txt.
+        // 1. `git merge` (no operands, merging @{upstream}) and `git merge FETCH_HEAD` (multi-entry FETCH_HEAD) must not overwrite ignored.txt.
         try lab.write("PRECIOUS\n", to: "ignored.txt")
         try await lab.fails("Local changes in the way") { try await run("git merge", in: lab) }
         #expect(lab.text("ignored.txt") == "PRECIOUS\n")
+        try await lab.run("fetch", "-q", ".", "del", "other")
+        try await lab.fails("Local changes in the way") { try await run("git merge FETCH_HEAD", in: lab) }
+        #expect(lab.text("ignored.txt") == "PRECIOUS\n")
+        // With merge.defaultToUpstream=false, no-operand `git merge` does not merge FETCH_HEAD (git itself rejects it without false-positive blocking).
         try await lab.run("config", "merge.defaultToUpstream", "false")
-        try await lab.run("fetch", "-q", ".", "other")
-        try await lab.fails("Local changes in the way") { try await run("git merge", in: lab) }
+        let noUpstream = try await lab.fails { try await run("git merge", in: lab) }
+        #expect(noUpstream.title != "Local changes in the way")
         #expect(lab.text("ignored.txt") == "PRECIOUS\n")
         try await lab.run("config", "--unset", "merge.defaultToUpstream")
 
