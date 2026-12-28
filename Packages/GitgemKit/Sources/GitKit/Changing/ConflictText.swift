@@ -19,6 +19,14 @@ struct ConflictText: Sendable {
     private let parts: [Part]
     var open: [Sides] { parts.compactMap { if case .open(let sides) = $0 { sides } else { nil } } }
 
+    /// What stands right above and below each open one, up to the next.
+    func around(_ count: Int) -> [(above: [String], below: [String])] {
+        parts.indices.compactMap { index in
+            guard case .open = parts[index], case .agreed(let above) = parts[index - 1], case .agreed(let below) = parts[index + 1] else { return nil }
+            return (Self.strings(above.suffix(count)), Self.strings(Array(below.prefix(count))))
+        }
+    }
+
     /// nil when the markers aren't in the order that git writes them in.
     init?(_ contents: Data, markerSize: Int) {
         enum Place { case agreed, trunk, base, branch }

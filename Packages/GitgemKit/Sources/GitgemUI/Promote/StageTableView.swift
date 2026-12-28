@@ -228,13 +228,16 @@ private struct TrackRow: View {
         let move = isSelected ? desk.lines[repo.id]?.move(of: current, range) ?? StageMove(current) : StageMove(current)
         let isBusy = StageButton.job(of: name, in: repo.id, before: move, model) != nil || model.mergeRuns[BranchKey(repo.id, name)].map { $0.outcome == nil } == true
         // The line ends at whatever is on it, also where that lets something shine through.
-        StageButton(repo: repo, stage: name, move: move, desk: desk, isShort: true)
-            .padding(.horizontal, isBusy ? 7 : 0)
-            .frame(height: 22)
-            .background {
-                let shape = RoundedRectangle(cornerRadius: Metrics.radius, style: .continuous)
-                if isBusy { shape.fill(Palette.button).strokeBorder(Palette.buttonLine) } else if move?.isSelected == true { shape.fill(Palette.accent) }
-            }
+        HStack(spacing: 0) {
+            StageButton(repo: repo, stage: name, move: move, desk: desk, isShort: true)
+                .padding(.horizontal, isBusy ? 7 : 0)
+                .frame(height: 22)
+                .background {
+                    let shape = RoundedRectangle(cornerRadius: Metrics.radius, style: .continuous)
+                    if isBusy { shape.fill(Palette.button).strokeBorder(Palette.buttonLine) } else if move?.isSelected == true { shape.fill(Palette.accent) }
+                }
+            ExplainButton(repo: repo, stage: name, move: move, desk: desk).padding(.leading, 4)
+        }
     }
 }
 

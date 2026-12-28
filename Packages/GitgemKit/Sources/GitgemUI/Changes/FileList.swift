@@ -147,11 +147,7 @@ extension Menus {
     func files(_ files: [FileChange], in checkout: CheckoutID) -> [MenuEntry] {
         guard files.count != 1 else { return file(files[0], in: .working(checkout)) }
         let paths = files.map(\.path)
-        let opening = [MenuEntry("Copy Paths") {
-                           NSPasteboard.general.clearContents()
-                           NSPasteboard.general.setString(paths.joined(separator: "\n"), forType: .string)
-                       },
-                       .divider]
+        let opening = [MenuEntry("Copy Paths") { Clipboard.copy(paths.joined(separator: "\n")) }, .divider]
         if files.allSatisfy({ $0.kind == .conflicted }) { return opening + conflicts(paths, in: checkout) }
         return opening + [
                 .run("Add to .gitignore", .ignore(checkout, paths: paths), in: model, isEnabled: files.allSatisfy { $0.kind == .added }),

@@ -79,21 +79,64 @@ extension LiveEngine {
     /// Goes on where the last run has left something open. Otherwise it asks about everything.
     public func resolve(_ key: BranchKey, with choice: AIChoice) {
         guard !isQuitting, !isSolving(key), let repo = library.repos[key.repo], Self.resolutionMark(key, in: repo) != nil else { return }
+        holdOff(key)
         loadConflicts(of: key)
-        let last = model.mergeRuns[key].flatMap { $0.isMerged || $0.talks.isEmpty || model.resolutions[key]?.conflicts.contains { $0.answer == nil && $0.kind != .binary } != true ? nil : $0 }
+        let known = model.resolutions[key], isUnfit = known?.isComplete == true && (known?.flaws?.isEmpty == false || known?.flaws == nil && model.mergeRuns[key]?.review?.problem != nil)
+        let last = model.mergeRuns[key].flatMap { $0.isMerged || $0.talks.isEmpty || !isUnfit && known?.conflicts.contains { $0.answer == nil && $0.kind != .binary } != true ? nil : $0 }
         let run = last ?? MergeRun(key, trunk: repo.trunk, start: surroundings.now())
-        solve(run, choice) { resolution in
-            let secrets = SecretRule(self.settings.neverCommit)
-            // Nobody can write down what a picture should look like, and what is secret isn't shown to anybody.
-            let all = resolution.conflicts.filter { $0.kind != .binary && !secrets.matches($0.path) }, open = all.filter { $0.answer == nil }, asked = open.isEmpty ? all : open
-            let known = run.talks.map { talk in Solver.Job(talk: talk.id, conflicts: asked.filter { talk.paths.contains($0.path) }, choice: choice) }.filter { !$0.conflicts.isEmpty }
-            let new = Self.parts(asked.filter { run.talk(about: $0.path) == nil }).map { part in
-                let paths = part.reduce(into: [String]()) { if $0.last != $1.path { $0.append($1.path) } }, id = (run.talks.map(\.id).max() ?? -1) + 1
-                run.talks.append(Talk(id: id, paths: paths))
-                return Solver.Job(talk: id, conflicts: part, choice: choice)
-            }
-            return known + new
+        // Where all of them only don't fit together, that alone is looked at again.
+        solve(run, choice) { self.jobs(for: $0, run, choice, startsOver: !isUnfit) }
+    }
+
+    private func jobs(for resolution: Resolution, _ run: MergeRun, _ choice: AIChoice, startsOver: Bool = true) -> [Solver.Job] {
+        let secrets = SecretRule(settings.neverCommit)
+        // Nobody can write down what a picture should look like, and what is secret isn't shown to anybody.
+        let all = resolution.conflicts.filter { $0.kind != .binary && !secrets.matches($0.path) }, open = all.filter { $0.answer == nil }, asked = open.isEmpty && startsOver ? all : open
+        let known = run.talks.map { talk in Solver.Job(talk: talk.id, conflicts: asked.filter { talk.paths.contains($0.path) }, choice: choice) }.filter { !$0.conflicts.isEmpty }
+        let new = Self.parts(asked.filter { run.talk(about: $0.path) == nil }).map { part in
+            let paths = part.reduce(into: [String]()) { if $0.last != $1.path { $0.append($1.path) } }, id = (run.talks.map(\.id).max() ?? -1) + 1
+            run.talks.append(Talk(id: id, paths: paths))
+            return Solver.Job(talk: id, conflicts: part, choice: choice)
         }
+        return known + new
+    }
+
+    // MARK: And merging it
+    /// How a branch or stage gets into the trunk. nil: it's gone.
+    private func finish(of key: BranchKey) -> Action? {
+        guard let repo = library.repos[key.repo] else { return nil }
+        if repo.apart(key.branch) != nil { return .mergeBack(key.repo, stage: key.branch, cherryPicks: false) }
+        return repo.branch(key.branch).map { .merge(key, $0.method, pushes: repo.remote != nil) }
+    }
+
+    /// Whoever still has something to say about it doesn't want it to be merged yet.
+    private func holdOff(_ key: BranchKey) { if let job = finish(of: key)?.job, case .waiting = model.jobs[job]?.phase { undo(job) } }
+
+    /// Every conflict has an answer and all of it fits together, so it's merged as well. When something new has been pushed meanwhile, that is looked at first.
+    /// `attempt`: agents may push all the time, and at some point it's better to say so.
+    func conclude(_ run: MergeRun, attempt: Int) {
+        let key = run.branch
+        guard settings.runsPlans, !isReadOnly, !isQuitting, model.mergeRuns[key] === run, let resolution = model.resolutions[key] else { return }
+        if case .moved = run.outcome { return goOn(run, attempt) }
+        guard run.outcome == .ended, resolution.isComplete else { return }
+        guard let flaws = resolution.flaws else { return run.review?.problem.map({ Failure($0.title).hasMoved }) == true ? goOn(run, attempt) : () }
+        guard flaws.isEmpty, let action = finish(of: key), model.jobs[action.job]?.isBusy != true else { return }
+        let mark = resolutionMarks[key]
+        self.run(action)
+        guard let task = runs[action.job]?.task else { return }
+        Task {
+            await task.value
+            guard case .failed(let failure) = model.jobs[action.job]?.phase, failure.hasMoved || resolutionMarks[key] != mark || loadingConflicts[key] != nil, attempt < Self.attempts else { return }
+            model.jobs[action.job] = nil
+            goOn(run, attempt)
+        }
+    }
+    private static let attempts = 4
+
+    private func goOn(_ run: MergeRun, _ attempt: Int) {
+        guard attempt < Self.attempts, !isQuitting, !isSolving(run.branch), model.mergeRuns[run.branch] === run else { return }
+        let choice = run.talks.last?.voices.last?.choice ?? model.choice
+        solve(run, choice, attempt: attempt + 1) { self.jobs(for: $0, run, choice, startsOver: false) }
     }
 
     public func tell(_ text: String, about path: String?, of key: BranchKey) {
@@ -101,6 +144,7 @@ extension LiveEngine {
         guard !text.isEmpty, !isQuitting, !isReadOnly, let run = model.mergeRuns[key], !run.isMerged else { return }
         let note = TalkNote(text, about: path, date: surroundings.now()), concerned = path.map { path in run.talk(about: path).map { [$0] } ?? [] } ?? run.talks
         guard !concerned.isEmpty else { return }
+        holdOff(key)
         for index in run.talks.indices where concerned.contains(where: { $0.id == run.talks[index].id }) {
             run.talks[index].notes.append(note)
             run.talks[index].unread.insert(note.id)
@@ -118,8 +162,8 @@ extension LiveEngine {
     func isSolving(_ key: BranchKey) -> Bool { solvers[key]?.isOver == false }
 
     /// `jobs`: what to ask, once the conflicts are there.
-    private func solve(_ run: MergeRun, _ choice: AIChoice, _ jobs: @escaping @MainActor (Resolution) -> [Solver.Job]) {
-        let key = run.branch, last = solvers[key], solver = Solver(self, run)
+    private func solve(_ run: MergeRun, _ choice: AIChoice, attempt: Int = 1, _ jobs: @escaping @MainActor (Resolution) -> [Solver.Job]) {
+        let key = run.branch, last = solvers[key], solver = Solver(self, run, attempt: attempt)
         run.outcome = nil
         if model.mergeRuns[key] !== run { model.mergeRuns[key] = run }
         solvers[key] = solver
@@ -178,6 +222,8 @@ extension Resolution {
             known.remove(at: match)
         }
         by = old.by
+        // They are still needed most likely. But whether all of it fits together has to be looked at again.
+        fixes = old.fixes
         if isResolving, old.phase == .resolving, !conflicts.isEmpty { phase = .resolving }
     }
 }

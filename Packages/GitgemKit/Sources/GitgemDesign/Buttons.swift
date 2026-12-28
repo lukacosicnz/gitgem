@@ -4,16 +4,17 @@ public nonisolated enum ButtonKind: Sendable { case plain, primary, quiet }
 
 /// A button with a label. All buttons are a little lower than AppKit's, so that they fit into rows.
 public struct PushButton: View {
-    private let title: String, kind: ButtonKind, height: CGFloat, grows: Bool, action: () -> Void
-    public init(_ title: String, kind: ButtonKind = .plain, height: CGFloat = 22, grows: Bool = false, action: @escaping () -> Void) {
+    private let title: String, kind: ButtonKind, height: CGFloat, grows: Bool, tone: Tone?, action: () -> Void
+    public init(_ title: String, kind: ButtonKind = .plain, height: CGFloat = 22, grows: Bool = false, tone: Tone? = nil, action: @escaping () -> Void) {
         self.title = title
+        self.tone = tone
         self.kind = kind
         self.height = height
         self.grows = grows
         self.action = action
     }
     public var body: some View {
-        Button(title, action: action).buttonStyle(CapStyle(kind: kind, height: height, corners: .all, grows: grows, padding: kind == .quiet ? 5 : 9))
+        Button(title, action: action).buttonStyle(CapStyle(kind: kind, height: height, corners: .all, grows: grows, padding: kind == .quiet ? 5 : 9, tone: tone, weight: tone == nil ? .medium : .bold))
     }
 }
 
@@ -58,9 +59,10 @@ public struct SplitButton: View {
 /// Shows what is chosen, and a menu to choose something else.
 public struct PopupButton: View {
     @State private var anchor = MenuAnchor()
-    private let title: String, label: String, image: NSImage?, height: CGFloat, isBare: Bool, menu: () -> [MenuEntry]
-    /// `label` says what is being chosen, for VoiceOver. `isBare` leaves out the frame until the pointer is on it.
-    public init(_ title: String, label: String, image: NSImage? = nil, height: CGFloat = 22, isBare: Bool = false, menu: @escaping () -> [MenuEntry]) {
+    private let title: String, label: String, image: NSImage?, height: CGFloat, isBare: Bool, tone: Tone?, menu: () -> [MenuEntry]
+    /// `label` says what is being chosen, for VoiceOver. `isBare` leaves out the frame until the pointer is on it. With a `tone` it looks like the text next to it.
+    public init(_ title: String, label: String, image: NSImage? = nil, height: CGFloat = 22, isBare: Bool = false, tone: Tone? = nil, menu: @escaping () -> [MenuEntry]) {
+        self.tone = tone
         self.title = title
         self.label = label
         self.image = image
@@ -76,7 +78,7 @@ public struct PopupButton: View {
                 IconView(.upDown, size: 8.5, weight: .semibold).foregroundStyle(Palette.secondary)
             }
         }
-        .buttonStyle(CapStyle(kind: isBare ? .quiet : .plain, height: height, corners: .all, padding: 7, tone: Palette.text))
+        .buttonStyle(CapStyle(kind: isBare ? .quiet : .plain, height: height, corners: .all, padding: 7, tone: tone ?? Palette.text, weight: tone == nil ? .medium : .regular))
         .menuAnchor(anchor)
         .accessibilityLabel(label)
         .accessibilityValue(title)
@@ -138,6 +140,7 @@ struct CapStyle: ButtonStyle {
     var grows = false
     var padding: CGFloat = 9
     var tone: Tone?
+    var weight = Font.Weight.medium
     @State private var isHovered = false
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.colorScheme) private var scheme
@@ -146,7 +149,7 @@ struct CapStyle: ButtonStyle {
         let shape = UnevenRoundedRectangle(topLeadingRadius: corners == .trailing ? 0 : Metrics.radius, bottomLeadingRadius: corners == .trailing ? 0 : Metrics.radius,
                                            bottomTrailingRadius: corners == .leading ? 0 : Metrics.radius, topTrailingRadius: corners == .leading ? 0 : Metrics.radius, style: .continuous)
         configuration.label
-            .font(.system(size: Metrics.small, weight: .medium))
+            .font(.system(size: Metrics.small, weight: weight))
             .lineLimit(1)
             .foregroundStyle(ink)
             .padding(.horizontal, padding)

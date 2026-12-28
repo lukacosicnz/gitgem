@@ -62,6 +62,13 @@ public protocol Engine: AnyObject {
     /// The user has seen how it went.
     func forgetRun(of branch: BranchKey)
 
+    // MARK: What commits do
+    /// Asks what the commits from one stage to another change there, and whether that is safe. The answer goes to `model.explanations`.
+    func explain(_ source: DiffSource, from: String, to: String)
+    func stopExplaining(_ source: DiffSource)
+    /// The user has something to say about it. Whoever is at it hears that at once, otherwise somebody is asked again.
+    func tell(_ text: String, about source: DiffSource)
+
     // MARK: Other apps
     /// Opens a file, or the working tree when `path` is nil. `app` nil: the default editor.
     func open(_ path: String?, line: Int?, in checkout: CheckoutID, with app: InstalledApp?)
@@ -74,6 +81,9 @@ public protocol Engine: AnyObject {
 
 extension Engine {
     public func run(_ action: Action, seen: [RepoID: Repo]) { run(action) }
+    public func explain(_ source: DiffSource, from: String, to: String) {}
+    public func stopExplaining(_ source: DiffSource) {}
+    public func tell(_ text: String, about source: DiffSource) {}
 }
 
 public enum HubPage: Hashable, Sendable {

@@ -26,16 +26,14 @@ def branches(c):
     def resolve():
         a.press('fix/conflict')
         a.press('Merge with AI')
-        a.until('Merge is offered', lambda: a.number('Merge #13'))
+        # Nothing else has to be clicked.
+        a.until('merged', lambda: any(l.startswith('AXButton “fix/conflict” “merged') for l in a.tree()))
         a.shot('resolved')
         c(
             'asked with the default model',
             w.asked('resolve') and w.asked('resolve')[0]['model'] is None, [m['model'] for m in w.asked('resolve')]
         )
-        t = '\n'.join(a.tree())
-        c('the answer is shown', 'Value20' in t and '1900' in t)
-        a.press('Merge #13')
-        a.until('merged', lambda: any(l.startswith('AXButton “fix/conflict” “merged') for l in a.tree()))
+        c('and whether it fits', len(w.asked('review')) == 1, len(w.asked('review')))
         c('main and the server agree', api('rev-parse', 'main') == w.remote('shop-api', 'rev-parse', 'main'))
         text = w.read('shop/api/src/App.cs')
         c('both sides are in it', '= 1900' in text and 'Value24' in text and ('partial' in text) and ('<<<<' not in text), text[-300:])

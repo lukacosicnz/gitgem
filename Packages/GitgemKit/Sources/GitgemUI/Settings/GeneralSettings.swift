@@ -14,6 +14,7 @@ struct GeneralSettings: View {
                 SettingsRow("Editor") { AppPopup(label: "Editor", apps: model.editors, choice: model.editor, pick: { model.settings.editor = $0.id }) }
                 SettingsRow("Terminal") { AppPopup(label: "Terminal", apps: model.terminals, choice: model.terminal, pick: { model.settings.terminal = $0.id }) }
                 SettingsRow("AI") { AIPopups() }
+                SettingsRow("AI commands") { ChoicePopup("AI commands", [(true, "Run Automatically"), (false, "Ask First")], selection: $model.settings.runsPlans) }
                 SettingsRow("Commit message") {
                     ChoicePopup("Commit message", [(.ai, "Written by AI"), (.files, "From File Names"), (.last, "Same as Last"), (.blank, "Blank")], selection: $model.settings.message)
                     if model.settings.message == .ai { ModelPopups(labels: ("Commit message model", "Commit message effort"), choice: Binding { model.messageChoice } set: { model.settings.messageChoices[$0.cli] = $0 }) }

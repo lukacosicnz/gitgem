@@ -2,24 +2,24 @@ import GitgemDesign
 import GitgemModel
 import SwiftUI
 
-/// Says something to the tool that solves the conflicts, or has solved them. Return sends it.
+/// Says something to a tool that works on an answer, or has given it. Return sends it.
 struct TalkField: View {
-    @Environment(AppModel.self) private var model
-    let run: MergeRun
-    /// nil: about all files.
-    let path: String?
-    let name: String?
+    /// What it is about. Each has a field of its own, or ⌘Z would bring back what was written about something else.
+    let id: String
+    @Binding var text: String
+    /// The file. nil: about all of it.
+    var name: String?
     let agent: CLIKind
     let leave: () -> Void
+    let tell: (String) -> Void
     @State private var isFocused = false
 
     var body: some View {
-        let desk = RunDesk.of[model], text = desk[draft: run, path], isEmpty = text.allSatisfy(\.isWhitespace), prompt = "Message \(agent.title)" + (name.map { " about \($0)" } ?? "")
+        let isEmpty = text.allSatisfy(\.isWhitespace), prompt = "Message \(agent.title)"
         HStack(alignment: .bottom, spacing: 2) {
-            MessageEditor(text: text, label: prompt, isTitled: false, returnCommits: true, change: { desk[draft: run, path] = $0 }, commit: send, leave: leave, focus: { isFocused = $0 })
+            MessageEditor(text: text, label: prompt + (name.map { " about \($0)" } ?? ""), isTitled: false, returnCommits: true, change: { text = $0 }, commit: send, leave: leave, focus: { isFocused = $0 })
                 .overlay(alignment: .topLeading) { if text.isEmpty { Text(prompt).font(.row).foregroundStyle(Palette.dim).lineLimit(1).padding(.top, MessageEditor.inset).allowsHitTesting(false).accessibilityHidden(true) } }
-                // One of its own for each, or ⌘Z would bring back what was written about another file.
-                .id("\(run.id) \(path ?? "")")
+                .id(id)
             Button(action: send) {
                 IconView(.arrowUp, size: 12, weight: .bold).foregroundStyle(isEmpty ? Palette.secondary : Palette.onAccent).frame(width: 22, height: 22)
                     .background(isEmpty ? Palette.segment : Palette.accent, in: .rect(cornerRadius: 5, style: .continuous)).contentShape(.rect)
@@ -38,8 +38,9 @@ struct TalkField: View {
     }
 
     private func send() {
-        let text = RunDesk.of[model][draft: run, path]
+        let text = text
         guard !text.allSatisfy(\.isWhitespace) else { return }
-        model.tell(text, about: path, run)
+        self.text = ""
+        tell(text)
     }
 }

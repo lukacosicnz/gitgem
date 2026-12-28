@@ -67,11 +67,15 @@ public final class LiveEngine: Engine {
     var isCheckingTools = false
     var plans: [CheckoutID: Task<Void, Never>] = [:]
     var undoPoints: [CheckoutID: UndoPoint] = [:]
+    /// What the commands of each plan wrote so far.
+    var findings: [CheckoutID: [PlanResult]] = [:]
     var loadingModels: [CLIKind: Task<Void, Never>] = [:]
     var loadingConflicts: [BranchKey: Task<Void, Never>] = [:]
     var loadingConflictMarks: [BranchKey: [String]] = [:]
     /// The last one for each branch. It may be done.
     var solvers: [BranchKey: Solver] = [:]
+    /// The last one for each explanation. It may be done.
+    var explainers: [DiffSource: Explainer] = [:]
     /// The commits that `AppModel.resolutions` are about.
     var resolutionMarks: [BranchKey: [String]] = [:]
 
@@ -307,9 +311,10 @@ public final class LiveEngine: Engine {
         loadingModels.values.forEach { $0.cancel() }
         loadingConflicts.values.forEach { $0.cancel() }
         solvers.values.forEach { $0.stop() }
+        explainers.values.forEach { $0.stop() }
         for (id, plan) in plans where model.asks[id]?.phase == .thinking { plan.cancel() }
         for run in runs.values { await run.task?.value }
-        for task in Array(plans.values) + solvers.values.compactMap(\.task) { await task.value }
+        for task in Array(plans.values) + solvers.values.compactMap(\.task) + explainers.values.compactMap(\.task) { await task.value }
         reads.stop()
         scans.stop()
         hubs.stop()

@@ -205,6 +205,8 @@ public struct Failure: Error, Hashable, Sendable, LocalizedError {
     public var isRejection: Bool { title.hasPrefix("Rejected") }
     /// It was cut off, and the server can't be asked whether it has it.
     public var isUnsettled: Bool { title.hasPrefix("Unknown") }
+    /// Somebody else was faster.
+    public var hasMoved: Bool { title.hasSuffix("has moved on") }
 }
 
 /// A question before something that can't be taken back.

@@ -9,7 +9,7 @@ import Testing
     nonisolated private static func conflict(_ id: Int, _ path: String = "a.txt", kind: Conflict.Kind = .lines, _ trunk: String? = nil, pick: Conflict.Pick? = nil) -> Conflict { Conflict(id: id, path: path, line: id * 10, kind: kind, trunk: [trunk ?? "trunk \(id)"], branch: ["branch \(id)"], pick: pick) }
 
     private func world(_ conflicts: [Conflict]) async -> World {
-        let world = World(.make("/w/a", branches: [.make("feat/x", merge: .conflicts(["a.txt"]))]))
+        let world = World(.make("/w/a", branches: [.make("feat/x", merge: .conflicts(["a.txt"]))])) { $0.runsPlans = false }
         world.git.setMerge("feat/x", .conflicts(["a.txt"]))
         world.git.setConflicts("feat/x", Resolution(conflicts: conflicts))
         world.git.setLog("feat/x", in: "/w/a", [Commit(id: "x", title: "Branch side", date: .now)])
@@ -101,7 +101,7 @@ import Testing
         await until("it is done") { world.model.resolutions[key]?.phase == .open }
         #expect(picks(world).suffix(3) == ["5 answer answer 5", "6 answer answer 6", "7 - -"] && world.model.resolutions[key]?.isComplete == false)
 
-        #expect(world.git.script.all.filter { !$0.hasPrefix("commits") } == ["temporaryWorktree refs/heads/feat/x", "removeTemporaryWorktree tree"])
+        #expect(world.git.script.all.filter { !$0.hasPrefix("commits") } == ["temporaryMerge feat/x", "fill feat/x", "removeTemporaryWorktree tree"])
         #expect(world.agents.resolved.allSatisfy { $0.folder == "/w/a/.git/gitgem/tree" && $0.about.contains(/- \d{4}-\d\d-\d\d Branch side/) && $0.about.contains(/Commits on main meanwhile:\n- \d{4}-\d\d-\d\d Trunk side/) })
     }
 
@@ -140,7 +140,7 @@ import Testing
         world.agents.script.fail("resolve", ToolError("Claude Code isn’t signed in"))
         world.engine.resolve(key, with: claude)
         await until("it failed") { world.model.resolutions[key]?.phase == .failed("Claude Code isn’t signed in") }
-        world.git.script.fail("temporaryWorktree", ToolError("fatal: disk is full"))
+        world.git.script.fail("temporaryMerge", ToolError("fatal: disk is full"))
         world.engine.resolve(key, with: claude)
         await until("it failed again") { world.model.resolutions[key]?.phase == .failed("disk is full") }
         #expect(world.git.script.count("removeTemporaryWorktree") == 1)

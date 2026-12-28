@@ -14,6 +14,7 @@ public nonisolated enum Icon: String, Sendable {
     case left = "chevron.left"
     case upDown = "chevron.up.chevron.down"
     case sync = "arrow.triangle.2.circlepath"
+    case copy = "square.on.square"
     case arrowUp = "arrow.up"
     case arrowDown = "arrow.down"
     case arrowRight = "arrow.right"

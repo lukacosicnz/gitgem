@@ -167,7 +167,7 @@ import Testing
     }
 
     @Test func plansAndConflictsGoToTheNextOneToo() async {
-        let world = await three { $0.choices[.claude] = AIChoice(cli: .claude, model: "opus", effort: "high") }, key = BranchKey(RepoID("/w/a"), "feat/x")
+        let world = await three { $0.choices[.claude] = AIChoice(cli: .claude, model: "opus", effort: "high"); $0.runsPlans = false }, key = BranchKey(RepoID("/w/a"), "feat/x")
         world.agents.refuse(.codex, .signedOut(.codex))
         world.agents.setTools([CLI(kind: .codex, version: "1", state: .signedOut)] + CLIKind.usual.dropFirst().map { CLI(kind: $0, version: "1", state: .ready) })
         world.agents.setPlan(Plan(commands: ["git push"]))
@@ -184,7 +184,7 @@ import Testing
 
     /// Whatever the user has set in Codex for their own sessions.
     @Test func nothingIsAskedWithMoreThanHigh() async {
-        let world = await three()
+        let world = await three { $0.runsPlans = false }
         world.agents.setModels(.codex, [AIModel(id: "astra", name: "Astra", efforts: ["low", "medium", "high", "xhigh", "ultra"], defaultEffort: "ultra", isDefault: true)])
         world.engine.loadModels(of: .codex)
         await until("its models are there") { world.model.cli(.codex).models.map(\.id) == ["astra"] }

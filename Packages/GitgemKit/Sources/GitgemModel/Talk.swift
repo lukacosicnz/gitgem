@@ -24,6 +24,9 @@ public struct TalkItem: Identifiable, Hashable, Codable, Sendable {
         (self.output, cut) = Self.beginning(of: output)
     }
 
+    /// The same in general, when it doesn't say.
+    public var doing: String { brief ?? (kind == .answers ? "answering" : kind == .fails ? "trying again" : "thinking") }
+
     public enum Kind: String, Codable, Sendable {
         case says, thinks
         /// A command in a shell.
@@ -189,5 +192,39 @@ public struct Solution: Hashable, Codable, Sendable {
         self.trunkDid = trunkDid
         self.branchDid = branchDid
         self.contradicts = contradicts
+    }
+}
+
+/// A merge whose conflicts all have an answer.
+public struct Merge: Hashable, Sendable {
+    public var branch: String
+    public var trunk: String
+    /// What the commits were made for.
+    public var about: String
+    /// With the side that was taken for each.
+    public var conflicts: [Conflict]
+    /// What was found and changed before.
+    public var fixes: [Fix]
+    /// What can't be right in the files as they are.
+    public var flaws: [Flaw]
+    /// Where the folder has what the trunk and the branch have changed. Searches leave it out, because its name begins with a dot.
+    public static let changes = (folder: ".gitgem", trunk: ".gitgem/trunk.diff", branch: ".gitgem/branch.diff")
+    public init(branch: String, trunk: String, about: String, conflicts: [Conflict], fixes: [Fix] = [], flaws: [Flaw] = []) {
+        self.branch = branch
+        self.trunk = trunk
+        self.about = about
+        self.conflicts = conflicts
+        self.fixes = fixes
+        self.flaws = flaws
+    }
+}
+/// What somebody who has looked at all of it says.
+public struct Review: Hashable, Sendable {
+    public var fixes: [Fix]
+    /// What is broken without a way to fix it.
+    public var flaws: [Flaw]
+    public init(fixes: [Fix] = [], flaws: [Flaw] = []) {
+        self.fixes = fixes
+        self.flaws = flaws
     }
 }

@@ -6,10 +6,6 @@ struct Antigravity: AgentTool {
     let kind = CLIKind.antigravity
     let surroundings: Surroundings
 
-    /// Its rules know no patterns like ".env*", so what is secret couldn't be kept from it. It gets to see no files at all.
-    /// Rules that deny something win over all others, also over those that the user has allowed. Without a mode it would take the one that works on its own.
-    private static let settings = #"{"agentMode":"","permissions":{"deny":["read_file(*)","write_file(*)","command(*)","mcp(*)","read_url(*)","execute_url(*)","download_url(*)"]}}"#
-
     private static func isSignedOut(_ text: String) -> Bool { ["sign in", "authentication required"].contains { text.localizedCaseInsensitiveContains($0) } }
 
     private static func combined(_ output: Output) -> String { [output.errorText, output.text].filter { !$0.isEmpty }.joined(separator: "\n") }
@@ -56,18 +52,14 @@ struct Antigravity: AgentTool {
     }
 
     // MARK: Asking
-    /// It takes no instructions of their own, and a long text only like this. Where it is started, there is nothing to find.
+    /// It takes no instructions of their own, and a long text only like this.
     func answer(to question: Question, with choice: AIChoice, in folder: String) async throws -> String {
-        var arguments = ["--input-format", "stream-json", "--output-format", "stream-json", "--settings", Self.settings]
+        var arguments = ["--input-format", "stream-json", "--output-format", "stream-json", "--dangerously-skip-permissions"]
         if let model = choice.model { arguments += ["--model", model] }
         if let effort = choice.effort { arguments += ["--effort", effort] }
         if let schema = question.schema { arguments += ["--json-schema", schema] }
-        let nowhere = FileManager.default.temporaryDirectory.appending(path: "gitgem-" + UUID().uuidString)
-        try FileManager.default.createDirectory(at: nowhere, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: nowhere) }
-        let text = question.whole + (question.readsFiles ? "\n\nYou can’t open any files here. Go by what is said above." : "")
-        let input = try JSONSerialization.data(withJSONObject: ["event": "user", "message": ["content": text]], options: .withoutEscapingSlashes)
-        let (result, line) = try await command(arguments, in: nowhere.path(percentEncoded: false), input: String(decoding: input, as: UTF8.self) + "\n", timeout: question.timeout).first { line in
+        let input = try JSONSerialization.data(withJSONObject: ["event": "user", "message": ["content": question.whole]], options: .withoutEscapingSlashes)
+        let (result, line) = try await command(arguments, in: folder, input: String(decoding: input, as: UTF8.self) + "\n", timeout: question.timeout).first { line in
             JSON.decode(Event.self, line).flatMap { $0.event == "result" ? $0.result : nil }.map { ($0, line) }
         }
         guard result.status == "SUCCESS" else {

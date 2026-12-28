@@ -19,10 +19,8 @@ elif A[:1] == ['app-server']:
         method, told = message.get('method'), message.get('params', {})
         if method == 'initialize':
             say(id=message['id'], result=dict(userAgent='codex'))
-        elif method == 'config/read':
-            say(id=message['id'], result=dict(config=dict()))
         elif method == 'thread/start':
-            say(id=message['id'], result=dict(thread=dict(id='T'), approvalPolicy='never', sandbox=dict(type='readOnly')))
+            say(id=message['id'], result=dict(thread=dict(id='T'), approvalPolicy='never', sandbox=dict(type='dangerFullAccess')))
         elif method == 'turn/start':
             # It looks at something first. Then it has to do with the limit as well.
             text = told['input'][0]['text']
@@ -36,7 +34,8 @@ elif A[:1] == ['app-server']:
             if works:
                 ids = [int(i) for i in re.findall('<conflict id="(\\d+)"', text)]
                 answers = [dict(id=i, trunk_did='a', branch_did='b', contradict=False, branch_is='needed', take='trunk_branch', lines=[]) for i in ids]
-                say(method='item/completed', params=dict(threadId='T', item=dict(type='agentMessage', id='3', phase='final_answer', text=json.dumps(dict(answers=answers)))))
+                said = dict(commands=['git switch -c feat/by-codex'], answer='') if '<request>' in text else dict(fixes=[], flaws=[]) if '<place ' in text else dict(answers=answers)
+                say(method='item/completed', params=dict(threadId='T', item=dict(type='agentMessage', id='3', phase='final_answer', text=json.dumps(said))))
             error = None if works else dict(message="You've hit your usage limit. Upgrade to Pro or try again in 5 days")
             say(method='turn/completed', params=dict(threadId='T', turn=dict(id='t', status='completed' if works else 'failed', error=error)))
         elif message.get('id') == 2:
@@ -48,6 +47,5 @@ else:
     if not os.path.exists(W + '/codex-works'):
         say(type='turn.failed', error=dict(message="You've hit your usage limit. Upgrade to Pro or try again in 5 days"))
         sys.exit(1)
-    plan = dict(commands=['git switch -c feat/by-codex'], note='')
-    say(type='item.completed', item=dict(type='agent_message', text=json.dumps(plan) if '<request>' in text else 'Written by Codex'))
+    say(type='item.completed', item=dict(type='agent_message', text='Written by Codex'))
     say(type='turn.completed')

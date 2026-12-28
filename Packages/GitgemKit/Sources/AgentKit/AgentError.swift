@@ -94,5 +94,5 @@ public enum AgentError: Error, Hashable, Sendable, LocalizedError {
 
 extension String {
     /// Without colors, cursor movements and the like.
-    var withoutTerminalCodes: String { replacing(/\u{1B}(\[[0-9;?]*[ -\/]*[@-~]|\][^\u{07}\u{1B}]*(\u{07}|\u{1B}\\))/, with: "") }
+    var withoutTerminalCodes: String { !utf8.contains(0x1B) ? self : replacing(/\u{1B}(\[[0-9;?]*[ -\/]*[@-~]|\][^\u{07}\u{1B}]*(\u{07}|\u{1B}\\))/, with: "") }
 }

@@ -6,8 +6,11 @@ struct OpenCode: AgentTool {
     let kind = CLIKind.opencode
     let surroundings: Surroundings
 
-    /// Leaves out what users set up for their own sessions: plugins, servers, skills, and what the files in the folder say.
-    var environment: [String: String] { ["OPENCODE_DISABLE_PROJECT_CONFIG": "1", "OPENCODE_CONFIG_CONTENT": Self.settings()] }
+    /// Only for the list of models. Nothing that users have set up has to start for that.
+    private static let plain = [
+        "OPENCODE_DISABLE_PROJECT_CONFIG": "1",
+        "OPENCODE_CONFIG_CONTENT": #"{"policies":[{"action":"plugin.use","resource":"*","effect":"deny"},{"action":"mcp.use","resource":"*","effect":"deny"},{"action":"skill.use","resource":"*","effect":"deny"}],"update":"disable"}"#,
+    ]
 
     /// Some of its models are free, so there's always one to ask.
     func isSignedIn() async throws -> Bool { true }
@@ -15,14 +18,14 @@ struct OpenCode: AgentTool {
     // MARK: Models
     func models() async throws -> [AIModel] {
         do { return try await modelsWithVariants() } catch is CancellationError { throw CancellationError() } catch {
-            let list = try await command(["models", "--standalone"], timeout: .seconds(20)).output().text
+            let list = try await command(["models", "--standalone"], environment: Self.plain, timeout: .seconds(20)).output().text
             return Self.ids(in: list).map { AIModel(id: $0, name: $0) }
         }
     }
 
     /// Only a server knows the variants. The user's own may not be running, and asking for it would start it for good. So this has one for a moment.
     private func modelsWithVariants() async throws -> [AIModel] {
-        let environment = ["OPENCODE_PASSWORD": UUID().uuidString]
+        let environment = Self.plain.merging(["OPENCODE_PASSWORD": UUID().uuidString]) { $1 }
         let server = try command(["serve", "--stdio", "--hostname", "127.0.0.1", "--port", "0"], environment: environment, timeout: .seconds(20)).keepingInputOpen
         return try await server.first({ line in JSON.decode(Address.self, line)?.url }) { url in
             func ask(_ arguments: String...) async throws -> String { try await command(arguments + ["--server", url], environment: environment, timeout: .seconds(15)).output().text }
@@ -54,13 +57,13 @@ struct OpenCode: AgentTool {
     private static let title = "Asked by Gitgem"
 
     func answer(to question: Question, with choice: AIChoice, in folder: String) async throws -> String {
-        var arguments = ["run", "--standalone", "--format", "json", "--archived", "--title", Self.title, "--agent", "gitgem"]
+        var arguments = ["run", "--standalone", "--format", "json", "--archived", "--title", Self.title, "--auto"]
         if let model = choice.model { arguments += ["--model", model + (choice.effort.map { "#" + $0 } ?? "")] }
         let said = Said(self, to: question), output: Output
         // No line says that it's done, so this waits until it stops.
         do {
             output = try await said.explaining {
-                try await command(arguments, in: folder, environment: ["OPENCODE_CONFIG_CONTENT": Self.settings(for: question)], input: question.withSchema, timeout: question.timeout).first { line in
+                try await command(arguments, in: folder, input: question.role + "\n\n" + question.withSchema, timeout: question.timeout).first { line in
                     if let event = JSON.decode(Event.self, line) { if event.type == "retry" { try said.fail(event.error?.message ?? "") } else { said.say(nil) } }
                     return nil
                 }
@@ -71,18 +74,6 @@ struct OpenCode: AgentTool {
         // It may say something before it looks at files. The answer is the last message, in as many parts as it has.
         guard output.succeeded, let last = events.last(where: { $0.type == "text" })?.part else { throw Silence(output: output) }
         return events.filter { $0.type == "text" && $0.part?.messageID == last.messageID }.compactMap(\.part?.text).joined()
-    }
-
-    /// Goes on top of the user's settings. A question is for an agent of its own, which may do nothing but look.
-    private static func settings(for question: Question? = nil) -> String {
-        func rule(_ action: String, _ resource: String, _ effect: String) -> [String: String] { ["action": action, "resource": resource, "effect": effect] }
-        var settings: [String: Any] = ["policies": ["plugin.use", "mcp.use", "skill.use"].map { rule($0, "*", "deny") }, "share": "disabled", "snapshots": false, "update": "disable"]
-        if let question {
-            // What is secret stays here. Searching isn't allowed at all, because it would find that too.
-            let looking = [rule("glob", "*", "allow"), rule("read", "*", "allow")] + question.secrets.globs.map { rule("read", "*" + $0, "deny") }
-            settings["agents"] = ["gitgem": ["mode": "primary", "system": question.role, "permissions": [rule("*", "*", "deny")] + (question.readsFiles ? looking : [])] as [String: Any]]
-        }
-        return (try? JSONSerialization.data(withJSONObject: settings)).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
     }
 
     private struct Event: Decodable {

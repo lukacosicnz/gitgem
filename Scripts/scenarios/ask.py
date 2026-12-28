@@ -1,10 +1,10 @@
-"""Ask: an AI tool makes a plan, the user looks at it, then it runs."""
+"""Ask: an AI tool answers, or makes a plan. It runs by itself, or the user looks at it first."""
 from lab import *
 
 
 def ask(c):
     w = World('ask')
-    a = App(w, c.log, undoSeconds=0)
+    a = App(w, c.log, undoSeconds=0, runsPlans=False)
     g = lambda *x, **k: w.git('studio/backend', *x, **k)
     there = lambda n: g('rev-parse', '--verify', '-q', n, ok=False)
 
@@ -54,7 +54,7 @@ def ask(c):
         say('run: git switch -c feat/half; git merge no-such-branch; git push')
         a.until('a plan', lambda: a.number('Run 3'))
         a.press('Run 3')
-        a.until('it stops at the second', lambda: any('failed' in l for l in a.tree()))
+        a.until('it stops at the second and says so', lambda: any('failed' in l for l in a.tree()) and a.sees("It didn't work"))
         a.shot('failed')
         c("the third didn't run", w.remote('studio-backend', 'rev-parse', '--verify', '-q', 'feat/half', ok=False) is None)
         a.press('Undo')
@@ -62,14 +62,19 @@ def ask(c):
         a.do('key esc', 'wait 0.3')
     c.step('a plan that fails halfway', fails)
 
-    def forbidden():
-        say('run: rm -rf src; git status')
-        a.until("it's refused", lambda: a.sees('Not allowed'))
-        c("can't be run", not a.number('Run 2'))
-        c('nothing is gone', w.exists('studio/backend/src/App.cs'))
-        a.shot('forbidden')
+    def shell():
+        # Anything runs, here it's looked at first. What it writes comes back, and what it did can be undone.
+        say('look: rm -rf src && echo all gone')
+        a.until('a plan', lambda: a.number('Run'))
+        c('nothing is gone yet', w.exists('studio/backend/src/App.cs'))
+        a.press('Run')
+        a.until('it heard what it wrote', lambda: a.sees('all gone') and a.number('Undo'), 15)
+        c('the files are gone', not w.exists('studio/backend/src/App.cs'))
+        a.shot('shell')
+        a.press('Undo')
+        a.until('they are back', lambda: w.exists('studio/backend/src/App.cs') and len(w.status('studio/backend')) == 4)
         a.do('key esc', 'wait 0.3')
-    c.step("a command that isn't git", forbidden)
+    c.step("a command that isn't git", shell)
 
     def isolated():
         a.press('Ask Claude')
@@ -99,6 +104,38 @@ def ask(c):
         c('no answer comes later', not a.sees('too late” '))
         a.do('key esc', 'wait 0.3')
     c.step('stop thinking', stop)
+
+    def looks():
+        asked = len(w.asked('plan'))
+        a.press('Ask Claude')
+        a.do('wait 0.4', 'key cmd+a', 'type look: git log -1 --format=%s', 'key return')
+        a.until('an answer', lambda: a.sees('The last line is'))
+        c('it saw what the command wrote', a.sees('The last line is ' + g('log', '-1', '--format=%s')), a.tree()[-20:])
+        c('nobody had to look at that first', not a.number('Run') and not a.number('Undo') and len(w.asked('plan')) == asked + 2)
+        a.shot('answer')
+        a.press('Copy')
+        c('the answer is on the clipboard', a.do('clipboard') == ['clipboard: The last line is **' + g('log', '-1', '--format=%s') + '**'], a.do('clipboard'))
+        # The next question takes the place of the last one.
+        a.do('type note: pears', 'key return')
+        a.until('another answer', lambda: a.sees('pears') and not a.sees('The last line is'))
+        c('only that was asked', w.asked('plan')[-1]['request'] == 'note: pears', w.asked('plan')[-1]['request'])
+        a.do('key esc', 'wait 0.3')
+    c.step('a question', looks)
+
+    def by_itself():
+        a.press('Settings')
+        a.do('wait 0.5')
+        a.choose('AI commands', 'Run Automatically')
+        a.do('wait 0.3', 'key cmd+w', 'wait 0.4')
+        a.press('Ask Claude')
+        a.do('wait 0.4', 'key cmd+a', 'type Move my work onto a branch', 'key return')
+        a.until('all ran', lambda: a.number('Done'), 20)
+        a.shot('by-itself')
+        c('the branch is there and pushed', there('feat/by-ai') and there('feat/by-ai') == w.remote('studio-backend', 'rev-parse', '--verify', '-q', 'feat/by-ai', ok=False))
+        c('back on main, clean', g('branch', '--show-current') == 'main' and w.status('studio/backend') == [], w.status('studio/backend'))
+        a.press('Undo')
+        a.until('everything is as before', lambda: len(w.status('studio/backend')) == 4 and there('feat/by-ai') is None and g('branch', '--show-current') == 'main')
+    c.step('without asking first', by_itself)
     c('quits', a.quit() == 0)
 
 
@@ -110,7 +147,7 @@ def tools(c):
     open(w.path + '/bin/agy', 'w').write('#!/bin/sh\n[ "$1" = --version ] && echo 1.5.23 && exit\necho "Error: Please sign in to view available models." >&2\nexit 1\n')
     for name in ('codex', 'agy'):
         os.chmod(w.path + '/bin/' + name, 0o755)
-    a = App(w, c.log, undoSeconds=0, message='files')
+    a = App(w, c.log, undoSeconds=0, message='files', runsPlans=False)
     asked = lambda: len(open(w.path + '/codex.jsonl').readlines()) if os.path.exists(w.path + '/codex.jsonl') else 0
 
     def next_():

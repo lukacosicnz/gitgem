@@ -9,8 +9,9 @@ import Testing
 
     nonisolated private static func conflict(_ id: Int, _ path: String = "a.txt", kind: Conflict.Kind = .lines, _ trunk: String? = nil) -> Conflict { Conflict(id: id, path: path, line: id * 10, kind: kind, trunk: [trunk ?? "trunk \(id)"], branch: ["branch \(id)"]) }
 
+    /// Nothing is merged by itself, so that one can look at the answers.
     private func world(_ conflicts: Conflict..., cache: Cache? = nil) async -> World {
-        let world = World(.make("/w/a", branches: [.make("feat/x", merge: .conflicts(["a.txt"]))]), cache: cache)
+        let world = World(.make("/w/a", branches: [.make("feat/x", merge: .conflicts(["a.txt"]))]), cache: cache) { $0.runsPlans = false }
         world.git.setMerge("feat/x", .conflicts(["a.txt"]))
         world.git.setConflicts("feat/x", Resolution(conflicts: conflicts))
         await world.start()
@@ -86,10 +87,10 @@ import Testing
 
     @Test func whenNobodyCanBeAsked() async throws {
         let world = await world(Self.conflict(1))
-        world.git.script.fail("temporaryWorktree", ToolError("fatal: disk is full"))
+        world.git.script.fail("temporaryMerge", ToolError("fatal: disk is full"))
         await solved(world)
         #expect(try run(world).outcome == .failed("disk is full", detail: "fatal: disk is full") && run(world).talks.map(\.state) == [.failed])
-        world.git.script.fail("temporaryWorktree", nil)
+        world.git.script.fail("temporaryMerge", nil)
         world.model.clis = [CLI(kind: .codex, state: .signedOut)]
         await solved(world)
         if case .failed(let title, _) = try run(world).outcome { #expect(title.contains("Codex")) } else { Issue.record("It wasn’t noticed") }

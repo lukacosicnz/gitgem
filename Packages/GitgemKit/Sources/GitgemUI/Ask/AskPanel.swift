@@ -3,8 +3,8 @@ import GitgemDesign
 import GitgemModel
 import SwiftUI
 
-/// Opens below its icon in the repo bar. One says what should happen, the AI answers with commands, and
-/// nothing runs before one says so. What is in it stays when it is closed; only Cancel and Done empty it.
+/// Opens below its icon in the repo bar. One asks something or says what should happen. The AI answers, or runs the commands
+/// that do it, unless the user wants to see those first. What is in it stays when it is closed; only Cancel and Done empty it.
 struct AskPanel: View {
     @Environment(AppModel.self) private var model
     @Environment(\.closeAsk) private var close
@@ -28,7 +28,7 @@ struct AskPanel: View {
     private var isCurrent: Bool { Self.asked[checkout.id].map { $0 == question } ?? true }
 
     var body: some View {
-        let ask = ask, hasAnswer = !ask.steps.isEmpty || ask.note != nil
+        let ask = ask, hasAnswer = !ask.steps.isEmpty || ask.answer != nil || ask.note != nil
         VStack(spacing: 0) {
             // Everything lines up with the first line of the text, however many there are.
             HStack(alignment: .top, spacing: 9) {
@@ -48,17 +48,22 @@ struct AskPanel: View {
             .padding(.leading, 12)
             .padding(.trailing, 8)
             .padding(.vertical, 8)
-            if hasAnswer, ask.phase != .thinking {
+            if hasAnswer {
                 Hairline()
                 AskAnswer(ask: ask).opacity(isCurrent ? 1 : 0.45)
             }
             if ask.phase != .idle {
                 Hairline()
                 HStack(spacing: 6) {
+                    if ask.phase == .thinking {
+                        Spinner().frame(width: 12)
+                        Text(ask.brief ?? "thinking").font(.small).foregroundStyle(Palette.secondary).lineLimit(1).truncationMode(.middle).padding(.leading, 3)
+                    }
                     Spacer(minLength: 0)
                     buttons(ask)
                 }
-                .padding(.horizontal, 8)
+                .padding(.leading, 12)
+                .padding(.trailing, 8)
                 .padding(.vertical, 7)
             }
         }
@@ -68,7 +73,13 @@ struct AskPanel: View {
         .pageCommands { PageCommands(primary: Command(title: mainTitle, isEnabled: model.fullDiff == nil && ask.phase != .thinking && ask.phase != .running, run: proceed), secondary: Command(title: "Commit", isEnabled: false) {}) }
         .task {
             isTyping = true
-            await moveCursorToEnd()
+            await placeCursor()
+        }
+        .onChange(of: ask.phase) { old, phase in
+            // While something runs, the text field is off and loses the keys.
+            guard old == .thinking || old == .running, phase != .thinking, phase != .running, model.fullDiff == nil else { return }
+            if old == .running { isTyping = true }
+            Task { await placeCursor() }
         }
         .onAppear {
             if ask.phase != .idle, Self.asked[checkout.id] == nil { Self.asked[checkout.id] = question }
@@ -86,7 +97,7 @@ struct AskPanel: View {
                 Task {
                     guard model.fullDiff == nil, ask.phase != .running else { return }
                     isTyping = true
-                    await moveCursorToEnd()
+                    await placeCursor()
                 }
             }
         }
@@ -98,15 +109,12 @@ struct AskPanel: View {
     @ViewBuilder private func buttons(_ ask: Ask) -> some View {
         switch ask.phase {
         case .idle: EmptyView()
-        case .thinking:
-            Spinner()
-            PushButton("Stop", height: 24, action: stop)
         case .ready:
             Button(action: forget) { Text("Cancel").font(.system(size: 12, weight: .medium)).foregroundStyle(Palette.secondary).padding(.horizontal, 9).frame(height: 24).rowBackground() }.buttonStyle(.plain)
             if !ask.steps.isEmpty, isCurrent {
                 SplitButton(ask.steps.count == 1 ? "Run" : "Run \(ask.steps.count)", kind: .primary, height: 24) { run() } menu: { runMenu(ask) }
             }
-        case .running: PushButton("Stop", height: 24, action: stop)
+        case .thinking, .running: PushButton("Stop", height: 24, action: stop)
         case .done, .stopped:
             if ask.canUndo { PushButton("Undo", height: 24) { model.engine?.undoPlan(in: checkout.id) } }
             PushButton("Done", kind: .primary, height: 24, action: forget)
@@ -137,20 +145,21 @@ struct AskPanel: View {
         }
     }
     /// A text field selects everything when it gets the keys or Return is pressed, but what is typed next belongs behind it.
-    private func moveCursorToEnd() async {
+    /// Unless there is an answer: then it's the next question.
+    private func placeCursor() async {
         for _ in 0..<8 {
             try? await Task.sleep(for: .milliseconds(30))
             guard model.fullDiff == nil else { return }
             let editor = (spot.view?.window?.firstResponder as? NSTextView).flatMap { $0.string == ask.prompt ? $0 : nil }
                 ?? NSApp.windows.lazy.filter(\.isKeyWindow).compactMap { $0.firstResponder as? NSTextView }.first { $0.string == ask.prompt }
-            if let editor { return editor.moveToEndOfDocument(nil) }
+            if let editor { return ask.phase == .idle && ask.answer != nil && isCurrent ? editor.selectAll(nil) : editor.moveToEndOfDocument(nil) }
         }
     }
 
     /// Return asks, but not the same thing twice while the answer is there.
     private func send() {
         guard model.fullDiff == nil else { return }
-        Task { await moveCursorToEnd() }
+        Task { await placeCursor() }
         guard !question.prompt.isEmpty, ask.phase != .running, !(isCurrent && [.thinking, .ready].contains(ask.phase)) else { return }
         if ask.phase == .thinking { model.engine?.stopPlan(in: checkout.id) }
         Self.asked[checkout.id] = question
@@ -171,10 +180,7 @@ struct AskPanel: View {
     private func runMenu(_ ask: Ask) -> [MenuEntry] {
         let commands = ask.steps.map(\.command)
         return [MenuEntry("Run", key: .init("\r")) { run() }, MenuEntry("Run in a Worktree") { run(isolated: true) }, .divider,
-                MenuEntry("Copy Commands") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(commands.joined(separator: "\n"), forType: .string)
-                },
+                MenuEntry("Copy Commands") { Clipboard.copy(commands.joined(separator: "\n")) },
                 MenuEntry("Open in Terminal") { model.engine?.openTerminal(in: checkout.id, running: commands.joined(separator: " && ")) }]
     }
 
@@ -212,25 +218,47 @@ struct CloseAskAction {
 }
 extension EnvironmentValues { @Entry var closeAsk = CloseAskAction() }
 
-/// What the AI says, and the commands it wants to run.
-private struct AskAnswer: View {
+/// The commands, how they went, and what the AI says.
+struct AskAnswer: View {
     let ask: Ask
+    private static let end = "end"
     var body: some View {
         ScrollViewReader { scroll in
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    if let note = ask.note {
-                        Text(note).font(.small).foregroundStyle(ask.steps.isEmpty ? Palette.text : Palette.secondary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true).padding(.horizontal, 12).padding(.vertical, 3)
+                    ForEach(Array(ask.steps.enumerated()), id: \.element.id) { index, step in StepRow(step: step, number: index + 1, isRunning: ask.phase == .running || ask.phase == .thinking, isSettled: ask.steps.dropFirst(index + 1).contains { $0.state != .waiting }, width: ask.steps.count > 9 ? 16 : 13) }
+                    Group {
+                        if let answer = ask.answer {
+                            HStack(alignment: .top, spacing: 8) {
+                                Text(Self.styled(answer)).font(.row).lineSpacing(3).foregroundStyle(Palette.text).padding(.vertical, 2).frame(maxWidth: .infinity, alignment: .leading)
+                                CopyButton(answer).padding(.trailing, -4)
+                            }
+                        }
+                        if let note = ask.note { Text(note).font(.small).foregroundStyle(ask.steps.isEmpty && ask.answer == nil ? Palette.text : Palette.secondary) }
                     }
-                    ForEach(Array(ask.steps.enumerated()), id: \.element.id) { index, step in StepRow(step: step, number: index + 1, isRunning: ask.phase == .running, width: ask.steps.count > 9 ? 16 : 13) }
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 3)
+                    .id(Self.end)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.vertical, 5)
             }
             .scrollBounceBehavior(.basedOnSize)
             .frame(maxHeight: 420)
             .fixedSize(horizontal: false, vertical: true)
             .onChange(of: ask.steps.last { $0.state != .waiting }?.id) { _, step in if let step { scroll.scrollTo(step) } }
+            .onChange(of: ask.answer) { _, answer in if answer != nil { scroll.scrollTo(Self.end, anchor: .top) } }
         }
+    }
+
+    /// `code` and **bold**, and lines that begin with "- ". Where a link leads can't be seen, so only its words are left.
+    static func styled(_ answer: String) -> AttributedString {
+        let text = answer.replacing(/(?m)^([ \t]*)[-*] +/) { "\($0.output.1)•\u{2002}" }
+        guard var styled = try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) else { return AttributedString(answer) }
+        styled.link = nil
+        return styled
     }
 }
 
@@ -240,6 +268,8 @@ private struct StepRow: View {
     let number: Int
     /// The plan is, not only this step.
     let isRunning: Bool
+    /// It went on after this one. Why it failed doesn't matter anymore then.
+    let isSettled: Bool
     let width: CGFloat
     private static let height: CGFloat = 19
 
@@ -256,8 +286,8 @@ private struct StepRow: View {
             }
             .frame(width: width, height: Self.height)
             VStack(alignment: .leading, spacing: 0) {
-                CodeLine(text: step.command, height: Self.height).foregroundStyle(step.state == .done ? Palette.secondary : Palette.text)
-                if case .failed(let message) = step.state, !message.isEmpty {
+                CodeLine(text: step.command, height: Self.height).foregroundStyle(step.state == .done || isSettled ? Palette.secondary : Palette.text)
+                if case .failed(let message) = step.state, !message.isEmpty, !isSettled {
                     // What went wrong is at the end of what git writes.
                     Text(message.split(separator: "\n", omittingEmptySubsequences: true).suffix(12).joined(separator: "\n")).font(.tinyCode).foregroundStyle(Palette.secondary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true).padding(.bottom, 4)
                 }
@@ -267,6 +297,7 @@ private struct StepRow: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 2)
         .id(step.id)
+        .help(isSettled && step.hasFailed ? spoken : "")
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(number), \(step.command)")
         .accessibilityValue(spoken)

@@ -87,12 +87,16 @@ struct PromoteDetail: View {
     @ViewBuilder private func changes(in repo: RepoID) -> some View {
         if let line = desk.lines[repo] {
             let range = desk.range(in: repo), stage = range.flatMap { $0.kind == .extras ? model.repos[repo]?.apart(line.stages[$0.stage].name) : nil }
-            if let range, let stage, stage.hasConflicts, !desk.showsChanges, let repo = model.repos[repo] {
-                StageConflicts(repo: repo, stage: stage) { RangeTitle(names: line.names(of: range), changes: nil) }
-            } else if let range {
-                // Commits never change, so there is nothing to read again when the repo does.
-                SourcePane(line.source(of: range, in: repo), revision: 0) { changes in RangeTitle(names: line.names(of: range), changes: changes) } actions: {
-                    if let stage, stage.hasConflicts, let repo = model.repos[repo] { ConflictSwitch(repo: repo, stage: stage) }
+            if let range {
+                let source = line.source(of: range, in: repo), names = line.names(of: range)
+                // Whoever asks what the commits do wants to see the answer, not the files.
+                if let shown = desk.explanation(of: range, in: repo, model), desk.explained.contains(shown.source) {
+                    ExplanationPane(shown: shown, range: range, line: line, repo: repo, desk: desk).id(shown.explaining.id)
+                } else if let stage, stage.hasConflicts, !desk.showsChanges, let repo = model.repos[repo] { StageConflicts(repo: repo, stage: stage) { RangeTitle(names: names, changes: nil) } } else {
+                    // Commits never change, so there is nothing to read again when the repo does.
+                    SourcePane(source, revision: 0) { changes in RangeTitle(names: names, changes: changes) } actions: {
+                        if let stage, stage.hasConflicts, let repo = model.repos[repo] { ConflictSwitch(repo: repo, stage: stage) }
+                    }
                 }
             } else {
                 Image(systemName: Icon.checkmark.rawValue).font(.system(size: 30, weight: .light)).foregroundStyle(Palette.good).accessibilityLabel("Everything Promoted")
@@ -102,7 +106,7 @@ struct PromoteDetail: View {
 }
 
 /// "dev → production  150 files +14,610 −1,380". Leaves out what there is no room for.
-private struct RangeTitle: View {
+struct RangeTitle: View {
     let names: (from: String, to: String)
     let changes: ChangeSet?
     var body: some View {

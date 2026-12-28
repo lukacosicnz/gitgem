@@ -31,6 +31,8 @@ public final class AppModel {
     public var resolutions: [BranchKey: Resolution] = [:]
     /// How the AI came to its answers. Stays until the branch is merged and the user has seen that.
     public var mergeRuns: [BranchKey: MergeRun] = [:]
+    /// What the AI says about commits that could go somewhere. They never change, so that stays true.
+    public var explanations: [DiffSource: Explaining] = [:]
     /// Waits for the user's yes or no.
     public private(set) var question: Question?
     public var confirming: Action? { question?.action }

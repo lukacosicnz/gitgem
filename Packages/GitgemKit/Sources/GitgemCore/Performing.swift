@@ -99,6 +99,7 @@ extension LiveEngine {
                 let resolution = cherryPicks ? nil : run.resolutions[key].flatMap { $0.isComplete && target.trunkMark == repo.trunkMark && run.resolutionMarks[key] == Self.resolutionMark(key, in: target) ? $0 : nil }
                 return short(try await git.mergeBack(stage, in: target, cherryPicks: cherryPicks, resolution: resolution))
             }
+            solved?.result = run.resolutions[key]
             forgetConflicts(of: key)
             // Whoever watched it being solved also wants to see that it's done.
             if let solved {

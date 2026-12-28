@@ -244,9 +244,9 @@ struct Road: Sendable {
     private func base(_ tip: String, _ trunk: String) async throws -> String? { try await turn(in: tip, trunk: trunk, since: trunk)?.commit }
 
     /// What merging a stage back can't decide by itself. It's about what is known here, so nothing is fetched.
-    func conflicts(of stage: String) async throws -> Resolution {
+    func open(_ stage: String) async throws -> (merge: OpenMerge, trunk: String, tip: String) {
         let trunk = try await trunk(), tip = try await known(stage, trunk: trunk)
-        return Resolution(conflicts: try await bench.open(tip, into: trunk, base: base(tip, trunk)).conflicts, trunkTip: trunk, branchTip: tip)
+        return (try await bench.open(tip, into: trunk, base: base(tip, trunk)), trunk, tip)
     }
     /// Only which files it is about, which is a lot faster.
     func clashes(of stage: String, with trunk: String) async throws -> [String] {
@@ -257,7 +257,7 @@ struct Road: Sendable {
     func merging(_ tip: String, of stage: String, into trunk: String, _ resolution: Resolution?) async throws -> String {
         if try await bench.isAncestor(tip, of: trunk) { return trunk }
         let start = try await base(tip, trunk), tree: String
-        if let resolution { tree = try await bench.solve(try await bench.open(tip, into: trunk, base: start), with: resolution) } else {
+        if let resolution { tree = try await bench.solve(try await bench.open(tip, into: trunk, base: start), with: resolution).tree } else {
             let merged = try await bench.merge(trunk, tip, base: start)
             guard merged.isClean else { throw merged.failure }
             tree = merged.tree

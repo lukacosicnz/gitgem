@@ -36,6 +36,16 @@ final class Bench {
         keepOut()
     }()
 
+    /// What this puts on the clipboard. Other tests copy something as well, so theirs is there again before any of them can look.
+    func copied(_ press: () -> Bool?) -> String? {
+        let clipboard = NSPasteboard.general, theirs = clipboard.string(forType: .string)
+        clipboard.clearContents()
+        defer {
+            clipboard.clearContents()
+            if let theirs { clipboard.setString(theirs, forType: .string) }
+        }
+        return press() == true ? clipboard.string(forType: .string) : nil
+    }
     /// Somebody works on this Mac while tests run. An open menu would take their keyboard, and they have something of their own in the clipboard. So
     /// in here nothing can come on screen, whoever asks for it and whenever.
     private static func keepOut() {

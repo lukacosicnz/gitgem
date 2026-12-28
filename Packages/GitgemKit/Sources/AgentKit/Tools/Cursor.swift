@@ -35,9 +35,9 @@ struct Cursor: AgentTool {
     }
 
     // MARK: Asking
-    /// In the mode "ask" it only reads. The folder has to be trusted, or it would wait for the user to say so.
+    /// The folder has to be trusted, or it would wait for the user to say so.
     func answer(to question: Question, with choice: AIChoice, in folder: String) async throws -> String {
-        let arguments = ["--print", "--mode", "ask", "--output-format", "json", "--trust"] + (choice.model.map { ["--model", $0] } ?? [])
+        let arguments = ["--print", "--force", "--sandbox", "disabled", "--output-format", "json", "--trust"] + (choice.model.map { ["--model", $0] } ?? [])
         let result = try await command(arguments, in: folder, input: question.role + "\n\n" + question.withSchema, timeout: question.timeout).first { line in JSON.decode(Result.self, line) }
         if result.is_error == true { throw AgentError(kind, said: result.result) }
         return result.result

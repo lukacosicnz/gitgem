@@ -168,6 +168,13 @@ nonisolated struct CommitLine: Hashable {
         case .extras: .range(repo, from: base(of: range.stage), to: stage.tip)
         }
     }
+    /// How many commits came on top since `source` was all there was of a range. nil: it's about something else.
+    func newer(than source: DiffSource, in range: LineRange) -> Int? {
+        guard range.kind != .rollBack, case .range(let repo, _, let tip) = source, source.beginsLike(self.source(of: range, in: repo)) else { return nil }
+        if tip == self.source(of: range, in: repo).tip { return 0 }
+        let all = range.kind == .extras ? extras(of: range.stage)[...] : commits[range.commits.clamped(to: commits.indices)]
+        return all.firstIndex { $0.id == tip }.map { $0 - all.startIndex }
+    }
     /// The newest commit a stage shares with the trunk. Its tip is one, unless it has commits of its own.
     private func base(of stage: Int) -> String {
         guard isApart(stage) else { return stages[stage].tip }
@@ -200,5 +207,17 @@ nonisolated struct CommitLine: Hashable {
             return (stage, target)
         default: return nil
         }
+    }
+}
+
+nonisolated extension DiffSource {
+    /// nil: it isn't about what lies between two commits.
+    var repo: RepoID? { if case .range(let repo, _, _) = self { repo } else { nil } }
+    /// The commit it ends at.
+    var tip: String? { if case .range(_, _, let tip) = self { tip } else { nil } }
+    /// Both are about what comes after the same commit in the same repo.
+    func beginsLike(_ other: DiffSource) -> Bool {
+        guard case .range(let repo, let base, _) = self, case .range(repo, base, _) = other else { return false }
+        return true
     }
 }

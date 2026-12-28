@@ -151,34 +151,84 @@ extension LiveEngine {
     }
 
     // MARK: Plans
+    /// An answer may take a few looks. After that many it has gone astray.
+    private static let rounds = 8
+
     public func think(in id: CheckoutID) {
         var ask = model.ask(in: id)
-        guard !isQuitting, ask.phase != .thinking, ask.phase != .running, !ask.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        guard let repo = library.repos.values.first(where: { $0.checkouts.contains { $0.id == id } }), let checkout = repo.checkouts.first(where: { $0.id == id }) else { return }
+        guard !isQuitting, ask.phase != .thinking, ask.phase != .running, !ask.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, repo(with: id) != nil else { return }
+        // The AI can do anything while it thinks.
+        if isReadOnly {
+            ask.note = "Read-only"
+            model.asks[id] = ask
+            return
+        }
         ask.phase = .thinking
         ask.steps = []
-        ask.note = nil
-        ask.standIn = nil
+        (ask.answer, ask.note, ask.brief, ask.standIn) = (nil, nil, nil, nil)
         ask.canUndo = false
         model.asks[id] = ask
         undoPoints[id] = nil
-        plans[id] = Task { [ask] in
-            var steps: [String] = [], note: String?
+        findings[id] = nil
+        plans[id] = Task { [ask] in await pursue(ask, in: id) }
+    }
+
+    private func repo(with id: CheckoutID) -> Repo? { library.repos.values.first { $0.checkouts.contains { $0.id == id } } }
+
+    /// Asks, runs what comes back, and asks again for as long as the AI wants to see something.
+    private func pursue(_ ask: Ask, in id: CheckoutID, isolated: Bool = false) async {
+        for round in 1...Self.rounds {
+            var commands: [String] = [], problem: String?
             do {
-                let situation = await git.situation(of: checkout, in: repo)
+                guard let repo = repo(with: id), let checkout = repo.checkouts.first(where: { $0.id == id }) else { throw Failure("Folder is gone") }
+                let situation = await git.situation(of: checkout, in: repo), results = findings[id] ?? []
                 try Task.checkCancellation()
                 let plan = try await hearing(from: ask.choice, choice: settings.choice) { choice in
                     if choice.cli != ask.choice.cli { self.model.asks[id]?.standIn = choice.cli }
-                    return try await self.agents.plan(for: ask.prompt, situation: situation, secrets: self.settings.neverCommit, with: choice, in: id.path)
+                    return try await self.agents.plan(for: ask.prompt, situation: situation, after: results, isLast: round == Self.rounds, with: choice, in: id.path, over: self.listening(in: id))
                 }
-                if let forbidden = plan.commands.first(where: { git.arguments(of: $0) == nil }) { note = "Not allowed: \(forbidden)" } else { (steps, note) = (plan.commands, plan.note) }
-            } catch { note = Task.isCancelled ? nil : Self.note(error) }
-            // Stopping has cleaned up already, and something new may have begun.
+                // Stopping has cleaned up already, and something new may have begun.
+                try Task.checkCancellation()
+                model.asks[id]?.answer = plan.answer
+                commands = plan.commands
+            } catch { problem = Task.isCancelled ? nil : Self.note(error) }
             guard !Task.isCancelled else { return }
-            model.asks[id]?.steps = steps.enumerated().map { Ask.Step(id: $0, command: $1) }
-            model.asks[id]?.note = note
-            model.asks[id]?.phase = steps.isEmpty ? .idle : .ready
+            guard !commands.isEmpty, round < Self.rounds else { return rest(in: id, note: problem ?? (commands.isEmpty ? nil : "No answer after \(Self.rounds) tries")) }
+
+            let first = model.asks[id]?.steps.count ?? 0
+            model.asks[id]?.steps += commands.enumerated().map { Ask.Step(id: first + $0, command: $1) }
+            model.asks[id]?.brief = nil
+            guard commands.allSatisfy(reads) || settings.runsPlans && !isReadOnly else {
+                model.asks[id]?.phase = .ready
+                return
+            }
+            guard await follow(in: id, isolated: isolated) else { return }
         }
+    }
+
+    private func reads(_ command: String) -> Bool { git.arguments(of: command).map(git.isReading) == true }
+    /// Whether the AI has to know what it wrote. Of what isn't known here, only that says how it went.
+    private func tells(_ command: String) -> Bool { git.arguments(of: command).map(git.isReading) ?? true }
+
+    /// What it is doing meanwhile. A line in the panel is enough for that.
+    private func listening(in id: CheckoutID) -> Wire {
+        Wire { [weak self] event in
+            guard case .item(let item) = event else { return }
+            let brief = item.isDone ? nil : item.doing
+            Task { @MainActor in
+                guard let self, let ask = self.model.asks[id], ask.phase == .thinking, ask.brief != brief else { return }
+                self.model.asks[id]?.brief = brief
+            }
+        }
+    }
+
+    /// Nothing more comes. What has changed can be taken back, and is worth being looked at.
+    private func rest(in id: CheckoutID, note: String?) {
+        guard var ask = model.asks[id] else { return }
+        (ask.note, ask.brief) = (note, nil)
+        ask.canUndo = undoPoints[id] != nil
+        ask.phase = !ask.canUndo ? .idle : note == nil ? .done : .stopped
+        model.asks[id] = ask
     }
 
     private static func note(_ error: any Error) -> String {
@@ -187,41 +237,83 @@ extension LiveEngine {
     }
 
     public func runPlan(in id: CheckoutID, isolated: Bool) {
-        guard !isQuitting, let ask = model.asks[id], ask.phase == .ready || ask.phase == .stopped, !ask.steps.isEmpty, let known = library.repos.values.first(where: { $0.checkouts.contains { $0.id == id } }) else { return }
+        guard !isQuitting, let ask = model.asks[id], ask.phase == .ready || ask.phase == .stopped, !ask.steps.isEmpty, repo(with: id) != nil else { return }
         if isReadOnly {
             model.asks[id]?.note = "Read-only"
             return
         }
-        let hadUndo = undoPoints[id] != nil
-        for index in ask.steps.indices { model.asks[id]?.steps[index].state = .waiting }
+        // Once more from the start.
+        if ask.phase == .stopped {
+            for index in ask.steps.indices { model.asks[id]?.steps[index].state = .waiting }
+            findings[id] = nil
+        }
         model.asks[id]?.note = nil
         model.asks[id]?.phase = .running
-        plans[id] = Task {
-            var isWhole = false
-            do {
-                isWhole = try await change(known.id) { repo in
-                    guard let checkout = repo.checkouts.first(where: { $0.id == id }) else { throw Failure("Folder is gone") }
-                    // After a second try, everything goes back to before the first one.
-                    if undoPoints[id] == nil { undoPoints[id] = try await git.remember(repo, checkout) }
-                    return isolated ? try await elsewhere(checkout, in: repo) { try await self.take(ask.steps, for: id, in: $0) } : try await take(ask.steps, for: id, in: id.path)
-                }
-            } catch { if !Task.isCancelled { model.asks[id]?.note = Self.note(error) } }
-            let hasBegun = model.asks[id]?.steps.contains { $0.state != .waiting } == true
-            model.asks[id]?.canUndo = (hadUndo || hasBegun) && undoPoints[id] != nil
-            model.asks[id]?.phase = isWhole ? .done : .stopped
-            if known.remote != nil { expectChecks(in: known.id) }
+        plans[id] = Task { if await follow(in: id, isolated: isolated) { await pursue(ask, in: id, isolated: isolated) } }
+    }
+
+    /// Runs the steps that wait. true: the AI has to know what they wrote. Otherwise nothing more comes.
+    private func follow(in id: CheckoutID, isolated: Bool) async -> Bool {
+        guard let known = repo(with: id), let steps = model.asks[id]?.steps else {
+            rest(in: id, note: "Folder is gone")
+            return false
         }
+        let open = steps.indices.filter { steps[$0].state == .waiting }, tells = open.contains { self.tells(steps[$0].command) }
+        // Whoever only looks doesn't have to wait for anybody, and there is nothing to take back.
+        if open.allSatisfy({ reads(steps[$0].command) }) {
+            do { _ = try await take(open, of: steps, for: id, in: id.path) } catch {
+                if !Task.isCancelled { rest(in: id, note: Self.note(error)) }
+                return false
+            }
+            guard !Task.isCancelled else { return false }
+            model.asks[id]?.steps.removeAll { $0.state == .waiting }
+            model.asks[id]?.phase = .thinking
+            return true
+        }
+
+        model.asks[id]?.phase = .running
+        let hadUndo = undoPoints[id] != nil
+        var isWhole = false
+        do {
+            isWhole = try await change(known.id) { repo in
+                guard let checkout = repo.checkouts.first(where: { $0.id == id }) else { throw Failure("Folder is gone") }
+                // After a second try, everything goes back to before the first one.
+                if undoPoints[id] == nil { undoPoints[id] = try await git.remember(repo, checkout) }
+                return isolated ? try await elsewhere(checkout, in: repo) { try await self.take(open, of: steps, for: id, in: $0) } : try await take(open, of: steps, for: id, in: id.path)
+            }
+        } catch { if !Task.isCancelled { model.asks[id]?.note = Self.note(error) } }
+        let ran = model.asks[id]?.steps ?? [], hasBegun = open.contains { ran.indices.contains($0) && ran[$0].state != .waiting }
+        if !hadUndo, !hasBegun { undoPoints[id] = nil }
+        model.asks[id]?.canUndo = undoPoints[id] != nil
+        if known.remote != nil { expectChecks(in: known.id) }
+        // When one didn't work, there may be another way, or it says why not.
+        let isAsked = isWhole ? tells : open.contains { ran.indices.contains($0) && ran[$0].hasFailed }
+        guard isAsked, !Task.isCancelled, !isQuitting else {
+            model.asks[id]?.phase = isWhole ? .done : .stopped
+            return false
+        }
+        model.asks[id]?.steps.removeAll { $0.state == .waiting }
+        model.asks[id]?.phase = .thinking
+        return true
     }
 
     /// Runs one command after the other until one fails. true: all of them worked.
-    private func take(_ steps: [Ask.Step], for id: CheckoutID, in folder: String) async throws -> Bool {
-        for index in steps.indices {
+    private func take(_ open: [Int], of steps: [Ask.Step], for id: CheckoutID, in folder: String) async throws -> Bool {
+        for index in open {
             try Task.checkCancellation()
-            guard let arguments = git.arguments(of: steps[index].command) else { throw Failure("Not allowed: \(steps[index].command)") }
+            let command = steps[index].command
             model.asks[id]?.steps[index].state = .running
-            do { try await git.run(arguments, in: folder) } catch {
-                let failure = Failure(from: error)
-                model.asks[id]?.steps[index].state = .failed(Task.isCancelled ? "Stopped" : failure.detail.isEmpty ? failure.title : failure.detail)
+            // While the AI is thinking, stopping it ends everything at once, and something new may have begun since.
+            let isLooking = model.asks[id]?.phase == .thinking
+            do {
+                let output = if let arguments = git.arguments(of: command) { try await git.run(arguments, in: folder) } else { try await git.run(inShell: command, in: folder) }
+                if isLooking { try Task.checkCancellation() }
+                findings[id, default: []].append(PlanResult(command, output: output))
+            } catch {
+                if isLooking { try Task.checkCancellation() }
+                let failure = Failure(from: error), text = failure.detail.isEmpty ? failure.title : failure.detail
+                model.asks[id]?.steps[index].state = .failed(Task.isCancelled ? "Stopped" : text)
+                findings[id, default: []].append(PlanResult(command, output: text, hasFailed: true))
                 return false
             }
             model.asks[id]?.steps[index].state = .done
@@ -244,8 +336,10 @@ extension LiveEngine {
     public func stopPlan(in id: CheckoutID) {
         guard let phase = model.asks[id]?.phase, phase == .thinking || phase == .running else { return }
         plans[id]?.cancel()
-        // A command that runs is told to stop, and says itself how that went.
-        if phase == .thinking { model.asks[id]?.phase = .idle }
+        // A command that changes something is told to stop, and says itself how that went.
+        guard phase == .thinking else { return }
+        model.asks[id]?.steps.removeAll { reads($0.command) }
+        rest(in: id, note: nil)
     }
 
     public func undoPlan(in id: CheckoutID) {

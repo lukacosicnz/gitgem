@@ -216,15 +216,44 @@ final class FakeGit: GitService, @unchecked Sendable {
         let words = command.split(separator: " ").map(String.init)
         return ["git", "gh"].contains(words.first) ? words : nil
     }
-    func run(_ arguments: [String], in folder: String) async throws { try await script.call("run", arguments.joined(separator: " ") + " in " + name(folder)) }
+    func isReading(_ arguments: [String]) -> Bool { ["log", "show", "status"].contains(arguments[1]) || arguments.starts(with: ["gh", "pr", "list"]) }
+    func run(_ arguments: [String], in folder: String) async throws -> String {
+        try await script.call("run", arguments.joined(separator: " ") + " in " + name(folder))
+        return "output of " + arguments.joined(separator: " ")
+    }
+    func run(inShell command: String, in folder: String) async throws -> String {
+        try await script.call("shell", command + " in " + name(folder))
+        return "output of " + command
+    }
     func remember(_ repo: Repo, _ checkout: Checkout) async throws -> UndoPoint {
         try await script.call("remember", repo.name)
         return UndoPoint(repo: repo.id, checkout: checkout.id, refs: [:], heads: [:], files: nil)
     }
     func restore(_ point: UndoPoint) async throws { try await script.call("restore", name(point.repo.path)) }
+    private var flaws: [[Flaw]] = []
+    private var fillings: [Resolution] = []
+    /// What can't be right, each time that answers are put into the folder. The last one stays.
+    func setFlaws(_ flaws: [[Flaw]]) { lock.withLock { self.flaws = flaws } }
+    /// What was put there.
+    var filled: [Resolution] { lock.withLock { fillings } }
+    func temporaryMerge(of branch: String, in repo: Repo) async throws -> String {
+        try await script.call("temporaryMerge", branch)
+        return repo.id.path + "/.git/gitgem/tree"
+    }
+    func fill(_ folder: String, with resolution: Resolution, of branch: String, in repo: Repo, neverCommit: [String]) async throws -> [Flaw] {
+        try await script.call("fill", branch)
+        return lock.withLock {
+            fillings.append(resolution)
+            return flaws.count > 1 ? flaws.removeFirst() : flaws.first ?? []
+        }
+    }
     func temporaryWorktree(of repo: RepoID, at ref: String) async throws -> String {
         try await script.call("temporaryWorktree", ref)
         return repo.path + "/.git/gitgem/tree"
+    }
+    func temporaryWorktree(of repo: Repo, after source: DiffSource, neverCommit: [String]) async throws -> String {
+        try await script.call("temporaryWorktree after")
+        return repo.id.path + "/.git/gitgem/tree"
     }
     func removeTemporaryWorktree(_ path: String, of repo: RepoID) async { try? await script.call("removeTemporaryWorktree", name(path)) }
 }
@@ -234,7 +263,9 @@ final class FakeAgents: AgentService, @unchecked Sendable {
     private let lock = NSLock()
     private var tools = [CLI(kind: .claude, version: "2", state: .ready)]
     private var lists: [CLIKind: [AIModel]] = [:]
-    private var plans: Plan = Plan(commands: [])
+    private var plans: [Plan] = [Plan(commands: [])]
+    private var results: [[PlanResult]] = []
+    private var briefs: [String] = []
     private var logs: [SessionLog] = []
     private var digests: [(digest: String, recent: [String], choice: AIChoice)] = []
     private var questions: [(ids: [Int], about: String, folder: String)] = []
@@ -245,6 +276,14 @@ final class FakeAgents: AgentService, @unchecked Sendable {
     private var choices: [AIChoice] = []
     private var wires: [Wire] = []
     private var unanswered: Set<Int> = []
+    private var answers: [Int: [String]] = [:]
+    private var reviews: [Review] = []
+    private var merges: [Merge] = []
+    private var reviewers: [Wire] = []
+    private var explanation = Explanation(risk: .low, reason: "Nothing breaks", changes: ["Orders: they have a date"])
+    private var replies = [Reply("It does")]
+    private var questionsAbout: [(explanation: Explanation, before: [Exchange], said: [String], choice: AIChoice)] = []
+    private var deliveries: [(delivery: Delivery, choice: AIChoice, wire: Wire)] = []
 
     /// What the last ones who were asked about conflicts can say something over.
     var talking: [Wire] { lock.withLock { wires } }
@@ -260,7 +299,13 @@ final class FakeAgents: AgentService, @unchecked Sendable {
 
     func setTools(_ tools: [CLI]) { lock.withLock { self.tools = tools } }
     func setModels(_ kind: CLIKind, _ models: [AIModel]) { lock.withLock { lists[kind] = models } }
-    func setPlan(_ plan: Plan) { lock.withLock { plans = plan } }
+    func setPlan(_ plan: Plan) { setPlans([plan]) }
+    /// One after the other. The last one stays.
+    func setPlans(_ plans: [Plan]) { lock.withLock { self.plans = plans } }
+    /// What each plan was told about the commands before.
+    var told: [[PlanResult]] { lock.withLock { results } }
+    /// What it says it's doing before it answers.
+    func setBrief(_ brief: String) { lock.withLock { briefs = [brief] } }
     func setLogs(_ logs: [SessionLog]) { lock.withLock { self.logs = logs } }
     var messages: [(digest: String, recent: [String], choice: AIChoice)] { lock.withLock { digests } }
     var resolved: [(ids: [Int], about: String, folder: String)] { lock.withLock { questions } }
@@ -286,15 +331,51 @@ final class FakeAgents: AgentService, @unchecked Sendable {
         try await script.call("message", digest.split(separator: "\n").first.map(String.init) ?? "")
         return "Written \(count)"
     }
-    func plan(for prompt: String, situation: String, secrets: [String], with choice: AIChoice, in folder: String) async throws -> Plan {
+    func plan(for prompt: String, situation: String, after results: [PlanResult], isLast: Bool, with choice: AIChoice, in folder: String, over wire: Wire?) async throws -> Plan {
         lock.withLock {
-            hidden.append(secrets)
+            self.results.append(results)
             choices.append(choice)
         }
         try say(choice)
+        for brief in lock.withLock({ briefs }) { wire?.say(TalkItem("1", .runs, "cat x", isDone: false, brief: brief)) }
         try await script.call("plan", prompt + ", " + situation)
-        return lock.withLock { plans }
+        return lock.withLock { plans.count > 1 ? plans.removeFirst() : plans[0] }
     }
+    /// Instead of the usual ones.
+    func setAnswers(_ answers: [Int: [String]]) { lock.withLock { self.answers = answers } }
+    /// One after the other. Without one, all of it fits together.
+    func setReviews(_ reviews: [Review]) { lock.withLock { self.reviews = reviews } }
+    var reviewed: [Merge] { lock.withLock { merges } }
+    func review(_ merge: Merge, secrets: [String], with choice: AIChoice, in folder: String, over wire: Wire) async throws -> Review {
+        lock.withLock {
+            merges.append(merge)
+            reviewers.append(wire)
+        }
+        try say(choice)
+        try await script.call("review")
+        return lock.withLock { reviews.isEmpty ? Review() : reviews.removeFirst() }
+    }
+    func setExplanation(_ explanation: Explanation) { lock.withLock { self.explanation = explanation } }
+    var explained: [(delivery: Delivery, choice: AIChoice, wire: Wire)] { lock.withLock { deliveries } }
+    func explain(_ delivery: Delivery, with choice: AIChoice, in folder: String, over wire: Wire) async throws -> Explanation {
+        lock.withLock { deliveries.append((delivery, choice, wire)) }
+        try say(choice)
+        wire.line().end()
+        try await script.call("explain")
+        return lock.withLock { explanation }
+    }
+    /// One after the other. The last one stays.
+    func setReplies(_ replies: [Reply]) { lock.withLock { self.replies = replies } }
+    var replied: [(explanation: Explanation, before: [Exchange], said: [String], choice: AIChoice)] { lock.withLock { questionsAbout } }
+    func reply(about delivery: Delivery, _ explanation: Explanation, before: [Exchange], with choice: AIChoice, in folder: String, over wire: Wire) async throws -> Reply {
+        let line = wire.line()
+        defer { line.end() }
+        lock.withLock { questionsAbout.append((explanation, before, line.known.map(\.text), choice)) }
+        try say(choice)
+        try await script.call("reply")
+        return lock.withLock { replies.count > 1 ? replies.removeFirst() : replies[0] }
+    }
+    var reviewing: [Wire] { lock.withLock { reviewers } }
     func resolve(_ conflicts: [Conflict], branch: String, trunk: String, about: String, comesBack: Bool, secrets: [String], with choice: AIChoice, in folder: String, over wire: Wire) async throws -> [Int: Solution] {
         lock.withLock {
             wires.append(wire)
@@ -311,8 +392,8 @@ final class FakeAgents: AgentService, @unchecked Sendable {
             let count = wire.count, told = line.known.isEmpty && count == 0 ? "" : ", told \(count)"
             try await script.call("resolve", conflicts.map { "\($0.id)" }.joined(separator: ","))
             guard wire.close(after: count) else { continue }
-            let left = lock.withLock { unanswered }
-            return Dictionary(uniqueKeysWithValues: conflicts.filter { !left.contains($0.id) }.map { ($0.id, Solution(["answer \($0.id)" + told], trunkDid: "kept it", branchDid: "changed it", contradicts: $0.id % 5 == 0)) })
+            let (left, own) = lock.withLock { (unanswered, answers) }
+            return Dictionary(uniqueKeysWithValues: conflicts.filter { !left.contains($0.id) }.map { ($0.id, Solution(own[$0.id] ?? ["answer \($0.id)" + told], trunkDid: "kept it", branchDid: "changed it", contradicts: $0.id % 5 == 0)) })
         }
     }
     func sessions(since: Date, below folders: [String]) async -> [SessionLog] {

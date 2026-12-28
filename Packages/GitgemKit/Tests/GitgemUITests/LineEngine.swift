@@ -52,6 +52,29 @@ final class LineEngine: Engine {
     func resolve(_ branch: BranchKey, with choice: AIChoice) { asked.append("resolve \(branch.branch) \(choice.cli.rawValue)") }
     func stopResolving(_ branch: BranchKey) { asked.append("stop \(branch.branch)") }
     func tell(_ text: String, about path: String?, of branch: BranchKey) { asked.append("tell \(branch.branch) \(path ?? "all"): \(text)") }
+    /// What it says about commits. nil: it's still at it.
+    var explanation: Explanation?
+    var model: AppModel?
+    func explain(_ source: DiffSource, from: String, to: String) {
+        asked.append("explain \(from) \(to)")
+        model?.explanations[source] = explanation.map { Self.explained($0) } ?? Self.explaining()
+    }
+    func stopExplaining(_ source: DiffSource) {
+        asked.append("stop explaining")
+        guard let explaining = model?.explanations[source] else { return }
+        explaining.talk = explaining.talk.ended
+        explaining.isBusy = false
+    }
+    func tell(_ text: String, about source: DiffSource) {
+        asked.append("tell \(text)")
+        model?.explanations[source]?.talk.notes.append(TalkNote(text))
+    }
+    static func explaining() -> Explaining {
+        Explaining(from: "main", to: "dev", start: .now, talk: Talk(id: 0, paths: [], state: .working, voices: [Voice(AIChoice(cli: .claude), start: .now, items: [TalkItem("1", .looks, "Read a.cs", isDone: false, brief: "reading a.cs")])]))
+    }
+    static func explained(_ explanation: Explanation) -> Explaining {
+        Explaining(from: "main", to: "dev", start: .now - 62, talk: Talk(id: 0, paths: [], state: .done, voices: [Voice(AIChoice(cli: .claude), start: .now - 62, end: .now, items: [TalkItem("1", .looks, "Read a.cs", output: "x")])]), result: explanation)
+    }
     func forgetRun(of branch: BranchKey) { asked.append("forget \(branch.branch)") }
     func open(_ path: String?, line: Int?, in checkout: CheckoutID, with app: InstalledApp?) {}
     func openTerminal(in checkout: CheckoutID, running command: String?) {}

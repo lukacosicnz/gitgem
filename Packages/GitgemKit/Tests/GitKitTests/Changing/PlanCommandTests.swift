@@ -8,6 +8,9 @@ import Testing
 struct PlanCommandTests {
     private func arguments(_ command: String) -> [String]? { GitClient().arguments(of: command) }
 
+    @Test(arguments: [("git log -5", true), ("git show HEAD:README.md", true), ("gh pr view 3", true), ("git config user.name", true), ("git branch", false), ("git fetch", false), ("git config user.name x", false), ("gh pr create --fill", false)])
+    func someOnlyShow(_ command: String, reads: Bool) throws { #expect(GitClient().isReading(try #require(arguments(command))) == reads) }
+
     // MARK: Words
 
     @Test(arguments: [

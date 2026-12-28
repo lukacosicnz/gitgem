@@ -4,7 +4,7 @@ import SwiftUI
 
 /// How far the conflicts are solved that keep a stage from being merged back.
 enum Solving: Equatable {
-    /// Nobody has said yet what belongs there.
+    /// Nobody has said yet what belongs there, or the answers don't work together.
     case open
     case resolving(done: Int, all: Int)
     /// The rest is something only the user can decide, like which picture to take.
@@ -24,7 +24,8 @@ enum Solving: Equatable {
             let conflicts = resolution?.conflicts ?? []
             self = .resolving(done: conflicts.count { $0.answer != nil && run?.talk(about: $0.path)?.isBusy != true }, all: conflicts.count)
         } else if resolution?.isComplete == true {
-            self = .solved
+            // As long as something in it can't be right, somebody has to look at it once more.
+            self = resolution?.flaws?.isEmpty == false || resolution?.flaws == nil && run?.review?.problem != nil ? .open : .solved
         } else if let resolution, let run, !run.talks.isEmpty, resolution.conflicts.allSatisfy({ $0.pick != nil || $0.answer != nil || run.talk(about: $0.path) == nil }), !run.hasMoved {
             self = .yours
         } else { self = .open }
@@ -61,7 +62,7 @@ struct SolvingStatus: View {
 }
 
 extension AppModel {
-    /// Has the AI solve what git can't. Its answers show up next to the conflicts, and nothing is merged before the user says so.
+    /// Has the AI solve what git can't. Its answers show up next to the conflicts, and then it's merged, unless something in it is left to the user.
     func solve(_ key: BranchKey, with choice: AIChoice? = nil) {
         let desk = PromoteDesk.of[self]
         mergeRuns[key].map(RunDesk.of[self].open)

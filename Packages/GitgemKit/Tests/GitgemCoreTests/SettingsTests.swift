@@ -149,7 +149,7 @@ import Testing
     }
 
     @Test func quittingWaitsForAPlan() async {
-        let world = World(.make("/w/a"))
+        let world = World(.make("/w/a")) { $0.runsPlans = false }
         world.agents.setPlan(Plan(commands: ["git one"]))
         await world.start()
         world.model.asks[main] = Ask(prompt: "x", choice: AIChoice(cli: .claude))
@@ -197,7 +197,11 @@ import Testing
         #expect(world.model.resolutions[BranchKey(a, "feat/x")]?.phase == .failed("Read-only"))
         world.model.asks[main] = Ask(prompt: "push", choice: AIChoice(cli: .claude))
         world.engine.think(in: main)
-        await until("there is a plan") { world.model.asks[main]?.phase == .ready }
+        #expect(world.model.asks[main]?.note == "Read-only" && world.model.asks[main]?.phase == .idle)
+        // Not even one that is there already.
+        world.model.asks[main]?.steps = [Ask.Step(id: 0, command: "git push")]
+        world.model.asks[main]?.phase = .ready
+        world.model.asks[main]?.note = nil
         world.engine.runPlan(in: main, isolated: false)
         #expect(world.model.asks[main]?.note == "Read-only" && world.model.asks[main]?.phase == .ready)
 

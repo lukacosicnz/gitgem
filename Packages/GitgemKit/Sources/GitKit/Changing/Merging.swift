@@ -151,7 +151,7 @@ private extension StringProtocol {
 extension Workbench {
     /// The files that come out when a branch is merged into the trunk, with an answer for each conflict.
     func combined(_ tip: String, into trunk: String, _ resolution: Resolution?) async throws -> String {
-        if let resolution { return try await solve(try await open(tip, into: trunk), with: resolution) }
+        if let resolution { return try await solve(try await open(tip, into: trunk), with: resolution).tree }
         let merged = try await merge(trunk, tip)
         guard merged.isClean else { throw merged.failure }
         return merged.tree

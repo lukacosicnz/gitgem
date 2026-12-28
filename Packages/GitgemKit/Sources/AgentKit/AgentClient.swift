@@ -4,7 +4,8 @@ import ProcessKit
 
 /// Codex, Claude Code, Antigravity, Cursor and OpenCode, through the command line tools the user has installed.
 ///
-/// They only ever answer. How each is started makes sure that it can't change a file or run a command that does. Errors are `AgentError`.
+/// They run as they are installed, with every permission. Nothing here keeps them from changing something, so each question has to say what it is about.
+/// Errors are `AgentError`.
 public struct AgentClient: AgentService {
     private let surroundings: Surroundings
     private let reader = LogReader()
@@ -65,20 +66,21 @@ public struct AgentClient: AgentService {
         }
     }
 
-    public func plan(for prompt: String, situation: String, secrets: [String], with choice: AIChoice, in folder: String) async throws -> Plan {
+    public func plan(for prompt: String, situation: String, after results: [PlanResult] = [], isLast: Bool = false, with choice: AIChoice, in folder: String, over wire: Wire? = nil) async throws -> Plan {
         try await ask(choice.cli) { tool in
-            let question = PlanQuestion.question(for: prompt, situation: situation, secrets: Secrets(patterns: secrets), in: folder)
-            guard let plan = try await tool.ask(question, for: PlanQuestion.Answer.self, with: choice, in: folder).plan else { throw AgentError.unusable(choice.cli) }
+            let question = PlanQuestion.question(for: prompt, situation: situation, after: results, isLast: isLast, in: folder), line = wire?.line()
+            defer { line?.end() }
+            guard let plan = try await tool.ask(question, for: PlanQuestion.Answer.self, with: choice, in: folder, over: line).plan else { throw AgentError.unusable(choice.cli) }
             return plan
         }
     }
 
     /// Files that are secret or aren't text have no answer. Neither has a conflict that the tool left out twice, or that was in a question that failed while others worked.
     public func resolve(_ conflicts: [Conflict], branch: String, trunk: String, about: String, comesBack: Bool, secrets: [String], with choice: AIChoice, in folder: String, over wire: Wire) async throws -> [Int: Solution] {
-        let secrets = Secrets(patterns: secrets), asked = conflicts.filter { $0.kind != .binary && !secrets.contains($0.path) }
+        let secrets = SecretRule(secrets), asked = conflicts.filter { $0.kind != .binary && !secrets.matches($0.path) }
         guard !asked.isEmpty else { return [:] }
         return try await ask(choice.cli) { tool in
-            var question = ConflictQuestion(branch: branch, trunk: trunk, about: about, comesBack: comesBack, folder: folder, secrets: secrets), all = Answers(), round = 0, again: Set<Int> = []
+            var question = ConflictQuestion(branch: branch, trunk: trunk, about: about, comesBack: comesBack, folder: folder), all = Answers(), round = 0, again: Set<Int> = []
             while all.problem == nil {
                 // Once more for what is missing or doubtful, and as often as the user has something to say that wasn't considered.
                 let count = wire.count, open = asked.filter { conflict in
@@ -107,6 +109,58 @@ public struct AgentClient: AgentService {
             // What is missing shows by itself, but not why.
             if let problem = all.problem { wire.say(TalkItem(UUID().uuidString, .fails, AgentError(choice.cli, problem).errorDescription ?? "")) }
             return all.answers
+        }
+    }
+
+    public func review(_ merge: Merge, secrets: [String], with choice: AIChoice, in folder: String, over wire: Wire) async throws -> Review {
+        try await ask(choice.cli) { tool in
+            var question = ReviewQuestion(merge: merge, secrets: SecretRule(secrets)), all = Review()
+            question.hasChanges = [Merge.changes.trunk, Merge.changes.branch].allSatisfy { FileManager.default.fileExists(atPath: folder + "/" + $0) }
+            // Once more for what it couldn't copy right.
+            for _ in 0..<2 {
+                let line = wire.line()
+                defer { line.end() }
+                let (review, misfits) = try await tool.ask(question.question, for: ReviewQuestion.Answer.self, with: choice, in: folder, over: line).review(in: folder, question.secrets)
+                all.fixes += review.fixes.filter { new in !all.fixes.contains { $0.path == new.path && $0.line < new.line + new.old.count && new.line < $0.line + $0.old.count } }
+                all.flaws = review.flaws
+                question.misfits = misfits
+                if misfits.isEmpty { return all }
+                try Task.checkCancellation()
+            }
+            // It knows that something is wrong there, so that can't be passed over.
+            all.flaws += question.misfits.map { Flaw(path: $0.path, text: $0.why) }
+            return all
+        }
+    }
+
+    public func explain(_ delivery: Delivery, with choice: AIChoice, in folder: String, over wire: Wire) async throws -> Explanation {
+        try await ask(choice.cli) { tool in
+            try await untilHeard(over: wire) { line in
+                let question = ExplanationQuestion(delivery: delivery, notes: line.known.map(\.text)).question
+                guard let explanation = try await tool.ask(question, for: ExplanationQuestion.Answer.self, with: choice, in: folder, over: line).explanation(in: folder) else { throw AgentError.unusable(choice.cli) }
+                return explanation
+            }
+        }
+    }
+
+    public func reply(about delivery: Delivery, _ explanation: Explanation, before: [Exchange], with choice: AIChoice, in folder: String, over wire: Wire) async throws -> Reply {
+        try await ask(choice.cli) { tool in
+            try await untilHeard(over: wire) { line in
+                let question = ExplanationQuestion(delivery: delivery, notes: line.known.map(\.text)).answering(explanation, before: before)
+                guard let reply = try await tool.ask(question, for: ExplanationQuestion.Answer.self, with: choice, in: folder, over: line).reply(in: folder) else { throw AgentError.unusable(choice.cli) }
+                return reply
+            }
+        }
+    }
+
+    /// Not every tool takes something in while it's at it. What it hasn't read by the end belongs into another question.
+    private func untilHeard<Answer>(over wire: Wire, _ ask: (Wire.Line) async throws -> Answer) async throws -> Answer {
+        while true {
+            let line = wire.line()
+            defer { line.end() }
+            let answer = try await ask(line)
+            try Task.checkCancellation()
+            if wire.close(after: line.considered) { return answer }
         }
     }
 

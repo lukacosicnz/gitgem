@@ -14,10 +14,15 @@ public final class MergeRun: Identifiable {
     public var found: Date?
     public var counts: [String: Int]
     public var talks: [Talk]
+    /// Whoever looks at all of it together, once every conflict has an answer. It's about no file in particular.
+    public var review: Talk?
     /// nil: it is still going on.
     public var outcome: Outcome?
+    /// What was merged. There are no conflicts to look at anymore by then.
+    public var result: Resolution?
 
-    public init(_ branch: BranchKey, trunk: String, start: Date, id: UUID = UUID(), found: Date? = nil, counts: [String: Int] = [:], talks: [Talk] = [], outcome: Outcome? = nil) {
+    public init(_ branch: BranchKey, trunk: String, start: Date, id: UUID = UUID(), found: Date? = nil, counts: [String: Int] = [:], talks: [Talk] = [], review: Talk? = nil, outcome: Outcome? = nil) {
+        self.review = review
         self.id = id
         self.branch = branch
         self.trunk = trunk
@@ -110,8 +115,7 @@ public struct Talk: Identifiable, Hashable, Codable, Sendable {
     /// "reading Price.swift": what it does at the moment.
     public var brief: String? {
         guard state == .working else { return nil }
-        let item = voices.last?.items.last { !$0.isDone }
-        return item?.brief ?? (item?.kind == .answers ? "answering" : item?.kind == .fails ? "trying again" : "thinking")
+        return voices.last?.items.last { !$0.isDone }?.doing ?? "thinking"
     }
     public var isBusy: Bool { state == .waiting || state == .working }
 }
@@ -177,6 +181,9 @@ public struct SavedRun: Codable, Sendable {
     public var talks: [Talk]
     public var outcome: MergeRun.Outcome
     public var conflicts: [Conflict]
+    public var review: Talk?
+    public var fixes: [Fix]?
+    public var flaws: [Flaw]?
     public var by: String?
     /// The commits that the conflicts are between.
     public var mark: [String]?
@@ -187,10 +194,11 @@ public struct SavedRun: Codable, Sendable {
         outcome = run.outcome ?? .stopped
         talks = run.talks.map(\.ended)
         conflicts = resolution?.conflicts ?? []
+        (review, fixes, flaws) = (run.review?.ended, resolution?.fixes, resolution?.flaws)
         by = resolution?.by
     }
-    @MainActor public var run: MergeRun { MergeRun(branch, trunk: trunk, start: start, id: id, found: found, counts: counts, talks: talks, outcome: outcome) }
-    public var resolution: Resolution { Resolution(conflicts: conflicts, by: by) }
+    @MainActor public var run: MergeRun { MergeRun(branch, trunk: trunk, start: start, id: id, found: found, counts: counts, talks: talks, review: review, outcome: outcome) }
+    public var resolution: Resolution { Resolution(conflicts: conflicts, by: by, fixes: fixes ?? [], flaws: flaws) }
 }
 
 extension Talk {

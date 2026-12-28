@@ -13,6 +13,7 @@ final class DemoEngine: Engine {
     private var tasks: [JobID: Task<Void, Never>] = [:]
     private var plans: [CheckoutID: Task<Void, Never>] = [:]
     private var solving: [BranchKey: Task<Void, Never>] = [:]
+    var explainers: [DiffSource: Task<Void, Never>] = [:]
 
     init(_ model: AppModel) {
         self.model = model
@@ -276,6 +277,7 @@ final class DemoEngine: Engine {
         case .mergeBack(let repo, let stage, _), .dropExtra(let repo, let stage):
             guard let index = model.repos[repo]?.stages.firstIndex(where: { $0.name == stage }) else { return }
             let key = BranchKey(repo, stage)
+            if case .mergeBack(_, _, false) = action { model.mergeRuns[key]?.result = model.resolutions[key] }
             if case .mergeBack(_, _, false) = action { model.mergeRuns[key]?.outcome = .merged(.now, commit: result(action)) } else { model.mergeRuns[key] = nil }
             model.resolutions[key] = nil
             model.repos[repo]!.stages[index].extra = 0
@@ -300,9 +302,16 @@ final class DemoEngine: Engine {
         plans[checkout] = Task {
             try? await Task.sleep(for: .seconds(1.6 * pace))
             guard !Task.isCancelled else { return }
+            let prompt = model.asks[checkout]?.prompt ?? ""
+            if prompt.lowercased().hasPrefix("what") {
+                model.asks[checkout]?.answer = "It generates images and videos through several AI providers and bills them by credits.\n\n- `src`: the API with quotes and prices, and the worker that runs the generations\n- `tests`: unit tests for both\n\nTo start it, run `docker compose up`."
+                model.asks[checkout]?.phase = .idle
+                return
+            }
             let commands = ["git switch -c feat/v3-prices", "git add -A", "git commit -m \"Quote generations with v3 prices\"", "git push -u origin feat/v3-prices", "git switch main"]
             model.asks[checkout]?.steps = commands.enumerated().map { Ask.Step(id: $0, command: $1) }
             model.asks[checkout]?.phase = .ready
+            if model.settings.runsPlans { runPlan(in: checkout, isolated: false) }
         }
     }
     func runPlan(in checkout: CheckoutID, isolated: Bool) {
@@ -333,8 +342,14 @@ final class DemoEngine: Engine {
                       answer: ["  const session = await createSession(cart, {", "    currency: visitor.currency,", "    returnUrl: site.returnUrl,", "  })", "  if (!session.url) throw new CheckoutError(\"No session\")"]),
         DemoData.Card(name: "src/config.ts", line: 8, trunk: ["export const api = \"https://api.parables.app\"", "export const timeout = 20_000"], branch: ["export const api = \"https://dev-api.parables.app\"", "export const timeout = 10_000"],
                       answer: ["export const api = \"https://api.parables.app\"", "export const timeout = 20_000"]),
+        DemoData.Card(name: "src/lib/price.ts", line: 10,
+                      trunk: ["/** The most it may cost, which is what gets approved. */", "/** What the way around would cost, including its own detours. */", "export type Price = { cost: number; most: number; detour?: number }"],
+                      branch: ["/** The most it may cost, which is what gets approved. */", "/** The most its own server may charge when it takes a detour. */", "export type Price = { cost: number; most: number; detour?: number }", "", "/** The same, when it is more than what the button shows. */", "export const hidden = (price: Price) => (price.detour ?? 0) > price.most ? price.detour : undefined"],
+                      answer: ["/** The most it may cost, which is what gets approved. */", "/** What the way around would cost, including its own detours. */", "export type Price = { cost: number; most: number; detour?: number }", "", "/** The detour, when it costs more than the button shows. */", "export const hidden = (price: Price) => (price.detour ?? 0) > price.most ? price.detour : undefined"]),
+        DemoData.Card(name: "src/lib/price.ts", line: 48, trunk: ["  const limit = 80"], branch: ["  const limit = 50"], answer: ["  const limit = 80"]),
+        DemoData.Card(name: "src/lib/price.ts", line: 96, trunk: ["  return round(total, visitor.currency)"], branch: ["  return round(total) + shipping(cart)"], answer: ["  return round(total + shipping(cart), visitor.currency)"]),
     ]]
-    static func answer(to path: String, of key: BranchKey) -> [String]? { stageCards.first { key.repo.path.hasSuffix("/" + $0.key.dropLast(key.branch.count + 1)) }?.value.first { $0.name == path }?.answer }
+    static func answer(to path: String, at line: Int, of key: BranchKey) -> [String]? { stageCards.first { key.repo.path.hasSuffix("/" + $0.key.dropLast(key.branch.count + 1)) }?.value.first { $0.name == path && $0.line == line }?.answer }
     private func cards(_ key: BranchKey) -> [DemoData.Card] { info(key.repo).flatMap { Self.stageCards[$0.path + " " + key.branch] } ?? info(key.repo)?.branches?.first { $0.name == key.branch }?.cards ?? [] }
     func loadConflicts(of key: BranchKey) {
         guard model.resolutions[key] == nil, !cards(key).isEmpty else { return }
@@ -362,9 +377,27 @@ final class DemoEngine: Engine {
         solving[key] = Task {
             await withTaskGroup(of: Void.self) { group in for id in talks { group.addTask { await self.answer(run, id, choice) } } }
             guard !Task.isCancelled else { return }
+            await review(run, choice)
+            guard !Task.isCancelled else { return }
             run.outcome = .ended
             model.resolutions[key]?.phase = .open
+            guard model.settings.runsPlans, model.resolutions[key]?.isComplete == true, let repo = model.repos[key.repo] else { return }
+            model.request(repo.stages.contains { $0.name == key.branch } ? .mergeBack(key.repo, stage: key.branch, cherryPicks: false) : .merge(key, .merge, pushes: true))
         }
+    }
+
+    /// Whether the answers fit together.
+    private func review(_ run: MergeRun, _ choice: AIChoice) async {
+        let item = TalkItem("a", .runs, "rg -n \"createSession\\(\" src", output: "src/lib/checkout.ts:41:  const session = await createSession(cart, {\nsrc/lib/session.ts:3:export async function createSession(cart: Cart, options: Options) {", brief: "running rg")
+        var begun = item
+        (begun.isDone, begun.output) = (false, "")
+        run.review = Talk(id: -1, paths: [], state: .working, voices: [Voice(choice, start: .now, items: [begun])])
+        try? await Task.sleep(for: .seconds(2 * pace))
+        guard !Task.isCancelled else { return }
+        run.review?.voices[0].items = [item, TalkItem("answers", .answers, "all of it fits together")]
+        run.review?.voices[0].end = .now
+        run.review?.state = .done
+        model.resolutions[run.branch]?.flaws = []
     }
 
     private func answer(_ run: MergeRun, _ id: Talk.ID, _ choice: AIChoice) async {

@@ -509,38 +509,55 @@ struct NextStepTests {
     }
 }
 
-struct ConflictSideTests {
+struct MergedLineTests {
     @Test func allSidesLoseTheSameIndentation() {
-        let conflict = Conflict(id: 3, path: "a.cs", line: 1, trunk: ["\t\t\tone", "", "\t\t\t\ttwo"], branch: ["            three"], answer: ["\t\t\tone"])
-        let sides = ConflictSide.all(of: conflict, trunk: "main", by: "Claude")
-        #expect(sides.map(\.title) == ["main", "branch", "Claude"])
-        #expect(sides[0].lines == ["    one", "", "        two"])
-        #expect(sides[1].lines == ["    three"])
-        #expect(Set(sides.map(\.id)).count == 3)
-    }
-
-    @Test func littleIndentationStays() {
-        let sides = ConflictSide.all(of: Conflict(id: 0, path: "a", line: 1, trunk: ["  a"], branch: ["b"]), trunk: "main", by: "Claude")
-        #expect(sides.map(\.lines) == [["  a"], ["b"]])
+        let shown = Conflict(id: 3, path: "a.cs", line: 1, trunk: ["\t\t\tone\r", "", "\t\t\t\ttwo"], branch: ["            three"], answer: ["\t\t\tone"]).shown
+        #expect(shown.trunk == ["    one", "", "        two"] && shown.branch == ["    three"] && shown.answer == ["    one"])
+        // A little stays.
+        let small = Conflict(id: 0, path: "a", line: 1, trunk: ["  a"], branch: ["b"]).shown
+        #expect(small.trunk == ["  a"] && small.branch == ["b"])
     }
 
     @Test func minifiedCodeIsCut() {
-        let sides = ConflictSide.all(of: Conflict(id: 0, path: "a.js", line: 1, trunk: [String(repeating: "x", count: 200_000)], branch: [String(repeating: "y", count: 1500)]), trunk: "main", by: "Claude")
-        #expect(sides[0].lines[0].count == 601 && sides[0].lines[0].hasSuffix("…"))
-        #expect(sides[1].lines[0].count == 1500)
+        let shown = Conflict(id: 0, path: "a.js", line: 1, trunk: [String(repeating: "x", count: 200_000)], branch: [String(repeating: "y", count: 1500)]).shown
+        #expect(shown.trunk[0].count == 601 && shown.trunk[0].hasSuffix("…") && shown.branch[0].count == 1500)
     }
 
-    @Test(arguments: [(Conflict.Kind.lines, ["nothing", "nothing"]), (.binary, ["binary", "binary"]), (.deletedInTrunk, ["deleted", "nothing"]), (.deletedOnBranch, ["nothing", "deleted"])])
-    func emptySidesSayWhy(kind: Conflict.Kind, words: [String]) {
-        #expect(ConflictSide.all(of: Conflict(id: 0, path: "a", line: 1, kind: kind, trunk: [], branch: []), trunk: "main", by: "Claude").map(\.none) == words)
+    /// "+ dev x": whose line it is, and whether it came or went.
+    private func texts(_ conflict: Conflict) -> [String] {
+        MergedLine.all(of: conflict).map { line in
+            let text = [Conflict.Pick.trunk: conflict.trunk, .branch: conflict.branch, .answer: conflict.answer ?? []][line.source]![line.index]
+            return [line.kind == .added ? "+" : line.kind == .gone ? "-" : nil, line.owner.map { "\($0)" }, text].compactMap(\.self).joined(separator: " ")
+        }
+    }
+    private func conflict(_ trunk: [String], _ branch: [String], base: [String] = [], answer: [String]? = nil, pick: Conflict.Pick? = nil) -> Conflict { Conflict(id: 0, path: "a", line: 1, trunk: trunk, branch: branch, base: base, answer: answer, pick: pick ?? answer.map { _ in .answer }) }
+
+    @Test func eachLineIsThereOnce() {
+        #expect(texts(conflict(["a", "m"], ["a", "d", "e"], answer: ["a", "m", "x", "e"])) == ["a", "- branch d", "m", "+ answer x", "+ branch e"])
+        // What a side has taken away is gone, but what the branch merely still has from before is not missed by anybody.
+        #expect(texts(conflict(["new"], ["old", "d"], base: ["old"], answer: ["new", "d"])) == ["new", "+ branch d"])
+        #expect(texts(conflict(["m"], ["d"], pick: .branch)) == ["- trunk m", "+ branch d"])
+        #expect(texts(conflict(["m"], ["d"], pick: .trunk)) == ["- branch d", "m"])
+        // Another indentation is no other line, and an empty one belongs to nobody.
+        #expect(texts(conflict(["m"], ["  d"], answer: ["m", "", "    d"])) == ["m", "+ ", "+ branch     d"])
+        // Nobody has decided anything yet.
+        #expect(texts(conflict(["a", "m"], ["a", "d"])) == ["a", "trunk m", "branch d"])
+        #expect(texts(conflict(["m"], [], answer: [])) == ["- trunk m"] && texts(conflict([], [], answer: [])).isEmpty)
     }
 
-    @Test func stripsCarriageReturnsFromWindowsLines() {
-        let conflict = Conflict(id: 0, path: "a.swift", line: 1, trunk: ["    let a = 1\r", "    let b = 2\r"], branch: ["    let a = 2\r"], answer: ["    let a = 3\r"])
-        let sides = ConflictSide.all(of: conflict, trunk: "main", by: "Claude")
-        #expect(sides[0].lines == ["    let a = 1", "    let b = 2"])
-        #expect(sides[1].lines == ["    let a = 2"])
-        #expect(sides[2].lines == ["    let a = 3"])
+    @Test func whatHasNotChangedIsLeftOut() {
+        let many = (0..<20).map { "\($0)" }
+        let rows = MergedLine.rows(MergedLine.all(of: conflict(many, many + ["x"], answer: many + ["x"])))
+        #expect(rows.count == 4 && rows.first == .rest(18))
+        #expect(MergedLine.rows(MergedLine.all(of: conflict(many, [], answer: many))).last == .rest(16))
+        // One line takes no more room than saying that it's missing.
+        #expect(!MergedLine.rows(MergedLine.all(of: conflict(["a", "b", "c"], ["a", "b", "c", "x"], answer: ["a", "b", "c", "x"]))).contains { if case .rest = $0 { true } else { false } })
+    }
+
+    @Test func wholeLockFilesDoNotTakeForever() {
+        let old = (0..<30_000).map { "a \($0)" }, new = (0..<30_000).map { "b \($0)" }, start = ContinuousClock.now
+        #expect(MergedLine.all(of: conflict(old, new, answer: new)).count >= 30_000)
+        #expect(start.duration(to: .now) < .seconds(5))
     }
 }
 

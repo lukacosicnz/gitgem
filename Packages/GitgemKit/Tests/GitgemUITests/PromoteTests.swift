@@ -126,20 +126,223 @@ import Testing
         var conflict = Conflict(id: 0, path: "a.cs", line: 4, trunk: ["x = 1"], branch: ["x = 2"])
         bench.model.resolutions[key] = Resolution(conflicts: [conflict], phase: .resolving, by: "Claude")
         #expect(await bench.until { bench.buttons.contains("Stop") && !bench.buttons.contains("Merge with AI") })
-        #expect(bench.items.contains { $0.label == "dev" && $0.value == "x = 2" })
+        #expect(bench.items.contains { $0.label == "Result" && $0.value == "main x = 1\ndev x = 2" })
         await bench.press("Stop")
         #expect(engine.asked.last == "stop dev")
 
         (conflict.answer, conflict.pick) = (["x = 3"], .answer)
         bench.model.resolutions[key] = Resolution(conflicts: [conflict], by: "Claude")
         #expect(await bench.until { bench.buttons.contains("Merge Back") })
-        #expect(bench.item("Claude")?.value == "combines both\nx = 3")
+        #expect(bench.items.contains { $0.label == "Result" && $0.value == "− main x = 1\n− dev x = 2\n+ Claude x = 3" })
         #expect(await bench.press("More for Merge Back"))
         #expect(bench.choices == ["Merge with AI > Claude Code", "Merge with AI > Codex", "Merge into main", "Cherry-Pick into main", "Promote 2 Anyway", "Drop 2 Commits…"])
         await bench.press("Changes")
         #expect(await bench.until { bench.item("Conflicts, 1") != nil || engine.sources.contains { if case .range(_, _, let to) = $0 { to == clashing.stages[1].tip } else { false } } })
         await bench.press("Merge Back")
         #expect(engine.ran == [.mergeBack(Self.api, stage: "dev", cherryPicks: false)] && engine.asked.count == 2)
+    }
+
+    // MARK: What it changes
+    private static let explanation = Explanation("It is about orders.", risk: .low, reason: "Nothing breaks", changes: ["Orders: they have a date", "All of `it` is faster"], points: [Explanation.Point(.low, "Old orders have none", path: "src/a.cs", line: 4, isChanged: true)])
+
+    @Test func saysWhatCommitsDo() async {
+        let bench = await page([repo(Self.api, waiting: [2, 6]), repo(Self.web, waiting: [3, 1])])
+        engine.model = bench.model
+        func says(_ text: String) -> Bool { bench.items.contains { ($0.label + $0.value).contains(text) } }
+        #expect(bench.item("Explanation") == nil)
+        // Of a repo that isn't the selected one, and whose commits nobody has read yet.
+        let explain = bench.items.filter { $0.label == "Explain dev" }
+        #expect(explain.count == 3)
+        #expect(explain.last?.press() == true)
+        #expect(await bench.until { bench.item("Explanation") != nil }, "\(bench.items.map(\.label))")
+        let isWeb = PromoteDesk.of[bench.model].selected == Self.web
+        #expect(engine.asked == ["explain main dev"] && bench.selected.contains("dev") && says("Read a.cs") && bench.buttons.contains("Explaining dev"))
+        #expect(bench.model.explanations.keys.first == (isWeb ? .range(Self.web, from: "web3", to: "web0") : .range(Self.api, from: "api2", to: "api0")))
+        // All of the panel is about that, and the files are gone.
+        #expect(bench.files.isEmpty && bench.item("Message Claude Code") != nil && bench.item("Description") == nil && !bench.buttons.contains("Copy"))
+        await bench.press("Stop")
+        #expect(await bench.until { says("stopped") && !bench.buttons.contains("Stop") } && engine.asked.last == "stop explaining" && says("Read a.cs"))
+
+        // Nothing came of it, so the next click asks again.
+        engine.explanation = Self.explanation
+        await bench.press("Explain dev")
+        #expect(await bench.until { says("Seems safe") })
+        for text in ["Nothing breaks", "Orders: they have a date", "All of it is faster", "Old orders have none", "It is about orders.", "Worked for 1:02"] { #expect(says(text), "\(text)") }
+        // Two sections, and what it did is put away.
+        #expect(bench.item("Description")?.role == bench.item("Seems safe")?.role && bench.item("Description") != nil && !says("Read a.cs") && bench.files.isEmpty)
+        #expect(bench.copied { bench.item("Copy")?.press() } == "Description\nIt is about orders.\n- Orders: they have a date\n- All of `it` is faster\n\nSeems safe\nNothing breaks\n- Old orders have none (src/a.cs:4)")
+        await bench.press("Worked for 1:02")
+        #expect(await bench.until { says("Read a.cs") })
+        #expect(bench.items.contains { $0.label == "Explain dev" && $0.value == "Seems safe" })
+        // It's known now, so nobody is asked when it is put away and comes back.
+        let count = engine.asked.count
+        await bench.press("Close")
+        #expect(await bench.until { bench.item("Explanation") == nil && bench.files.isEmpty == false })
+        await bench.press("Explain dev")
+        #expect(await bench.until { bench.item("Explanation") != nil } && engine.asked.count == count)
+        await bench.press("Explain dev")
+        #expect(await bench.until { bench.item("Explanation") == nil } && engine.asked.count == count)
+        await bench.press("Explain dev")
+        await bench.press("Ask Again")
+        #expect(engine.asked.count == count + 1)
+        // Other commits are another question.
+        await bench.press("production")
+        #expect(await bench.until { bench.item("Explanation") == nil })
+    }
+
+    @Test func answersInTheSamePanel() async throws {
+        let bench = await page([repo(Self.api, waiting: [2, 6])]), source = DiffSource.range(Self.api, from: "api2", to: "api0")
+        engine.model = bench.model
+        engine.explanation = Self.explanation
+        func says(_ text: String) -> Bool { bench.items.contains { ($0.label + $0.value).contains(text) } }
+        await bench.press("Explain dev")
+        #expect(await bench.until { bench.item("Message Claude Code") != nil })
+        func all(in view: NSView) -> [NSView] { [view] + view.subviews.flatMap(all) }
+        let field = try #require(bench.window.contentView.map(all)?.compactMap { $0 as? NSTextView }.first { $0.accessibilityLabel() == "Message Claude Code" })
+        field.insertText("Is the key set?", replacementRange: NSRange(location: 0, length: 0))
+        await bench.until { bench.item("Send")?.isEnabled == true }
+        await bench.press("Send")
+        // It's there before anybody has begun with it.
+        #expect(await bench.until { says("You: Is the key set?") } && engine.asked.last == "tell Is the key set?" && field.string.isEmpty)
+        let known = try #require(bench.model.explanations[source]), note = try #require(known.talk.notes.first)
+        known.talk.voices.append(Voice(AIChoice(cli: .claude), start: .now - 5, end: .now, items: [TalkItem(note.id.uuidString, .asked, note.text), TalkItem("2", .looks, "Read b.cs", output: "x"), TalkItem("answer", .answers, "Yes:\n- in `b.cs`")]))
+        known.answers[known.talk.voices[1].id] = Explanation(risk: .high, reason: "But another one isn't")
+        known.result?.risk = .high
+        #expect(await bench.until { says("in b.cs") && says("But another one isn't") && says("Worked for 0:05") } && !says("Read b.cs"))
+        // Each of them by itself.
+        let copies = bench.items.filter { $0.label == "Copy" }
+        #expect(copies.count == 2 && bench.copied { copies.last?.press() } == "Yes:\n- in `b.cs`\n\nRisky\nBut another one isn't")
+        // The first answer stays as it was, and the button knows the last one.
+        #expect(says("Seems safe") && says("Risky") && bench.items.count { $0.label == "Description" } == 1 && bench.items.count { $0.label == "You: Is the key set?" } == 1)
+        #expect(bench.items.contains { $0.label == "Explain dev" && $0.value == "Risky" })
+    }
+
+    /// Its end is what one sees while it works, and the beginning of the answer after that.
+    @Test func answersAreReadFromTheirBeginning() async throws {
+        let bench = await page([repo(Self.api, waiting: [2, 6])]), source = DiffSource.range(Self.api, from: "api2", to: "api0")
+        engine.model = bench.model
+        func says(_ numbers: ClosedRange<Int>) -> [TalkItem] { numbers.map { TalkItem("\($0)", .says, "This is what it says in line \($0).") } }
+        await bench.press("Explain dev")
+        #expect(await bench.until { bench.item("Explanation") != nil })
+        let known = try #require(bench.model.explanations[source])
+        func all(in view: NSView) -> [NSView] { [view] + view.subviews.flatMap(all) }
+        func output() -> NSScrollView? { bench.window.contentView.map(all)?.compactMap { $0 as? NSScrollView }.max { ($0.documentView?.frame.height ?? 0) < ($1.documentView?.frame.height ?? 0) } }
+        func rest() -> CGFloat { output().map { ($0.documentView?.frame.height ?? 0) - $0.documentVisibleRect.maxY } ?? .infinity }
+        known.talk.voices[0].items = says(1...120)
+        #expect(await bench.until(5) { (output()?.documentView?.frame.height ?? 0) > 1000 && abs(rest()) < 24 }, "\(rest()) while it works")
+        var long = Self.explanation
+        long.changes = (1...60).map { "Orders: they have a date and a number, and that is change \($0)" }
+        func finish(_ explanation: Explanation?, _ text: String?) {
+            let last = known.talk.voices.count - 1
+            known.talk.voices[last].end = .now
+            if let explanation { known.answers[known.talk.voices[last].id] = explanation }
+            if let text { known.talk.voices[last].items.append(TalkItem("answer", .answers, text)) }
+            (known.talk.state, known.isBusy) = (.done, false)
+        }
+        finish(long, nil)
+        #expect(await bench.until(5) { (output()?.documentVisibleRect.minY ?? .infinity) < 24 && rest() > 200 }, "\(output()?.documentVisibleRect ?? .zero)")
+        // The next answer is far below. One sees what one has asked, and what follows.
+        let note = TalkNote("Why?")
+        (known.talk.notes, known.talk.state, known.isBusy) = ([note], .working, true)
+        known.talk.voices.append(Voice(AIChoice(cli: .claude), start: .now, items: [TalkItem(note.id.uuidString, .asked, note.text)] + says(1...80)))
+        #expect(await bench.until(5) { abs(rest()) < 24 }, "\(rest()) after a question")
+        finish(nil, (1...80).map { "Reason \($0)" }.joined(separator: "\n"))
+        #expect(await bench.until(5) { rest() > 200 && (output()?.documentVisibleRect.minY ?? 0) > 500 }, "\(output()?.documentVisibleRect ?? .zero) of \(output()?.documentView?.frame.height ?? 0)")
+    }
+
+    /// An agent commits to main.
+    private func commit(_ id: String, to repo: RepoID, in model: AppModel) {
+        guard var line = engine.lines[repo] else { return }
+        line = PromoteLine(stages: line.stages, commits: [Commit(id: id, title: "Commit \(id)", date: .now, parents: [line.commits[0].id])] + line.commits, positions: [0] + line.positions.dropFirst().map { $0 + 1 }, extras: line.extras)
+        line.stages[0].tip = id
+        line.stages[1].waiting += 1
+        engine.lines[repo] = line
+        model.repos[repo]?.stages = line.stages
+        model.repos[repo]?.revision += 1
+    }
+
+    @Test func newerCommitsLeaveTheExplanation() async {
+        let bench = await page([repo(Self.api, waiting: [2, 6])]), old = DiffSource.range(Self.api, from: "api2", to: "api0"), new = DiffSource.range(Self.api, from: "api2", to: "new2")
+        engine.model = bench.model
+        func says(_ text: String) -> Bool { bench.items.contains { ($0.label + $0.value).contains(text) } }
+        await bench.press("Explain dev")
+        #expect(await bench.until { says("Read a.cs") } && !says("newer commit"))
+        commit("new1", to: Self.api, in: bench.model)
+        #expect(await bench.until { says("1 newer commit") } && says("Read a.cs") && bench.buttons.contains("Explaining dev"))
+        commit("new2", to: Self.api, in: bench.model)
+        #expect(await bench.until { says("2 newer commits") })
+        // It says what it knows, but that is no verdict on all of them.
+        bench.model.explanations[old] = LineEngine.explained(Self.explanation)
+        #expect(await bench.until { says("Seems safe") } && says("2 newer commits") && bench.items.contains { $0.label == "Explain dev" && $0.value.isEmpty })
+        await bench.press("Ask Again")
+        #expect(await bench.until { bench.model.explanations[new]?.isBusy == true && says("Read a.cs") } && !says("newer commit") && engine.asked == ["explain main dev", "explain main dev"])
+        // Once they are promoted, it's about nothing that waits.
+        bench.model.explanations[new] = LineEngine.explained(Self.explanation)
+        #expect(await bench.until { says("Seems safe") })
+        await bench.press("production")
+        #expect(await bench.until { bench.item("Explanation") == nil })
+    }
+
+    @Test func whatKnowsLessIsStopped() async {
+        let bench = await page([repo(Self.api, waiting: [2, 6])])
+        engine.model = bench.model
+        await bench.press("Explain dev")
+        commit("new1", to: Self.api, in: bench.model)
+        #expect(await bench.until { bench.buttons.contains("Promote 3") && bench.item("Explanation") != nil })
+        // The first press puts it away, the next one asks about all of them.
+        await bench.press("Explaining dev")
+        #expect(await bench.until { bench.item("Explanation") == nil } && engine.asked == ["explain main dev"])
+        await bench.press("Explaining dev")
+        #expect(await bench.until { bench.item("Explanation") != nil } && engine.asked == ["explain main dev", "stop explaining", "explain main dev"])
+        #expect(Array(bench.model.explanations.keys) == [.range(Self.api, from: "api2", to: "new1")])
+    }
+
+    /// The repo knows a moment before its line does.
+    @Test func explainsTheCommitsOfNow() async {
+        let bench = await page([repo(Self.api, waiting: [2, 6])])
+        engine.model = bench.model
+        engine.isBusy = true
+        commit("new1", to: Self.api, in: bench.model)
+        #expect(await bench.until { bench.buttons.contains("Promote 3") })
+        await bench.press("Explain dev")
+        #expect(engine.asked.isEmpty)
+        engine.answer()
+        #expect(await bench.until { bench.item("Explanation") != nil } && Array(bench.model.explanations.keys) == [.range(Self.api, from: "api2", to: "new1")])
+    }
+
+    @Test func failedChecksAreNeverSafe() async {
+        var api = repo(Self.api, waiting: [2, 6])
+        api.stages[0].check = .failed
+        engine.lines[Self.api]?.stages[0].check = .failed
+        engine.explanation = Self.explanation
+        let bench = await page([api])
+        engine.model = bench.model
+        await bench.press("Explain dev")
+        #expect(await bench.until { bench.items.contains { ($0.label + $0.value).contains("Check first") } })
+        #expect(await bench.press(bench.label("Checks of main failed")) && engine.pages == [.checks("api0")])
+        #expect(Verdict(Explanation(risk: .high, reason: "", changes: []), check: .failed) == .risky && Verdict(Explanation(risk: .low, reason: "", changes: []), check: .running) == .safe)
+    }
+
+    @Test func anExplanationTakesThePlaceOfARun() async {
+        let bench = await page([repo(Self.api, waiting: [2, 6])]) { model in
+            let run = MergeRun(BranchKey(Self.api, "dev"), trunk: "main", start: .now, found: .now, counts: ["a": 1], outcome: .merged(.now, commit: "abc1234"))
+            model.mergeRuns[run.branch] = run
+        }
+        engine.model = bench.model
+        engine.explanation = Self.explanation
+        await bench.press("Explain dev")
+        #expect(await bench.until { bench.item("Explanation") != nil && bench.item("Steps") == nil } && engine.asked.contains("forget dev"))
+    }
+
+    @Test func explanationsAreReadable() {
+        let failed = Explanation(risk: .low, reason: "", points: [Explanation.Point(.high, "Set `KEY`", path: "src/a.cs"), Explanation.Point(.medium, "Slow")])
+        #expect(ExplanationText.plain(failed, origin: Stage(name: "main", tip: "1", check: .failed)) == "Check first\n- Checks of main failed\n- High: Set `KEY` (src/a.cs)\n- Medium: Slow")
+        let parts = ReplyText.parts(of: "Yes, but:\n\n- one\n  * two \n-3 is less\n")
+        #expect(parts.map(\.text) == ["Yes, but:", "one", "two", "-3 is less"] && parts.map(\.isPoint) == [false, true, true, false])
+        #expect(String(ExplanationText.styled("Orders: they have `a` date").characters) == "Orders: they have a date")
+        #expect(String(ExplanationText.styled("In every case that comes up: nothing").characters) == "In every case that comes up: nothing")
+        let text = ExplanationText.linked("Old ones", ("src/a.cs", 4, 2))
+        #expect(String(text.characters) == "Old ones  a.cs:4" && text.runs.compactMap(\.link).map(\.lastPathComponent) == ["2"])
     }
 
     @Test func failedChecksLeadToGitHub() async {

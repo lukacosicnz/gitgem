@@ -41,23 +41,48 @@ import Testing
         #expect(play.read("input").contains(#"{"id":"ask","error""#))
     }
 
-    @Test func codexGetsNothingOfTheUsers() async throws {
+    /// Nothing is taken from it, and nobody has to allow it something.
+    @Test func codexIsStartedAsItIs() async throws {
         let play = try Playground()
         try play.codexServer(turn: Playground.codexAnswer(Self.answer))
         _ = try await resolve(.codex, play, Listener())
-        let input = play.read("input"), arguments = play.arguments
-        #expect(input.contains(#""mcp_servers":{"mine":{"enabled":false}}"#) && input.contains(#""ephemeral":true"#))
-        for setting in [#"approval_policy="never""#, "project_doc_max_bytes=0", "agents.enabled=false", "notify=[]", #"default_permissions="gitgem""#] { #expect(arguments.contains(setting), "\(setting)") }
-        for feature in ["hooks", "plugins", "apps"] { #expect(arguments.contains(feature), "\(feature)") }
-        // Even without any secrets something is kept from it. Otherwise, commands the user has allowed for good would run outside of the sandbox.
-        #expect(arguments.contains(#"permissions.gitgem={extends=":read-only",filesystem={"\#(play.home)/.codex/auth.json"="deny"}}"#) && !arguments.contains("--sandbox"), "\(arguments)")
+        #expect(play.arguments == ["app-server"] && play.read("directory") == play.folder + "/repo\n")
+        let start = try #require(play.read("input").split(separator: "\n").first { $0.contains("thread/start") })
+        for setting in [#""approvalPolicy":"never""#, #""sandbox":"danger-full-access""#, #""ephemeral":true"#] { #expect(start.contains(setting), "\(setting)") }
+        #expect(!start.contains("nstructions") && !start.contains("config"), "\(start)")
     }
 
-    @Test(arguments: [("workspaceWrite", "never"), ("readOnly", "on-request")]) func codexIsNotAskedWhenItCouldChangeSomething(_ sandbox: String, _ approval: String) async throws {
-        let play = try Playground()
-        try play.codexServer(sandbox: sandbox, approval: approval, turn: Playground.codexAnswer(Self.answer))
-        await #expect(throws: AgentError.failed(.codex, "Codex can’t be kept from changing files")) { try await resolve(.codex, play, Listener()) }
-        #expect(!play.read("input").contains("turn/start"))
+    /// It can do more than look by now.
+    @Test func codexSaysWhatElseItDoes() async throws {
+        let play = try Playground(), listener = Listener()
+        try play.codexServer(turn: #"""
+            cat <<'END'
+            {"method":"item/completed","params":{"item":{"type":"fileChange","id":"f","status":"completed","changes":[{"path":"/x/src/a.swift","kind":{"type":"update"},"diff":"@@"},{"path":"b.md"}]}}}
+            {"method":"item/completed","params":{"item":{"type":"webSearch","id":"w","query":"railway variables","action":{"type":"search"}}}}
+            {"method":"item/started","params":{"item":{"type":"mcpToolCall","id":"t","server":"linear","tool":"get_issue","status":"inProgress","arguments":{}}}}
+            {"method":"item/completed","params":{"item":{"type":"mcpToolCall","id":"t","server":"linear","tool":"get_issue","status":"completed","arguments":{}}}}
+            END
+            """# + "\n" + Playground.codexAnswer(Self.answer))
+        _ = try await resolve(.codex, play, listener)
+        #expect(listener.said == ["looks edit a.swift, b.md", "looks search the web for railway variables", "looks linear get_issue", "answers "], "\(listener.said)")
+        #expect(listener.items.map(\.brief).prefix(3) == ["editing a.swift, b.md", "searching the web", "using linear get_issue"])
+    }
+
+    /// Some write their colors into anything.
+    @Test func outputHasNoColors() async throws {
+        let play = try Playground(), listener = Listener()
+        try play.codexServer(turn: #"""
+            cat <<'COLORS'
+            {"method":"item/completed","params":{"item":{"type":"commandExecution","id":"c","command":"ls","aggregatedOutput":"\u001b[31m\u2718 \u001b[41;97mBad\u001b[0m news","exitCode":1}}}
+            {"method":"item/started","params":{"item":{"type":"commandExecution","id":"d","command":"pwd"}}}
+            {"method":"item/commandExecution/outputDelta","params":{"itemId":"d","delta":"\u001b[31mBad\u001b["}}
+            {"method":"item/commandExecution/outputDelta","params":{"itemId":"d","delta":"0m news"}}
+            COLORS
+            """# + "\n" + Playground.codexAnswer(Self.answer))
+        _ = try await resolve(.codex, play, listener)
+        // Also when a color comes in two halves.
+        let outputs = listener.items.map { $0.text + ": " + $0.output }
+        #expect(outputs.contains("ls: \u{2718} Bad news") && outputs.contains("pwd: Bad news"), "\(outputs)")
     }
 
     @Test func codexTakesWhatItIsTold() async throws {
@@ -65,7 +90,7 @@ import Testing
         // It only goes on when it was told something.
         try play.codexServer(turn: #"echo '{"method":"item/completed","params":{"item":{"type":"commandExecution","id":"c","command":"ls","aggregatedOutput":"a","exitCode":0}}}'"#, more: #"""
             id=$(printf '%s' "$line" | sed 's/.*"clientUserMessageId":"\([^"]*\)".*/\1/')
-            echo "{\"id\":5,\"result\":{\"turnId\":\"turn-1\"}}"; echo "{\"method\":\"item/completed\",\"params\":{\"item\":{\"type\":\"userMessage\",\"id\":\"u\",\"clientId\":\"$id\"}}}"
+            echo "{\"id\":4,\"result\":{\"turnId\":\"turn-1\"}}"; echo "{\"method\":\"item/completed\",\"params\":{\"item\":{\"type\":\"userMessage\",\"id\":\"u\",\"clientId\":\"$id\"}}}"
             """# + "\n" + Playground.codexAnswer(Self.answer))
         async let solved = resolve(.codex, play, listener)
         while listener.items.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
@@ -82,7 +107,7 @@ import Testing
         let play = try Playground(), listener = Listener(), note = TalkNote("Take main.")
         let second = Self.answer.replacing(#""take":"branch""#, with: #""take":"trunk""#)
         try play.codexServer(turn: "if [ $turns = 1 ]; then echo '{\"method\":\"item/completed\",\"params\":{\"item\":{\"type\":\"commandExecution\",\"id\":\"c\",\"command\":\"ls\",\"exitCode\":0}}}'; else\n" + Playground.codexAnswer(second) + "\nfi",
-                             more: #"echo '{"id":5,"error":{"code":-32600,"message":"no active turn to steer"}}'"# + "\n" + Playground.codexAnswer(Self.answer))
+                             more: #"echo '{"id":4,"error":{"code":-32600,"message":"no active turn to steer"}}'"# + "\n" + Playground.codexAnswer(Self.answer))
         async let solved = resolve(.codex, play, listener)
         while listener.items.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
         #expect(listener.wire.send(note))
@@ -98,7 +123,7 @@ import Testing
     }
 
     @Test(arguments: [
-        (#"/bin/zsh -lc 'rg -n Price src'"#, "rg -n Price src"), (#"/bin/zsh -c "sed -n '1,9p' \"a b\"""#, #"sed -n '1,9p' "a b""#), (#"/bin/bash -lc 'echo '\''a'\'''"#, "echo 'a'"), ("/bin/zsh -lc ls", "ls"), ("git status", "git status"),
+        (#"/bin/zsh -lc 'rg -n Price src'"#, "rg -n Price src"), (#"/bin/zsh -c "sed -n '1,9p' \"a b\"""#, #"sed -n '1,9p' "a b""#), (#"/bin/bash -lc 'echo '\''a'\'''"#, "echo 'a'"), ("/bin/zsh -lc ls", "ls"), (#"/bin/zsh -lc 'rg -g '"'"'!.env*'"'"' Price'"#, "rg -g '!.env*' Price"), (#"/bin/zsh -lc "rg \"a b\" -g '"'!.env*'"' src""#, #"rg "a b" -g '!.env*' src"#), ("/bin/zsh -lc ls -l", "ls -l"), ("git status", "git status"),
     ]) func commandsAreShownWithoutTheirShell(_ command: String, _ shown: String) { #expect(CodexTalk.bare(command) == shown) }
 
     // MARK: Claude Code
@@ -117,13 +142,16 @@ import Testing
             {"type":"user","uuid":"d","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"1\tlet a = 1\n<system-reminder>\nBe careful.\n</system-reminder>"}]}}
             {"type":"assistant","uuid":"e","message":{"id":"n","content":[{"type":"tool_use","id":"t2","name":"Grep","input":{"pattern":"price","path":"@"}}]}}
             {"type":"user","uuid":"f","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t2","content":[{"type":"text","text":"src/a.swift:1:price"}]}]}}
+            {"type":"assistant","uuid":"h","message":{"id":"n","content":[{"type":"tool_use","id":"t4","name":"Bash","input":{"command":"gh pr list","description":"x"}},{"type":"tool_use","id":"t5","name":"Bash","input":{"command":"npm test"}},{"type":"tool_use","id":"t6","name":"Edit","input":{"file_path":"@/src/Price.swift","old_string":"a"}},{"type":"tool_use","id":"t7","name":"WebFetch","input":{"url":"https://example.com","prompt":"x"}},{"type":"tool_use","id":"t8","name":"mcp__linear__get_issue","input":{"id":"A-1"}}]}}
+            {"type":"user","uuid":"i","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t4","content":"#7 open"},{"type":"tool_result","tool_use_id":"t5","content":"\u001b[31mBad\u001b[0m","is_error":true},{"type":"tool_result","tool_use_id":"t6","content":"ok"},{"type":"tool_result","tool_use_id":"t7","content":"ok"},{"type":"tool_result","tool_use_id":"t8","content":"ok"}]}}
             {"type":"assistant","uuid":"g","message":{"id":"o","content":[{"type":"tool_use","id":"t3","name":"StructuredOutput","input":{"answers":[]}}]}}
             END
             """# + "\n" + Self.claudeAnswer(Self.answer))
         #expect(try await resolve(.claude, play, listener) == Self.solved)
-        #expect(listener.said == ["fails Overloaded", "thinks Hm.", "says I look at the price.", "looks Read src/Price.swift", "looks Grep \"price\"", "answers "], "\(listener.said)")
-        #expect(listener.items.filter { $0.kind == .looks }.map(\.output) == ["1\tlet a = 1", "src/a.swift:1:price"])
-        #expect(listener.items.first { $0.kind == .looks }?.isDone == true && play.arguments.contains("--replay-user-messages") && play.argument("--tools") == "Read,Grep,Glob")
+        #expect(listener.said == ["fails Overloaded", "thinks Hm.", "says I look at the price.", "looks Read src/Price.swift", "looks Grep \"price\"", "runs gh pr list", "ranInVain npm test", "looks Edit src/Price.swift", "looks WebFetch https://example.com", "looks mcp__linear__get_issue", "answers "], "\(listener.said)")
+        #expect(listener.items.filter { $0.kind == .looks }.map(\.output).prefix(2) == ["1\tlet a = 1", "src/a.swift:1:price"])
+        #expect(listener.items.first { $0.kind == .runs }?.output == "#7 open" && listener.items.first { $0.kind == .ranInVain }?.output == "Bad")
+        #expect(listener.items.first { $0.kind == .looks }?.isDone == true && play.arguments.contains("--replay-user-messages"))
         #expect(play.read("input").split(separator: "\n").count == 1)
     }
 

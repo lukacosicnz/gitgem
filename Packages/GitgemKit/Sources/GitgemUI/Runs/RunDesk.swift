@@ -13,6 +13,8 @@ final class RunDesk {
         var path: String?
         /// All files at once.
         var isWhole = false
+        /// Whoever has looked at all of it together, and no file.
+        var isReview = false
         /// nil: what it says while it's at it, and the answers after that.
         var tab: Tab?
     }
@@ -54,11 +56,12 @@ extension AppModel {
     /// What is merged has been seen when the user goes on to something else.
     func forgetMergedRuns(in repo: RepoID) { for run in mergeRuns.values where run.branch.repo == repo && run.isMerged { engine?.forgetRun(of: run.branch) } }
 
-    /// Says something to whoever solves the conflicts, and shows what comes of it.
+    /// Says something to whoever solves the conflicts, and shows what comes of it. That stays on screen when it's done, because it's the answer.
     func tell(_ text: String, about path: String?, _ run: MergeRun) {
         let desk = RunDesk.of[self]
-        desk[draft: run, path] = ""
-        desk[run].tab = nil
+        desk[run].tab = .output
+        // Otherwise the next file that needs a look would take its place.
+        if let path { desk[run].path = path }
         engine?.tell(text, about: path, of: run.branch)
     }
 }

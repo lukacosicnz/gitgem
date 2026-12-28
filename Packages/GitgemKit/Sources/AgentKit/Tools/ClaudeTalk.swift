@@ -69,12 +69,17 @@ final class ClaudeTalk: Sendable {
             guard let id = part.id, let name = part.name else { return }
             guard name != "StructuredOutput" else { return line.say(TalkItem(id, .answers, "", isDone: false)) }
             let place = (part.input?.file_path ?? part.input?.path).map(short), pattern = part.input?.pattern
+            let file = ((place ?? "a file") as NSString).lastPathComponent
             let brief = switch name {
-            case "Read": "reading " + ((place ?? "a file") as NSString).lastPathComponent
+            case "Read": "reading " + file
+            case "Edit", "Write", "MultiEdit": "editing " + file
             case "Grep", "Glob": "searching" + (pattern.map { " " + $0 } ?? "")
-            default: "using " + name
+            case "WebSearch", "WebFetch": "searching the web"
+            // "mcp__linear__get_issue"
+            default: "using " + name.replacing(/^mcp__/, with: "").replacing("__", with: " ")
             }
-            let item = TalkItem(id, .looks, ([name, pattern.map { "\"\($0)\"" }, place.flatMap { $0.isEmpty ? nil : $0 }] as [String?]).compactMap { $0 }.joined(separator: " "), isDone: false, brief: brief)
+            let words = [name, (pattern ?? part.input?.query).map { "\"\($0)\"" }, part.input?.url, place.flatMap { $0.isEmpty ? nil : $0 }] as [String?]
+            let item = part.input?.command.map { TalkItem(id, .runs, $0, isDone: false, brief: "running " + CodexTalk.name(of: $0)) } ?? TalkItem(id, .looks, words.compactMap { $0 }.joined(separator: " "), isDone: false, brief: brief)
             state.withLock { $0.items[id] = item }
             line.say(item)
         default: break
@@ -86,8 +91,8 @@ final class ClaudeTalk: Sendable {
     private func finish(_ part: Event.Part) {
         guard let id = part.tool_use_id, let item = state.withLock({ $0.items.removeValue(forKey: id) }) else { return }
         // Lines of files come with their numbers, and sometimes with a word of advice for it.
-        let output = (part.content?.text ?? "").replacing(/(?s)<system-reminder>.*?<\/system-reminder>/, with: "").replacing(folder + "/", with: "")
-        line.say(TalkItem(id, .looks, item.text, output: output))
+        let output = (part.content?.text ?? "").withoutTerminalCodes.replacing(/(?s)<system-reminder>.*?<\/system-reminder>/, with: "").replacing(folder + "/", with: "")
+        line.say(TalkItem(id, item.kind == .runs && part.is_error == true ? .ranInVain : item.kind, item.text, output: output))
     }
 
     private func short(_ path: String) -> String { path == folder ? "" : path.hasPrefix(folder + "/") ? String(path.dropFirst(folder.count + 1)) : path }
@@ -126,17 +131,24 @@ final class ClaudeTalk: Sendable {
             // What came of that.
             var tool_use_id: String?
             var content: Content?
+            var is_error: Bool?
         }
         struct Input: Decodable {
             var file_path: String?
             var path: String?
             var pattern: String?
-            private enum CodingKeys: String, CodingKey { case file_path, path, pattern }
+            var command: String?
+            var query: String?
+            var url: String?
+            private enum CodingKeys: String, CodingKey { case file_path, path, pattern, command, query, url }
             init(from decoder: any Decoder) throws {
                 let all = try decoder.container(keyedBy: CodingKeys.self)
                 file_path = try? all.decode(String.self, forKey: .file_path)
                 path = try? all.decode(String.self, forKey: .path)
                 pattern = try? all.decode(String.self, forKey: .pattern)
+                command = try? all.decode(String.self, forKey: .command)
+                query = try? all.decode(String.self, forKey: .query)
+                url = try? all.decode(String.self, forKey: .url)
             }
         }
         /// Text, or parts with text in them.

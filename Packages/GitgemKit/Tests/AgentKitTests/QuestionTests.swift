@@ -23,8 +23,7 @@ import Testing
         let play = try Playground()
         try play.tool(kind, Self.says(kind, "`Quote generations with v3 prices.`\n\nBecause the old ones were wrong."))
         #expect(try await play.client.message(for: "M Quote.swift\n+let rate = 8", recent: ["Add quotes", "Fix the header"], with: AIChoice(cli: kind), in: play.folder + "/repo") == "Quote generations with v3 prices")
-        // The rules of Antigravity can't keep anything secret from it, so it doesn't get to see the folder.
-        #expect((play.read("directory") == play.folder + "/repo\n") == (kind != .antigravity) && !play.read("directory").isEmpty)
+        #expect(play.read("directory") == play.folder + "/repo\n")
         // What it is about goes where other users of this Mac can't see it, and where its length doesn't matter.
         let input = play.read("input")
         #expect(input.contains("+let rate = 8") && input.contains("Fix the header"))
@@ -48,13 +47,13 @@ import Testing
         #expect(play.argument("--model") == "some/model#high")
     }
 
-    /// Codex doesn't read its settings here, so what they say about the model has to be passed on.
+    /// They can ask for more effort than is offered here, so it isn't left to Codex to read them.
     @Test func codexKeepsTheModelOfItsSettings() async throws {
         let play = try Playground()
         try play.tool(.codex, Self.says(.codex, "Add x"))
         try play.write("home/.codex/config.toml", "model = \"gpt-6-luna\"\nmodel_reasoning_effort = \"xhigh\"\n[mcp_servers.x]\nmodel = \"other\"\n")
         _ = try await play.client.message(for: "x", recent: [], with: AIChoice(cli: .codex), in: play.folder)
-        #expect(play.arguments.contains("--ignore-user-config") && play.argument("--model") == "gpt-6-luna" && play.argument("--effort") == "high")
+        #expect(play.argument("--model") == "gpt-6-luna" && play.argument("--effort") == "high")
         _ = try await play.client.message(for: "x", recent: [], with: AIChoice(cli: .codex, effort: "low"), in: play.folder)
         #expect(play.argument("--model") == "gpt-6-luna" && play.argument("--effort") == "low")
         _ = try await play.client.message(for: "x", recent: [], with: AIChoice(cli: .codex, model: "gpt-7"), in: play.folder)
@@ -62,90 +61,80 @@ import Testing
     }
 
     // MARK: Plans
+    @Test func itHearsWhatItsCommandsWrote() async throws {
+        let play = try Playground()
+        try play.tool(.codex, Self.says(.codex, #"{"commands": [], "answer": "Pears"}"#))
+        let results = [PlanResult("git log -2", output: "commit 1234567890\n\n    Add keys"), PlanResult("npm test", output: "3 failed", hasFailed: true), PlanResult("git show HEAD:.env", output: "TOKEN=def"), PlanResult("git fetch", output: "")]
+        _ = try await play.client.plan(for: "what is it", situation: "", after: results, with: AIChoice(cli: .codex), in: play.folder)
+        let input = play.read("input")
+        for text in ["$ git log -2\ncommit 1234567890", "$ npm test\n[failed] 3 failed", "TOKEN=def", "$ git fetch\n[worked, and wrote nothing]"] { #expect(input.contains(text), "\(text)") }
+        #expect(!input.contains("for the last time"))
+
+        // However much there is, it stays something that can be sent. The end of it all is said.
+        _ = try await play.client.plan(for: "what is it", situation: "", after: [PlanResult("git log", output: "start " + String(repeating: "x", count: 300_000) + " end"), results[0]], isLast: true, with: AIChoice(cli: .codex), in: play.folder)
+        #expect(play.read("input").count < 70_000 && play.read("input").contains("start xx") && play.read("input").contains("[250010 more characters]\nxx") && play.read("input").contains("xx end\n") && play.read("input").contains("for the last time"))
+    }
+
     @Test(arguments: CLIKind.allCases) func makesAPlan(_ kind: CLIKind) async throws {
         let play = try Playground()
-        try play.tool(kind, Self.says(kind, #"{"commands": ["$ git switch -c feat/x", "`git push -u origin feat/x`", " "], "note": ""}"#))
-        let plan = try await play.client.plan(for: "push this on a new branch", situation: "Branch: main", secrets: [], with: AIChoice(cli: kind), in: play.folder + "/repo")
+        try play.tool(kind, Self.says(kind, #"{"commands": ["$ git switch -c feat/x", "`git push -u origin feat/x`", " "], "answer": ""}"#))
+        let plan = try await play.client.plan(for: "push this on a new branch", situation: "Branch: main", with: AIChoice(cli: kind), in: play.folder + "/repo")
         #expect(plan == Plan(commands: ["git switch -c feat/x", "git push -u origin feat/x"]))
         #expect(play.read("input").contains("push this on a new branch") && play.read("input").contains("Branch: main"))
         // Those that can't be held to a schema are told about it.
         #expect(play.read("input").contains("JSON Schema") == (kind == .cursor || kind == .opencode))
 
-        try play.tool(kind, Self.says(kind, #"{"commands": [], "note": " It is on GitHub already. "}"#))
-        #expect(try await play.client.plan(for: "push", situation: "", secrets: [], with: AIChoice(cli: kind), in: play.folder) == Plan(commands: [], note: "It is on GitHub already."))
-        for useless in [#"{"commands": [], "note": ""}"#, #"{"steps": ["git push"]}"#, #"{"commands": "git push"}"#, "I would push it.", ""] {
+        try play.tool(kind, Self.says(kind, #"{"commands": [], "answer": " It is on GitHub already. "}"#))
+        #expect(try await play.client.plan(for: "push", situation: "", with: AIChoice(cli: kind), in: play.folder) == Plan(commands: [], answer: "It is on GitHub already."))
+        for useless in [#"{"commands": [], "answer": ""}"#, #"{"steps": ["git push"]}"#, #"{"commands": "git push"}"#, "I would push it.", ""] {
             try play.tool(kind, Self.says(kind, useless))
-            #expect(await error { try await play.client.plan(for: "push", situation: "", secrets: [], with: AIChoice(cli: kind), in: play.folder) } == .unusable(kind), "\(useless)")
+            #expect(await error { try await play.client.plan(for: "push", situation: "", with: AIChoice(cli: kind), in: play.folder) } == .unusable(kind), "\(useless)")
         }
     }
 
     @Test func findsTheAnswerBetweenWords() async throws {
         let play = try Playground()
-        try play.tool(.cursor, Self.says(.cursor, "The branch {x} is there. First I thought of {\"commands\": [\"git push\"], \"note\": \"\"}, but:\n\n```json\n{\"commands\": [\"git push origin \\\"a}b\\\"\"], \"note\": \"Pushes {one} branch.\"}\n```\nLet me know!"))
-        #expect(try await play.client.plan(for: "push", situation: "", secrets: [], with: AIChoice(cli: .cursor), in: play.folder) == Plan(commands: ["git push origin \"a}b\""], note: "Pushes {one} branch."))
+        try play.tool(.cursor, Self.says(.cursor, "The branch {x} is there. First I thought of {\"commands\": [\"git push\"], \"answer\": \"\"}, but:\n\n```json\n{\"commands\": [\"git push origin \\\"a}b\\\"\"], \"answer\": \"Pushes {one} branch.\"}\n```\nLet me know!"))
+        #expect(try await play.client.plan(for: "push", situation: "", with: AIChoice(cli: .cursor), in: play.folder) == Plan(commands: ["git push origin \"a}b\""], answer: "Pushes {one} branch."))
     }
 
     /// Claude Code has the answer twice. Only one of them is sure to be nothing but the answer.
     @Test func claudePrefersWhatFitsTheSchema() async throws {
         let play = try Playground()
-        try play.tool(.claude, #"note "$@"; echo '{"type":"result","is_error":false,"result":"Done.","structured_output":{"commands":["git push"],"note":""}}'"#)
-        #expect(try await play.client.plan(for: "push", situation: "", secrets: [], with: AIChoice(cli: .claude), in: play.folder) == Plan(commands: ["git push"]))
+        try play.tool(.claude, #"note "$@"; echo '{"type":"result","is_error":false,"result":"Done.","structured_output":{"commands":["git push"],"answer":""}}'"#)
+        #expect(try await play.client.plan(for: "push", situation: "", with: AIChoice(cli: .claude), in: play.folder) == Plan(commands: ["git push"]))
         try play.tool(.claude, #"cat > /dev/null; echo '{"type":"result","subtype":"error_max_structured_output_retries","is_error":true,"errors":["Failed to provide valid structured output"]}'; exit 1"#)
-        #expect(await error { try await play.client.plan(for: "push", situation: "", secrets: [], with: AIChoice(cli: .claude), in: play.folder) } == .unusable(.claude))
+        #expect(await error { try await play.client.plan(for: "push", situation: "", with: AIChoice(cli: .claude), in: play.folder) } == .unusable(.claude))
     }
 
     // MARK: What they may do
-    @Test func claudeOnlyLooks() async throws {
+    /// Each has its own way to say that it may do anything without asking. Nothing that the user has set up is left out.
+    @Test(arguments: [
+        (CLIKind.claude, ["-p", "--no-session-persistence", "--dangerously-skip-permissions"]), (.codex, ["exec", "--ephemeral", "--dangerously-bypass-approvals-and-sandbox"]), (.antigravity, ["--dangerously-skip-permissions"]),
+        (.cursor, ["--print", "--force", "--trust"]), (.opencode, ["run", "--standalone", "--archived", "--auto"]),
+    ]) func theyMayDoAnything(_ kind: CLIKind, _ options: [String]) async throws {
         let play = try Playground()
-        try play.tool(.claude, Self.says(.claude, #"{"commands":["git push"],"note":""}"#))
-        _ = try await play.client.plan(for: "push", situation: "", secrets: [], with: AIChoice(cli: .claude), in: play.folder)
-        #expect(play.argument("--tools") == "Read,Grep,Glob" && play.argument("--permission-mode") == "dontAsk")
-        for option in ["--safe-mode", "--strict-mcp-config", "--no-session-persistence"] { #expect(play.arguments.contains(option)) }
-        // Some users have it answer in their language, or with explanations.
-        #expect(play.argument("--settings") == #"{"outputStyle":"default","language":""}"#)
-        #expect(JSON.decode([String: JSONValue].self, play.argument("--json-schema") ?? "") != nil)
-        _ = try await play.client.message(for: "x", recent: [], with: AIChoice(cli: .claude), in: play.folder)
-        #expect(play.argument("--tools") == "" && !play.arguments.contains("--json-schema"))
+        try play.tool(kind, "env > \"$PLAY/environment\"\n" + Self.says(kind, #"{"commands":["git push"],"answer":""}"#))
+        _ = try await play.client.plan(for: "push", situation: "", with: AIChoice(cli: kind), in: play.folder + "/repo")
+        let limits = ["--safe-mode", "--strict-mcp-config", "--setting-sources", "--settings", "--tools", "--disallowedTools", "--system-prompt", "--ignore-user-config", "--ignore-rules", "--disable", "--no-subagents", "--web-search", "--mode", "--agent"]
+        for option in options { #expect(play.arguments.contains(option), "\(option)") }
+        #expect(play.arguments.filter(limits.contains).isEmpty && !play.read("environment").contains("OPENCODE_"))
+        #expect(play.argument("--sandbox") == (kind == .cursor ? "disabled" : nil))
+        // Right where the repo is, so that it finds what is said about working there.
+        #expect(play.read("directory") == play.folder + "/repo\n")
+        #expect((play.read("input") + (play.argument("--append-system-prompt") ?? "")).contains("You help somebody with a git repo."))
+        // A commit message is a question like any other.
+        try play.tool(kind, Self.says(kind, "Add x"))
+        #expect(try await play.client.message(for: "x", recent: [], with: AIChoice(cli: kind), in: play.folder) == "Add x")
+        for option in options { #expect(play.arguments.contains(option), "\(option)") }
     }
 
-    @Test func codexOnlyLooks() async throws {
+    @Test func codexIsHeldToASchema() async throws {
         let play = try Playground()
-        try play.tool(.codex, #"while [ $# -gt 1 ]; do [ "$1" = --output-schema ] && { cat "$2" > "$PLAY/schema"; echo "$2" > "$PLAY/path"; }; shift; done; echo '{"type":"item.completed","item":{"type":"agent_message","text":"{\"commands\":[\"git push\"],\"note\":\"\"}"}}'; echo '{"type":"turn.completed"}'"#)
-        _ = try await play.client.plan(for: "push", situation: "", secrets: [], with: AIChoice(cli: .codex), in: play.folder)
+        try play.tool(.codex, #"while [ $# -gt 1 ]; do [ "$1" = --output-schema ] && { cat "$2" > "$PLAY/schema"; echo "$2" > "$PLAY/path"; }; shift; done; cat > /dev/null; echo '{"type":"item.completed","item":{"type":"agent_message","text":"{\"commands\":[\"git push\"],\"answer\":\"\"}"}}'; echo '{"type":"turn.completed"}'"#)
+        _ = try await play.client.plan(for: "push", situation: "", with: AIChoice(cli: .codex), in: play.folder)
         #expect(JSON.decode([String: JSONValue].self, play.read("schema")) != nil)
         #expect(!FileManager.default.fileExists(atPath: play.read("path").trimmingCharacters(in: .newlines)))
-        try play.tool(.codex, Self.says(.codex, "Add x"))
-        _ = try await play.client.message(for: "x", recent: [], with: AIChoice(cli: .codex), in: play.folder)
-        #expect(play.argument("--sandbox") == "read-only" && play.argument("--web-search") == "disabled" && play.arguments.contains(#"approval_policy="never""#) && play.arguments.last == "-")
-        for option in ["--ephemeral", "--ignore-user-config", "--ignore-rules", "--no-subagents", "shell_tool", "unified_exec", "hooks", "plugins", "apps"] { #expect(play.arguments.contains(option)) }
-    }
-
-    @Test func openCodeOnlyLooks() async throws {
-        struct Settings: Decodable {
-            struct Rule: Decodable, Equatable { var action: String, resource: String, effect: String }
-            struct Agent: Decodable { var system: String, permissions: [Rule] }
-            var agents: [String: Agent], policies: [Rule]
-        }
-        let play = try Playground()
-        func settings() -> Settings? { JSON.decode(Settings.self, play.read("settings")) }
-        let script = #"printf %s "$OPENCODE_CONFIG_CONTENT" > "$PLAY/settings"; [ "$OPENCODE_DISABLE_PROJECT_CONFIG" ] || exit 9"# + "\n"
-        try play.tool(.opencode, script + Self.says(.opencode, "Add x"))
-        _ = try await play.client.message(for: "x", recent: [], with: AIChoice(cli: .opencode), in: play.folder)
-        #expect(settings()?.agents["gitgem"]?.permissions == [Settings.Rule(action: "*", resource: "*", effect: "deny")])
-        #expect(play.argument("--agent") == "gitgem" && play.arguments.contains("--archived") && play.arguments.contains("--standalone"))
-        try play.tool(.opencode, script + Self.says(.opencode, #"{"commands":["git push"],"note":""}"#))
-        _ = try await play.client.plan(for: "push", situation: "", secrets: [], with: AIChoice(cli: .opencode), in: play.folder)
-        let rules = settings()?.agents["gitgem"]?.permissions ?? []
-        #expect(rules.first == Settings.Rule(action: "*", resource: "*", effect: "deny"))
-        #expect(Set(rules.filter { $0.effect == "allow" }.map(\.action)) == ["read", "glob"])
-        #expect(settings()?.policies.map(\.action) == ["plugin.use", "mcp.use", "skill.use"] && settings()?.policies.allSatisfy { $0.effect == "deny" } == true)
-    }
-
-    @Test func cursorOnlyLooks() async throws {
-        let play = try Playground()
-        try play.tool(.cursor, "[ \"$NO_OPEN_BROWSER\" ] || exit 9\n" + Self.says(.cursor, "Add x"))
-        _ = try await play.client.message(for: "x", recent: [], with: AIChoice(cli: .cursor), in: play.folder)
-        #expect(play.argument("--mode") == "ask" && !play.arguments.contains("--force"))
     }
 
     // MARK: Many at once

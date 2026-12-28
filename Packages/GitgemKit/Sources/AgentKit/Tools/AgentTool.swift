@@ -4,6 +4,9 @@ import ProcessKit
 
 /// What sets one command line tool apart from the others: how it is asked, how it answers, and where it keeps its logs.
 /// Each has a file of its own and a line in `AgentClient.tool(for:)`.
+///
+/// Each works the way it does when the user starts it: with all they have set up, everything they are signed in to, and nothing that keeps it from doing
+/// something. It never asks before it does, because nobody is there to answer. What it should do and what not is only up to the question.
 protocol AgentTool: Sendable {
     var kind: CLIKind { get }
     var surroundings: Surroundings { get }
@@ -13,7 +16,7 @@ protocol AgentTool: Sendable {
     /// false: it needs the user to sign in first. Has to be quick.
     func isSignedIn() async throws -> Bool
     func models() async throws -> [AIModel]
-    /// What it says to a question, and nothing else that it writes. However it is asked, it must not be able to change anything.
+    /// What it says to a question, and nothing else that it writes.
     func answer(to question: Question, with choice: AIChoice, in folder: String) async throws -> String
     /// The same, for somebody who listens and may have something to add. What it hasn't read when it's done has to be asked again.
     func answer(to question: Question, with choice: AIChoice, in folder: String, over line: Wire.Line) async throws -> String
@@ -23,15 +26,11 @@ protocol AgentTool: Sendable {
 
 /// Something to ask. The same for every tool.
 struct Question: Sendable {
-    /// Who is asked. Takes the place of the tool's own instructions to its model, where that is possible.
+    /// Who is asked. Goes on top of the tool's own instructions to its model.
     var role: String
     var text: String
     /// What the answer looks like, as a JSON Schema. nil: just text.
     var schema: String?
-    /// Lets it look at the files in the folder. Otherwise it only knows what `text` says.
-    var readsFiles = false
-    /// Those it must not look at then.
-    var secrets = Secrets()
     var timeout: Duration
     /// What it has to know about everything that is said to it while it's at it.
     var onNotes: String?

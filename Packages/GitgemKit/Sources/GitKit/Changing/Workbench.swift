@@ -311,8 +311,8 @@ extension Workbench {
         let all = try await text(["rev-list"] + commits.sorted() + ["--not"] + others.sorted() + refs.map { "--exclude=" + $0 } + Self.everyRef)
         return commits.intersection(all.split(separator: "\n").map(String.init))
     }
-    /// What is needed to undo a plan is only there for a while, so that doesn't count.
-    static let everyRef = ["--exclude=refs/gitgem/undo/*", "--glob=refs/*"]
+    /// What is needed to undo a plan is only there for a while, so that doesn't count. Neither does a ref whose commit isn't here: it leads to nothing.
+    static let everyRef = ["--ignore-missing", "--exclude=refs/gitgem/undo/*", "--glob=refs/*"]
 
     /// Keeps a commit reachable under refs/gitgem, so that no cleaning up ever deletes it. A name that has something else already gets a number. Gives back
     /// the new ref, or nil when it was there before.

@@ -7,7 +7,10 @@ public struct GitClient: GitService {
     public init() {}
 
     /// Settings that would change what git writes, or make it wait for somebody.
-    private static let plain = ["-c", "color.ui=false", "-c", "core.quotepath=false", "-c", "core.pager=cat", "-c", "advice.detachedHead=false", "--no-pager"]
+    private static let plain = ["-c", "color.ui=false", "-c", "core.quotepath=false", "-c", "core.pager=cat", "-c", "advice.detachedHead=false"] + ownRefs + ["--no-pager"]
+    /// Tools for agents keep refs of their own, like a checkpoint for each step. In a synced repo one of them can be there without its commit, and a fetch
+    /// asks all refs what is here already: it would fail because of something that has nothing to do with it. So it only asks branches and tags.
+    private static let ownRefs = ["refs/", "!refs/heads/", "!refs/remotes/", "!refs/tags/"].flatMap { ["-c", "fetch.hideRefs=" + $0] }
     /// Only for looking. Nothing here ever refreshes git's index, so files have to be recognized by their date and size alone. In a repo that was
     /// copied or synced from another Mac, git would otherwise read all of them again, every time. And it shouldn't start a daemon for this.
     private static let looking = ["-c", "core.checkStat=minimal", "-c", "core.trustCtime=false", "-c", "core.fsmonitor=false", "-c", "diff.autoRefreshIndex=false"]

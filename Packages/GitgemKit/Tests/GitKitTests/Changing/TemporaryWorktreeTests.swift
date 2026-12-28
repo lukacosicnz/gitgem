@@ -4,6 +4,26 @@ import Testing
 @testable import GitKit
 
 struct TemporaryWorktreeTests {
+    /// For somebody who wants to know what some commits do: their files, and all that they change.
+    @Test func withWhatCommitsChange() async throws {
+        let lab = try await ChangingLab(), first = try await lab.hash("HEAD")
+        try await lab.commit("One", ["a.txt": "one\nTWO\nthree\n", "app/.env": "KEY=made-up\n"])
+        let last = try await lab.commit("Two", ["b.txt": "b\n"])
+        try await lab.commit("Three", ["c.txt": "c\n"])
+        let repo = try await lab.read(), folder = try await lab.git.temporaryWorktree(of: repo, after: .range(repo.id, from: first, to: last), neverCommit: [".env"])
+        let diff = try #require(lab.text(Delivery.diff, in: folder))
+        #expect(diff.contains("-two\n+TWO") && diff.contains("+b\n") && !diff.contains("made-up") && !diff.contains("c.txt"))
+        #expect(lab.text("b.txt", in: folder) == "b\n" && !lab.exists("c.txt", in: folder))
+        #expect(try await lab.status().isEmpty)
+        await lab.git.removeTemporaryWorktree(folder, of: repo.id)
+        #expect(!FileManager.default.fileExists(atPath: folder))
+        // From before there was anything.
+        let whole = try await lab.git.temporaryWorktree(of: repo, after: .range(repo.id, from: DiffSource.nothing, to: first), neverCommit: [])
+        #expect(lab.text(Delivery.diff, in: whole)?.contains("+one\n+two") == true)
+        await lab.git.removeTemporaryWorktree(whole, of: repo.id)
+        await #expect(throws: Failure.self) { _ = try await lab.git.temporaryWorktree(of: repo, after: .range(repo.id, from: first, to: String(repeating: "ab", count: 20)), neverCommit: []) }
+    }
+
     private func names(_ folder: String, in lab: ChangingLab) -> [String] { (try? FileManager.default.contentsOfDirectory(atPath: lab.repo + "/.git/" + folder)) ?? [] }
     private func name(_ path: String) -> String { (path as NSString).lastPathComponent }
     /// As if it had been made two days ago.

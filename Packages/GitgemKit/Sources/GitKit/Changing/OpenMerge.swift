@@ -47,8 +47,10 @@ struct OpenMerge: Sendable {
         var conflicts: [Conflict] = []
         for file in files {
             if file.names != nil || file.text == nil { conflicts.append(Conflict(id: conflicts.count, path: file.path, line: 1, kind: file.kind, trunk: file.ours.lines, branch: file.theirs.lines)) }
-            for (sides, line) in zip(file.text?.open ?? [], file.starts) {
-                conflicts.append(Conflict(id: conflicts.count, path: file.path, line: line, trunk: ConflictText.strings(sides.trunk), branch: ConflictText.strings(sides.branch), base: ConflictText.strings(sides.base)))
+            for ((sides, around), line) in zip(zip(file.text?.open ?? [], file.text?.around(12) ?? []), file.starts) {
+                var conflict = Conflict(id: conflicts.count, path: file.path, line: line, trunk: ConflictText.strings(sides.trunk), branch: ConflictText.strings(sides.branch), base: ConflictText.strings(sides.base))
+                (conflict.above, conflict.below) = (around.above, around.below)
+                conflicts.append(conflict)
             }
         }
         return conflicts

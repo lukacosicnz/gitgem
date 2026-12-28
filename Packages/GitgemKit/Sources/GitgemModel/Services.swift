@@ -94,13 +94,25 @@ public protocol GitService: Sendable {
     // MARK: Plans
     /// Splits a command into arguments. nil when it isn't a plain git or gh command, or does more than it seems.
     func arguments(of command: String) -> [String]?
-    func run(_ arguments: [String], in folder: String) async throws
+    /// Whether it only shows something.
+    func isReading(_ arguments: [String]) -> Bool
+    /// Returns what it wrote.
+    @discardableResult func run(_ arguments: [String], in folder: String) async throws -> String
+    /// The same for any other command, the way it runs in the user's terminal. When it fails, what it has changed until then stays.
+    @discardableResult func run(inShell command: String, in folder: String) async throws -> String
     /// Remembers all branches, where each working tree is, and the files of `checkout`.
     func remember(_ repo: Repo, _ checkout: Checkout) async throws -> UndoPoint
     /// Puts it all back, on the remote as well as far as nobody else has pushed there since.
     func restore(_ point: UndoPoint) async throws
     /// A folder with the files of a commit, inside the repo's git folder. It isn't listed as a checkout.
     func temporaryWorktree(of repo: RepoID, at ref: String) async throws -> String
+    /// The same with the files as they are at the end of `source`. Next to them, `Delivery.diff` has all that it changes, without the files that are secret.
+    func temporaryWorktree(of repo: Repo, after source: DiffSource, neverCommit: [String]) async throws -> String
+    /// The same with what git makes of merging a branch or stage into the trunk. Where the two disagree, its files have git's markers.
+    func temporaryMerge(of branch: String, in repo: Repo) async throws -> String
+    /// Puts the answers and fixes into that folder. Gives back what can't be right then, as far as that can be counted.
+    /// Next to them, `Merge.changes` has what each side did since they were the same, without the files that are secret.
+    func fill(_ folder: String, with resolution: Resolution, of branch: String, in repo: Repo, neverCommit: [String]) async throws -> [Flaw]
     func removeTemporaryWorktree(_ path: String, of repo: RepoID) async
 }
 
@@ -164,8 +176,8 @@ public struct UndoPoint: Hashable, Codable, Sendable {
     }
 }
 
-/// The AI tools. They only ever answer: none of them gets to change a file or run a command that does. Neither do they get to see
-/// files that match `secrets`, which are patterns like those of `Settings.neverCommit`.
+/// The AI tools, as the user has installed them and with every permission. They are asked for answers, and told to change nothing by themselves, but nothing
+/// here would stop them. `secrets` are patterns like those of `Settings.neverCommit`: conflicts in such files are for the user.
 public protocol AgentService: Sendable {
     /// Which tools are there. Quick, without models.
     func find() async -> [CLI]
@@ -173,20 +185,40 @@ public protocol AgentService: Sendable {
     func models(of kind: CLIKind) async throws -> [AIModel]
     /// One line that says what changed, in the style of `recent` titles.
     func message(for digest: String, recent: [String], with choice: AIChoice, in folder: String) async throws -> String
-    func plan(for prompt: String, situation: String, secrets: [String], with choice: AIChoice, in folder: String) async throws -> Plan
+    /// What to say to that, or which commands do it. `results`: those that have run already because it asked for them. `isLast`: it has to come to an end.
+    func plan(for prompt: String, situation: String, after results: [PlanResult], isLast: Bool, with choice: AIChoice, in folder: String, over wire: Wire?) async throws -> Plan
     /// What should replace each conflict, by its id. `folder` has the branch's files to look at. Conflicts in secret files have no answer.
     /// `comesBack`: the branch is a stage, and what was committed right there returns to the trunk.
     func resolve(_ conflicts: [Conflict], branch: String, trunk: String, about: String, comesBack: Bool, secrets: [String], with choice: AIChoice, in folder: String, over wire: Wire) async throws -> [Int: Solution]
+    /// Looks at the whole merge once every conflict has an answer. `folder` has it.
+    func review(_ merge: Merge, secrets: [String], with choice: AIChoice, in folder: String, over wire: Wire) async throws -> Review
+    /// What commits change where they are about to go, and how risky that is. `folder` has their files, and what they change.
+    func explain(_ delivery: Delivery, with choice: AIChoice, in folder: String, over wire: Wire) async throws -> Explanation
+    /// Answers what the user has said about `explanation`. That is on the wire, and `before` has what was said earlier.
+    func reply(about delivery: Delivery, _ explanation: Explanation, before: [Exchange], with choice: AIChoice, in folder: String, over wire: Wire) async throws -> Reply
     /// What the tools' own logs say about sessions in these folders. Only reads what it needs, never sends it anywhere.
     func sessions(since: Date, below folders: [String]) async -> [SessionLog]
 }
 
 public struct Plan: Hashable, Codable, Sendable {
     public var commands: [String]
-    public var note: String?
-    public init(commands: [String], note: String? = nil) {
+    /// For the user to read.
+    public var answer: String?
+    public init(commands: [String], answer: String? = nil) {
         self.commands = commands
-        self.note = note
+        self.answer = answer
+    }
+}
+
+/// A command of a plan that has run, and what it wrote.
+public struct PlanResult: Hashable, Sendable {
+    public var command: String
+    public var output: String
+    public var hasFailed: Bool
+    public init(_ command: String, output: String, hasFailed: Bool = false) {
+        self.command = command
+        self.output = output
+        self.hasFailed = hasFailed
     }
 }
 

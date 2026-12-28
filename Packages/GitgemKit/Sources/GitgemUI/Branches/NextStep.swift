@@ -24,7 +24,7 @@ enum NextStep: Equatable {
             }
         } else if case .conflicts = branch.merge, let resolution, resolution.phase == .resolving {
             self = .resolving(done: resolution.conflicts.count { $0.answer != nil }, all: resolution.conflicts.count)
-        } else if case .conflicts = branch.merge, resolution?.isComplete != true {
+        } else if case .conflicts = branch.merge, resolution?.isComplete != true || Solving(key, model) == .open {
             self = .resolve
         } else {
             let merge = Action.merge(key, branch.method, pushes: repo.remote != nil)

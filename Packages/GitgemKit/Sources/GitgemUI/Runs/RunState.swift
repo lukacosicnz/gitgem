@@ -10,6 +10,8 @@ struct RunState {
     struct File: Identifiable, Hashable {
         enum State: Hashable {
             case waiting, working, solved
+            /// Something in it can't be right, whoever looked at it.
+            case broken
             /// The sides contradict each other, so the user should look at what was taken.
             case doubtful
             /// Nobody has solved it.
@@ -34,22 +36,27 @@ struct RunState {
     let files: [File]
     /// How many have no answer, how many of those only the user can give, and how many are worth a look.
     let missing: Int, yours: Int, doubtful: Int
+    /// What doesn't work together. nil: nobody has looked at that.
+    let flaws: [Flaw]?
+    /// The conflicts, also once they are merged.
+    let resolution: Resolution?
     private let job: Job?
 
     init(_ run: MergeRun, _ model: AppModel, job: Job? = nil) {
         self.run = run
         self.job = job
-        let conflicts = model.resolutions[run.branch]?.conflicts ?? [], secrets = SecretRule(model.settings.neverCommit), isBusy = run.outcome == nil
+        let resolution = run.isMerged ? run.result : model.resolutions[run.branch], conflicts = resolution?.conflicts ?? [], secrets = SecretRule(model.settings.neverCommit), isBusy = run.outcome == nil
         var missing = 0, yours = 0, doubtful = 0
         // Those that somebody was asked about keep their order, so that nothing jumps around while they are being solved.
         var paths = run.talks.flatMap(\.paths)
-        for path in conflicts.map(\.path) where !paths.contains(path) { paths.append(path) }
+        for path in conflicts.map(\.path) + (resolution?.fixes ?? []).map(\.path) + (resolution?.flaws ?? []).map(\.path) where !paths.contains(path) { paths.append(path) }
+        (self.resolution, flaws) = (resolution, resolution?.flaws)
         let files = paths.compactMap { path -> File? in
             let mine = conflicts.filter { $0.path == path }, talk = run.talk(about: path), all = mine.isEmpty ? run.counts[path] ?? 0 : mine.count
+            let isFixed = resolution?.fixes.contains { $0.path == path } == true, flaw = resolution?.flaws?.first { $0.path == path }
             // Another commit may have solved it in the meantime.
-            guard !mine.isEmpty || run.isMerged || isBusy else { return nil }
-            func file(_ state: File.State, _ brief: String? = nil, _ some: Int? = nil) -> File { File(path: path, state: state, brief: brief, amount: some.map { $0 < all } == true ? "\(some ?? 0) of \(all)" : "\(all)") }
-            if run.isMerged { return file(.solved) }
+            guard !mine.isEmpty || isFixed || flaw != nil || run.isMerged || isBusy else { return nil }
+            func file(_ state: File.State, _ brief: String? = nil, _ some: Int? = nil) -> File { File(path: path, state: state, brief: brief, amount: all == 0 ? "" : some.map { $0 < all } == true ? "\(some ?? 0) of \(all)" : "\(all)") }
             let open = mine.filter { $0.pick == nil }, isBinary = open.contains { $0.kind == .binary }, isOwn = !open.isEmpty && (isBinary || secrets.matches(path))
             if isOwn { yours += open.count } else { missing += open.count }
             doubtful += mine.count(where: \.isDoubtful)
@@ -61,11 +68,12 @@ struct RunState {
                 return file(.open, talk?.state == .stopped ? "stopped" : "no answer", open.count)
             }
             let doubts = mine.count(where: \.isDoubtful)
-            return doubts > 0 ? file(.doubtful, "contradict each other", doubts) : file(.solved)
+            if let flaw, !run.isMerged { return file(.broken, flaw.text) }
+            return doubts > 0 ? file(.doubtful, "to check", doubts) : file(.solved, isFixed ? "fixed" : nil)
         }
         // Once it's over, what is left to do comes first.
-        let order: [File.State] = [.open, .unseen, .yours, .doubtful]
-        self.files = isBusy || run.isMerged ? files : order.flatMap { state in files.filter { $0.state == state } } + files.filter { !order.contains($0.state) }
+        let order: [File.State] = [.broken, .open, .unseen, .yours, .doubtful]
+        self.files = isBusy ? files : order.flatMap { state in files.filter { $0.state == state } } + files.filter { !order.contains($0.state) }
         (self.missing, self.yours, self.doubtful) = (missing, yours, doubtful)
     }
 
@@ -73,12 +81,13 @@ struct RunState {
     var title: (text: String, mood: Mood) {
         if job?.isBusy == true { return ("Merging", .usual) }
         return switch run.outcome {
-        case nil: (run.found == nil ? "Finding Conflicts" : "Solving", .usual)
+        case nil: (run.found == nil ? "Finding Conflicts" : run.review?.isBusy == true ? "Reviewing" : "Solving", .usual)
         case .merged: ("Merged", .good)
         case .failed(let title, _): (title, .bad)
         case .moved(let side) where missing > 0: ("\(side) moved on", .attention)
         case .stopped where missing > 0: ("Stopped", .usual)
-        case .ended, .moved, .stopped: missing > 0 ? ("No answer for \(missing.grouped)", .bad) : yours > 0 ? ("\(yours.grouped) for you", .attention) : ("Solved", .good)
+        case .ended, .moved, .stopped:
+            if missing > 0 { ("No answer for \(missing.grouped)", .bad) } else if let flaws, !flaws.isEmpty { (flaws.count == 1 ? "1 problem" : "\(flaws.count.grouped) problems", .bad) } else if yours > 0 { ("\(yours.grouped) for you", .attention) } else if run.review?.problem != nil { ("Not reviewed", .attention) } else { ("Solved", .good) }
         }
     }
 
@@ -86,9 +95,9 @@ struct RunState {
     var note: (text: String, mood: Mood)? {
         switch run.outcome {
         case nil: nil
-        case .merged(let date, _): ("merged " + date.formatted(date: .omitted, time: .shortened), .good)
+        case .merged(let date, _): doubtful > 0 ? ("merged, \(doubtful.grouped) to check", .attention) : ("merged " + date.formatted(date: .omitted, time: .shortened), .good)
         case .failed: ("failed", .bad)
-        case .ended where missing == 0 && yours == 0: doubtful > 0 ? ("\(doubtful.grouped) to check", .attention) : nil
+        case .ended where title.text == "Solved": doubtful > 0 ? ("\(doubtful.grouped) to check", .attention) : nil
         default: title.text == "Solved" ? nil : (title.text.prefix(1).lowercased() + title.text.dropFirst(), title.mood)
         }
     }

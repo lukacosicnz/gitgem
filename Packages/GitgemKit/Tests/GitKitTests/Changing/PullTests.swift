@@ -1,5 +1,6 @@
 import Foundation
 import GitgemModel
+import ProcessKit
 import Testing
 @testable import GitKit
 
@@ -36,6 +37,43 @@ struct PullTests {
         try await pull(in: lab)
         #expect(try await lab.status() == [" M in/a.txt", " D in/gone.txt"])
         #expect(lab.text("in/a.txt") == "ONE\n2\n3\n4\nFIVE\n" && !lab.exists("out"))
+    }
+
+    /// A checkpoint of some tool was synced without its commit. git on its own can't fetch then, but that's no reason why a branch shouldn't get anywhere.
+    @Test func brokenRefOfSomeTool() async throws {
+        let lab = try await ChangingLab(), checkpoint = "refs/tool/checkpoints/5", nothing = String(repeating: "ab", count: 20)
+        try await lab.run("push", "-q", "origin", "main:production")
+        let theirs = try await lab.pushFromElsewhere(["b.txt": "b\n"])
+        try FileManager.default.createDirectory(atPath: lab.repo + "/.git/refs/tool/checkpoints", withIntermediateDirectories: true)
+        try lab.write(nothing + "\n", to: ".git/" + checkpoint)
+        await #expect(throws: CommandError.self) { try await lab.run("fetch", "-q") }
+
+        try await lab.git.fetch(try await lab.read().id)
+        #expect(try await lab.hash("origin/main") == theirs)
+        try await pull(in: lab)
+        #expect(try await lab.hash("HEAD") == theirs)
+        let mine = try await lab.commit("Mine", ["c.txt": "c\n"])
+        try await lab.pushFromElsewhere(["d.txt": "d\n"])
+        try await pull(rebase: true, in: lab)
+        try await lab.git.push(try await lab.checkout(), in: try await lab.read(), force: false)
+        let repo = try await lab.read(stages: ["main", "production"]), main = try await lab.hash("main")
+        _ = try await lab.git.promote(Promotion(repo.id, from: "main", to: "production", commit: nil, anyway: false), in: repo)
+        #expect(try await [lab.onServer("main"), lab.onServer("production")] == [main, main] && main != mine)
+        let point = try await lab.git.remember(try await lab.read(), try await lab.checkout())
+        try await lab.pushFromElsewhere(["e.txt": "e\n"])
+        try await lab.git.run(try #require(lab.git.arguments(of: "git pull")), in: lab.repo)
+        #expect(lab.exists("e.txt"))
+        try await lab.git.restore(point)
+        #expect(!lab.exists("e.txt"))
+        try lab.write("f\n", to: "f.txt")
+        _ = try await lab.git.commit(Commission(), message: "By hand", in: try await lab.checkout(), neverCommit: [])
+        try await lab.run("branch", "merged")
+        let now = try await lab.read()
+        try await lab.git.delete([try #require(now.branch("merged"))], in: now, scope: .local)
+        #expect(try await lab.find("refs/heads/merged") == nil)
+        #expect(try await lab.status().isEmpty)
+        // It's not ours to clean up: its commit may still be on the way.
+        #expect(lab.text(".git/" + checkpoint) == nothing + "\n")
     }
 
     @Test func merging() async throws {

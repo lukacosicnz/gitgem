@@ -3,7 +3,7 @@ import GitgemModel
 import ProcessKit
 
 extension GitClient {
-    public func run(_ arguments: [String], in folder: String) async throws {
+    @discardableResult public func run(_ arguments: [String], in folder: String) async throws -> String {
         try await Failure.translating {
             guard let plan = PlanCommand(arguments) else { throw Failure("Not allowed", detail: arguments.joined(separator: " ")) }
             let home = Workbench(self, folder), bench = Workbench(self, try plan.place.map(home.own) ?? folder)
@@ -11,7 +11,7 @@ extension GitClient {
             guard !plan.isReading else {
                 let output = try await bench.execute(plan)
                 guard output.succeeded else { throw Failure(output, of: plan) }
-                return
+                return output.said
             }
             let note = try await home.note()
             for pause in [150, 400, 900, 1800, nil] {
@@ -21,8 +21,36 @@ extension GitClient {
                     try await Task.sleep(for: .milliseconds(pause))
                 }
             }
+            return ""
         }
     }
+
+    /// Nobody knows what it's going to do. So whatever is different afterwards counts as its own and can be undone here, but not what it did on a server.
+    @discardableResult public func run(inShell command: String, in folder: String) async throws -> String {
+        try await Failure.translating {
+            let bench = Workbench(self, folder), note = try await bench.note(), before = try await bench.facts(), start = Date.now
+            let result: Result<Output, any Error>
+            do { result = .success(try await Command("/bin/zsh", ["-lc", command], in: folder, environment: Workbench.quiet, timeout: .seconds(3600)).run()) } catch { result = .failure(error) }
+            // It may have come far before it failed or was stopped.
+            try await Workbench.finishing {
+                guard let note else { return }
+                try await bench.record(before.traces(to: try await bench.facts(since: (before, start), trusting: true)) { thing, _ in !thing.isRemote }, [], in: note)
+            }
+            let output = try result.get()
+            guard output.succeeded else { throw Failure("Didn’t work", detail: output.said.isEmpty ? "It ended with \(output.status)" : output.said) }
+            return output.said
+        }
+    }
+}
+
+extension Thing {
+    /// What git knows about a server, which is still so when everything here is as before.
+    fileprivate var isRemote: Bool { if case .ref(let ref) = self { ref.hasPrefix("refs/remotes/") } else { false } }
+}
+
+extension Output {
+    /// Git writes what it did to one or the other.
+    fileprivate var said: String { [text, errorText].filter { !$0.isEmpty }.joined(separator: "\n") }
 }
 
 extension Failure {
@@ -134,23 +162,25 @@ extension Workbench {
         guard try await text(["remote"]).split(separator: "\n").contains(where: { $0 == remote }) else { throw Failure("No such remote", detail: remote) }
     }
 
+    /// Nobody is there to answer a question or to close an editor.
+    fileprivate static let quiet = ["GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1", "GH_PAGER": "cat", "GH_EDITOR": "true", "GH_BROWSER": "true", "NO_COLOR": "1", "PAGER": "cat", "GIT_PAGER": "cat", "GIT_TERMINAL_PROMPT": "0", "GIT_EDITOR": "true", "GIT_SEQUENCE_EDITOR": "true", "GIT_MERGE_AUTOEDIT": "no"]
+
     fileprivate func execute(_ plan: PlanCommand, _ settings: [String] = [], with more: [String: String] = [:]) async throws -> Output {
         if plan.isGit {
             var command = command(settings + plan.words)
             command.environment.merge(more) { $1 }
             return try await command.run()
         }
-        let quiet = ["GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1", "GH_PAGER": "cat", "GH_EDITOR": "true", "GH_BROWSER": "true", "NO_COLOR": "1", "GIT_TERMINAL_PROMPT": "0", "GIT_EDITOR": "true", "GIT_SEQUENCE_EDITOR": "true", "GIT_MERGE_AUTOEDIT": "no"]
-        return try await Command("gh", plan.words, in: folder, environment: quiet, timeout: .seconds(3600)).run()
+        return try await Command("gh", plan.words, in: folder, environment: Self.quiet, timeout: .seconds(3600)).run()
     }
 
     /// Runs a command that changes something, and writes down what it did. When it fails or is stopped, everything is as before.
-    fileprivate func carryOut(_ plan: PlanCommand, from home: Workbench, _ note: FoundNote?) async throws {
+    fileprivate func carryOut(_ plan: PlanCommand, from home: Workbench, _ note: FoundNote?) async throws -> String {
         let before = plan.changesFiles ? try await facts() : try await facts(withIndex: false), (ready, settings) = try await prepared(plan, before, from: home), mine = before.status.entries.filter(isKept)
         let spare = if plan.discards, let files = before.files, !mine.isEmpty { try await pack(mine, files, from: before.status) } else { String?.none }, start = Date.now
         do {
-            let sent = plan.name == "push" ? try await push(ready, settings, before) : []
-            if plan.name != "push", case let output = try await execute(ready, settings), !output.succeeded {
+            let sent = plan.name == "push" ? try await push(ready, settings, before) : [], output = plan.name == "push" ? nil : try await execute(ready, settings)
+            if let output, !output.succeeded {
                 let known = Set(before.status.entries.filter { $0.kind == .conflicted }.map(\.path)), open = plan.changesFiles ? try await status().entries.filter { $0.kind == .conflicted && !known.contains($0.path) }.map(\.path) : []
                 throw Failure(output, of: plan, open: open)
             }
@@ -163,6 +193,7 @@ extension Workbench {
                     throw error
                 }
             }
+            return output?.said ?? ""
         } catch {
             // What has reached the server is there. All that a push changes here is what the branch follows.
             try await giveUp(because: error, note: "reset: \(plan.name) didn’t work") {
@@ -215,7 +246,7 @@ extension Workbench {
     }
 
     /// Adds to the note what a command did, with everything that is needed to take it back.
-    private func record(_ new: Traces, _ kept: [String], in found: FoundNote) async throws {
+    fileprivate func record(_ new: Traces, _ kept: [String], in found: FoundNote) async throws {
         var new = new, note = found.note
         // It was in a folder that is only there for a moment. Nobody will miss what is checked out in it.
         if !Self.isSame(folder, note.point.checkout.path) {

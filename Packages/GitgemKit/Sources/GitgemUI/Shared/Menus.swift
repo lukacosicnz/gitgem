@@ -151,7 +151,7 @@ struct Menus {
             if branch.merge != .merged { entries.append(.run("Open Pull Request…", .openPull(key), in: model, isEnabled: model.isGitHubReady)) }
             if branch.remote.isPresent { entries.append(MenuEntry("Open on GitHub") { model.engine?.openOnGitHub(key.repo, .branch(branch.name)) }) }
         }
-        entries += [MenuEntry("Copy Name") { copy(branch.name) }, .divider, .run("Delete…", .delete(key.repo, branches: [branch.name], branch.remote.isPresent ? .localAndRemote : .local), in: model, isEnabled: !isHere && !model.isDeleteBusy(for: [branch.name], in: key.repo))]
+        entries += [MenuEntry("Copy Name") { Clipboard.copy(branch.name) }, .divider, .run("Delete…", .delete(key.repo, branches: [branch.name], branch.remote.isPresent ? .localAndRemote : .local), in: model, isEnabled: !isHere && !model.isDeleteBusy(for: [branch.name], in: key.repo))]
         return entries
     }
 
@@ -242,7 +242,7 @@ struct Menus {
 
     /// The ⋯ in a hunk's header. Only uncommitted hunks can be changed.
     func hunk(_ hunk: Hunk, path: String, kind: FileChange.Kind = .modified, in source: DiffSource) -> [MenuEntry] {
-        let opening = [MenuEntry("Copy") { copy(hunk.lines.map { ($0.kind == .added ? "+" : $0.kind == .removed ? "-" : " ") + $0.text }.joined(separator: "\n")) },
+        let opening = [MenuEntry("Copy") { Clipboard.copy(hunk.lines.map { ($0.kind == .added ? "+" : $0.kind == .removed ? "-" : " ") + $0.text }.joined(separator: "\n")) },
                        MenuEntry("Open in \(model.editor?.name ?? "Editor")", isEnabled: model.editor != nil && kind != .deleted) { model.checkout(of: source).map { model.engine?.open(path, line: hunk.newStart, in: $0, with: nil) } }]
         guard case .working(let id) = source, kind != .conflicted else { return opening }
         var actions = [MenuEntry.run("Discard Hunk…", .discardHunk(id, path: path, hunk), in: model)]
@@ -257,7 +257,7 @@ struct Menus {
     func file(_ file: FileChange, in source: DiffSource) -> [MenuEntry] {
         let opening = [MenuEntry("Open in \(model.editor?.name ?? "Editor")", isEnabled: model.editor != nil && file.kind != .deleted) { model.checkout(of: source).map { model.engine?.open(file.path, line: nil, in: $0, with: nil) } },
                        MenuEntry("Show in Finder", isEnabled: file.kind != .deleted) { model.checkout(of: source).map { model.engine?.reveal(file.path, in: $0) } },
-                       MenuEntry("Copy Path") { copy(file.path) }]
+                       MenuEntry("Copy Path") { Clipboard.copy(file.path) }]
         guard case .working(let id) = source else { return opening }
         if file.kind == .conflicted { return opening + [.divider] + conflicts([file.path], in: id) }
         // What is discarded stays in the repo, and that would only make this one as large.
@@ -268,13 +268,8 @@ struct Menus {
     /// Next to Revert, and right click on a commit. `place` is the working tree that it is shown for.
     func commit(_ commit: Commit, in repo: RepoID, at place: CheckoutID? = nil) -> [MenuEntry] {
         [.run("Revert", .revert(repo, commit: commit.id, in: place), in: model), .divider,
-         MenuEntry("Copy Hash") { copy(commit.id) }, MenuEntry("Copy Message") { copy(commit.body.isEmpty ? commit.title : commit.title + "\n\n" + commit.body) },
+         MenuEntry("Copy Hash") { Clipboard.copy(commit.id) }, MenuEntry("Copy Message") { Clipboard.copy(commit.body.isEmpty ? commit.title : commit.title + "\n\n" + commit.body) },
          MenuEntry("Open on GitHub", isEnabled: model.repos[repo]?.remote?.slug != nil) { model.engine?.openOnGitHub(repo, .commit(commit.id)) }]
-    }
-
-    private func copy(_ text: String) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
     }
 }
 

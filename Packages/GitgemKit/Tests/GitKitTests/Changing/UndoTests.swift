@@ -73,8 +73,7 @@ struct UndoTests {
         let point = try await lab.git.remember(Repo(id: RepoID(lab.repo), name: "repo", checkouts: [checkout]), checkout)
         let folder = isolated ? try await lab.git.temporaryWorktree(of: RepoID(lab.repo), at: "refs/heads/main") : lab.repo
         for command in commands {
-            let arguments = try #require(lab.git.arguments(of: command), "\(command)")
-            do { try await lab.git.run(arguments, in: folder) } catch { throw Failure(command, detail: "\(error)") }
+            do { if let arguments = lab.git.arguments(of: command) { try await lab.git.run(arguments, in: folder) } else { try await lab.git.run(inShell: command, in: folder) } } catch { throw Failure(command, detail: "\(error)") }
         }
         if isolated { await lab.git.removeTemporaryWorktree(folder, of: RepoID(lab.repo)) }
         return point
@@ -100,6 +99,9 @@ struct UndoTests {
         ["git config user.name Somebody", "git config pull.rebase true", "git config --unset user.email", "git remote add up https://github.com/a/b"], ["git remote remove origin"], ["git remote rename origin up"],
         ["git stash -u", "git bisect start HEAD HEAD~3"], ["git stash -u", "git bisect start HEAD HEAD~3", "git bisect good", "git bisect reset"],
         ["git fetch origin other:from-other", "git pull", "git gc"], ["git stash -u", "git pull --rebase"],
+        // Not known, so these run in a shell.
+        ["printf 'by a script\\n' > c.txt && mkdir made && echo 1 > made/x.txt", "rm b.txt new/file.txt; chmod +x a.txt"], ["git switch -c x && git add -A && git commit -qm All", "sed -i '' s/b/B/ b.txt", "git push -u origin x"],
+        ["git tag -d v1; git stash drop; git config user.name Somebody; git branch -D other", "git reset -q --hard HEAD~2 || true"], ["git -c user.name=X merge other --no-edit --autostash"],
     ]) func bringsEverythingBack(commands: [String]) async throws {
         let lab = try await busyLab(announces: !commands.joined().contains("stash")), before = try await everything(in: lab), point = try await run(commands, in: lab)
         // Nothing that only exists here was ever touched.
@@ -117,6 +119,25 @@ struct UndoTests {
         #expect(after.server == before.server && after.hidden == before.hidden)
         #expect(try await lab.lines("for-each-ref", "refs/gitgem/undo", "refs/gitgem/discarded", "refs/gitgem/deleted").isEmpty)
         #expect(try await lab.run("fsck", "--strict", "--no-dangling", "--connectivity-only").isEmpty)
+    }
+
+    /// Nobody can know what it did before it failed, so that has to go as well.
+    @Test func halfOfAScript() async throws {
+        let lab = try await busyLab(announces: true), before = try await everything(in: lab), point = try await run([], in: lab)
+        await #expect(throws: Failure("Didn’t work", detail: "said\nbad")) { try await lab.git.run(inShell: "echo half > a.txt; echo said; echo bad >&2; exit 3", in: lab.repo) }
+        #expect(lab.text("a.txt") == "half\n")
+        #expect(try await lab.fails("Didn’t work") { try await lab.git.run(inShell: "exit 3", in: lab.repo) }.detail == "It ended with 3")
+        #expect(try await lab.git.run(inShell: "echo $PWD | sed 's|.*/||'; test -t 0 || echo nobody types", in: lab.repo) == "repo\nnobody types")
+        try await lab.git.restore(point)
+        #expect(try await everything(in: lab) == before)
+    }
+
+    /// What a script did on a server stays there, and this repo goes on knowing it.
+    @Test func whatAScriptPushedStays() async throws {
+        let lab = try await busyLab(), main = try await lab.hash("main"), point = try await run(["git push -q origin main && git push -q origin main:refs/heads/fresh"], in: lab)
+        try await lab.git.restore(point)
+        for ref in ["refs/heads/main", "refs/heads/fresh"] { #expect(try await lab.find(ref, in: lab.server) == main, "\(ref)") }
+        for ref in ["refs/heads/main", "refs/remotes/origin/main", "refs/remotes/origin/fresh"] { #expect(try await lab.find(ref) == main, "\(ref)") }
     }
 
     @Test func aPlanWithoutCommands() async throws {

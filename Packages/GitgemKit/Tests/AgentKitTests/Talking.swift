@@ -56,14 +56,13 @@ extension Playground {
     }
 
     /// Codex's server, up to the question. `turn` is what it does when it's asked, `more` when it hears anything else. `turns` counts the questions.
-    func codexServer(settings: String = #"{"mcp_servers":{"mine":{"command":"x"}}}"#, sandbox: String = "readOnly", approval: String = "never", turn: String, more: String = ":") throws {
+    func codexServer(turn: String, more: String = ":") throws {
         try talker(.codex, #"""
             case "$line" in
             *'"method":"initialize"'*) echo '{"id":1,"result":{"userAgent":"x"}}';;
             *'"method":"initialized"'*) ;;
-            *'"method":"config/read"'*) echo '{"id":2,"result":{"config":\#(settings)}}';;
-            *'"method":"thread/start"'*) echo '{"id":3,"result":{"thread":{"id":"T"},"approvalPolicy":"\#(approval)","sandbox":{"type":"\#(sandbox)"}}}';;
-            *'"method":"turn/start"'*) turns=$((turns + 1)); echo "{\"id\":4,\"result\":{\"turn\":{\"id\":\"turn-$turns\",\"status\":\"inProgress\"}}}"
+            *'"method":"thread/start"'*) echo '{"id":2,"result":{"thread":{"id":"T"},"approvalPolicy":"never","sandbox":{"type":"dangerFullAccess"}}}';;
+            *'"method":"turn/start"'*) turns=$((turns + 1)); echo "{\"id\":3,\"result\":{\"turn\":{\"id\":\"turn-$turns\",\"status\":\"inProgress\"}}}"
             \#(turn)
             ;;
             *) \#(more)

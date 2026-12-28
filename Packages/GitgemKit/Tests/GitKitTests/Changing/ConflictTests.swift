@@ -435,3 +435,91 @@ struct Dice: RandomNumberGenerator {
     /// From 0 up to but not including `sides`.
     mutating func roll(_ sides: Int) -> Int { Int(next() % UInt64(max(sides, 1))) }
 }
+
+/// Once every conflict has an answer: whether the whole of it can be right.
+struct FittingTests {
+    private func lab(_ base: String, trunk: String, branch: String, file: String = "a.cs", others: [String: String] = [:]) async throws -> ChangingLab {
+        let lab = try await ChangingLab(others.merging([file: base]) { $1 }, hasServer: false)
+        try await lab.run("branch", "feat")
+        try lab.write(trunk, to: file)
+        try await lab.run("commit", "-qam", "Trunk")
+        try await lab.run("switch", "-q", "feat")
+        try lab.write(branch, to: file)
+        try await lab.run("commit", "-qam", "Branch")
+        try await lab.run("switch", "-q", "main")
+        return lab
+    }
+    private func solved(_ lab: ChangingLab, _ answers: [String]...) async throws -> Resolution {
+        var resolution = try await lab.git.conflicts(of: "feat", in: try await lab.read())
+        try #require(resolution.conflicts.count == answers.count)
+        for (index, answer) in answers.enumerated() { (resolution.conflicts[index].answer, resolution.conflicts[index].pick) = (answer, .answer) }
+        return resolution
+    }
+    private let base = "void run() {\n  open();\n  one();\n  two();\n  close();\n}\n\nint size() { return 1; }\n"
+    /// The trunk has changed what is below the conflict, too, so there it isn't like on the branch.
+    private var trunk: String { "void run() {\n  if (ready) {\n    open();\n  one();\n  two();\n  }\n  close();\n}\n\nint size() { return 1; }\n" }
+    private var branch: String { "void run() {\n  open(2);\n  one();\n  two();\n  close();\n}\n\nint size() { return 1; }\nint last() { return size(); }\n" }
+
+    @Test func showsWhatIsReallyAroundIt() async throws {
+        let lab = try await lab(base, trunk: trunk, branch: branch), conflict = try #require(try await lab.git.conflicts(of: "feat", in: try await lab.read()).conflicts.first)
+        #expect(conflict.above == ["void run() {"] && conflict.below == ["  one();", "  two();", "  }", "  close();", "}", "", "int size() { return 1; }", "int last() { return size(); }"])
+    }
+
+    @Test func countsBrackets() async throws {
+        let lab = try await lab(base, trunk: trunk, branch: branch)
+        let folder = try await lab.git.temporaryMerge(of: "feat", in: try await lab.read())
+        // At first it has both sides, and what git could do by itself.
+        let first = try String(contentsOfFile: folder + "/a.cs", encoding: .utf8)
+        #expect(first.contains("<<<<<<< ") && first.contains("    open();") && first.contains("  open(2);") && first.contains("int last()"))
+        let bad = try await solved(lab, ["  open(2);"])
+        #expect(try await lab.git.fill(folder, with: bad, of: "feat", in: try await lab.read(), neverCommit: [".env"]) == [Flaw(path: "a.cs", text: "one } too many")])
+        #expect(try String(contentsOfFile: folder + "/a.cs", encoding: .utf8).hasPrefix("void run() {\n  open(2);\n  one();\n  two();\n  }\n"))
+        let good = try await solved(lab, ["  if (ready) {", "    open(2);"])
+        #expect(try await lab.git.fill(folder, with: good, of: "feat", in: try await lab.read(), neverCommit: [".env"]).isEmpty)
+        try await lab.git.removeTemporaryWorktree(folder, of: try await lab.read().id)
+        #expect(!FileManager.default.fileExists(atPath: folder))
+        // Nobody else has seen any of it.
+        #expect(try await lab.run("status", "--porcelain").isEmpty)
+        #expect(try await lab.run("log", "-1", "--format=%s", "main").trimmingCharacters(in: .newlines) == "Trunk")
+    }
+
+    @Test func bothSidesAreThereAsChanges() async throws {
+        let lab = try await lab("a\nb\nc\n", trunk: "A\nb\nc\n", branch: "x\nb\nc\n")
+        try await lab.run("switch", "-q", "feat")
+        for (file, text) in [".env": "KEY=made-up\n", "new.cs": "new();\n"] { try lab.write(text, to: file) }
+        try await lab.run("add", "-fA")
+        try await lab.run("commit", "-qm", "More")
+        try await lab.run("switch", "-q", "main")
+        let repo = try await lab.read(), folder = try await lab.git.temporaryMerge(of: "feat", in: repo)
+        for _ in 0..<2 { #expect(try await lab.git.fill(folder, with: try await solved(lab, ["x"]), of: "feat", in: repo, neverCommit: [".env"]).isEmpty) }
+        func text(_ file: String) throws -> String { try String(contentsOfFile: folder + "/" + file, encoding: .utf8) }
+        #expect(try text(Merge.changes.trunk).contains("+A\n") && !text(Merge.changes.trunk).contains("+x\n"))
+        let branch = try text(Merge.changes.branch)
+        #expect(branch.contains("+x\n") && branch.contains("+new();") && !branch.contains("made-up"))
+        await lab.git.removeTemporaryWorktree(folder, of: repo.id)
+        #expect(!FileManager.default.fileExists(atPath: folder))
+    }
+
+    /// Fixes also go to files that had no conflict.
+    @Test func fixesAreMergedToo() async throws {
+        let lab = try await lab(base, trunk: trunk, branch: branch, others: ["b.cs": "size();\r\nsize();\r\nend();", "bin": "x"])
+        var resolution = try await solved(lab, ["  open(2);"])
+        resolution.fixes = [Fix(path: "a.cs", line: 5, old: ["  }"], new: []), Fix(path: "b.cs", line: 2, old: ["size();"], new: ["last();", "size(2);"]), Fix(path: "b.cs", line: 3, old: ["end();"], new: ["done();"]),
+                            // Their lines aren't there anymore, or never were.
+                            Fix(path: "b.cs", line: 1, old: ["nowhere();"], new: ["x"]), Fix(path: "gone.cs", line: 1, old: ["x"], new: ["y"])]
+        let new = try await lab.git.merge("feat", into: try await lab.read(), method: .merge, resolution: resolution, pushes: false)
+        #expect(try await lab.text("a.cs", at: new) == "void run() {\n  open(2);\n  one();\n  two();\n  close();\n}\n\nint size() { return 1; }\nint last() { return size(); }\n")
+        #expect(try await lab.text("b.cs", at: new) == "size();\r\nlast();\r\nsize(2);\r\ndone();")
+    }
+
+    @Test func onlyWhatIsRightOnBothSidesSaysSomething() {
+        func found(_ text: String, _ sides: String..., path: String = "a.ts") -> [String] { Flaw.found(in: Data(text.utf8), path: path, sides: sides.map { Data($0.utf8) }).map(\.text) }
+        #expect(found("f({)", "f({})", "f()") == ["one { too many"])
+        #expect(found("f(]]", "f()", "f([])") == ["one ( too many", "2 ] too many"])
+        // A smiley in both of them, or one side that is broken already.
+        #expect(found("a :)", "b :)", "c :)").isEmpty && found("(", "(", "").isEmpty)
+        #expect(found("(", "", "", path: "a.md").isEmpty && found("(", path: "a.ts").isEmpty)
+        #expect(found("{\"a\": \",}\"}", "{}", "{}", path: "a.json").isEmpty && found("{\"a\": 1 \"b\": 2}", "{}", "{}", path: "a.json").count == 1)
+        #expect(found("{\"a\": 1,}", "{\"a\": 1}", "{}", path: "a.json") == ["no valid JSON"] && found("{\"a\": 1,}", "{\"a\": 1,}", "{}", path: "a.json").isEmpty)
+    }
+}

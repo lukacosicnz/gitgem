@@ -184,6 +184,7 @@ import Testing
         let shop = try Workshop(), backend = try await shop.place.makeRepo("backend"), key = BranchKey(RepoID(backend), "feat/prices")
         try await shop.place.makeBranch("feat/prices", ["a.txt": "branch\ntwo\nthree\n"], in: backend)
         try await shop.place.commit("Other", ["a.txt": "trunk\ntwo\nthree\n"], in: backend)
+        shop.model.settings.runsPlans = false
         await shop.start()
         shop.engine.resolve(key, with: AIChoice(cli: .claude))
         await shop.wait(until: "there are answers") { !shop.agents.resolved.isEmpty && shop.model.resolutions[key]?.phase != .resolving }
@@ -197,12 +198,13 @@ import Testing
     // MARK: Plans
     /// Runs what an AI could have come up with.
     private func follow(_ commands: String..., in id: CheckoutID, isolated: Bool = false, _ shop: Workshop) async -> Ask? {
-        shop.agents.setPlan(Plan(commands: commands))
+        shop.agents.setPlans([Plan(commands: commands), Plan(commands: [], answer: "That’s it")])
+        shop.model.settings.runsPlans = false
         shop.model.asks[id] = Ask(prompt: "Do it", choice: AIChoice(cli: .claude))
         shop.engine.think(in: id)
         await shop.wait(until: "there is a plan") { shop.model.asks[id]?.phase != .thinking }
         shop.engine.runPlan(in: id, isolated: isolated)
-        await shop.wait(until: "it is over") { shop.model.asks[id]?.phase != .running }
+        await shop.wait(until: "it is over") { ![.thinking, .running].contains(shop.model.asks[id]?.phase) }
         return shop.model.asks[id]
     }
 
@@ -235,8 +237,9 @@ import Testing
         let shop = try Workshop(), backend = try await shop.place.makeRepo("backend"), id = CheckoutID(backend)
         await shop.start()
         let ask = await follow("git switch -c feat/new", "git switch nowhere", "git push -u origin feat/new", in: id, shop)
-        #expect(ask?.phase == .stopped && ask?.steps.map(\.state).first == .done && ask?.steps.map(\.state).last == .waiting)
-        guard case .failed(let words) = ask?.steps[1].state else { Issue.record("\(String(describing: ask))"); return }
+        #expect(ask?.phase == .done && ask?.canUndo == true && ask?.answer == "That’s it" && ask?.steps.map(\.command) == ["git switch -c feat/new", "git switch nowhere"] && ask?.steps.first?.state == .done)
+        #expect(shop.branch("feat/new", in: "backend")?.remote == .some(.none))
+        guard case .failed(let words) = ask?.steps.last?.state else { Issue.record("\(String(describing: ask))"); return }
         #expect(words.contains("nowhere"))
     }
 
@@ -292,6 +295,7 @@ import Testing
         guard case .failed(let failure) = await shop.finish(.mergeBack(id, stage: "production", cherryPicks: false)) else { Issue.record("\(shop.model.jobs)"); return }
         #expect(failure.title == "1 file conflicts")
 
+        shop.model.settings.runsPlans = false
         shop.engine.resolve(key, with: AIChoice(cli: .claude))
         await shop.wait(until: "there is an answer") { shop.model.resolutions[key]?.phase == .open && shop.model.resolutions[key]?.isComplete == true }
         #expect(shop.agents.comesBack == [true])
@@ -302,6 +306,43 @@ import Testing
         guard case .done = await shop.finish(.mergeBack(id, stage: "production", cherryPicks: false)) else { Issue.record("\(shop.model.jobs)"); return }
         #expect(try await shop.place.text("limits.txt", at: "main", in: server) == "a\nanswer 0\nb")
         #expect(shop.repo("backend")?.stages.last?.extra == 0 && shop.model.resolutions[key] == nil && !shop.model.needs.contains { $0.title == "Merge with AI" })
+    }
+
+    /// Where git has taken the trunk's lines below a conflict, an answer that fits to the branch's leaves a bracket too many. And others may push at the same time.
+    @Test func anAIMergesAndLooksAtAllOfIt() async throws {
+        let shop = try Workshop { $0.undoSeconds = 0 }, backend = try await shop.place.makeRepo("backend"), id = RepoID(backend), server = shop.place.server("backend"), key = BranchKey(id, "dev")
+        let start = ["void run() {", "  open();", "  one();", "  two();", "  close();", "}", "int size() { return 1; }", ""], tail = ["int last() { return size(); }", ""]
+        try await shop.place.commit("Start", ["a.cs": (start + tail).joined(separator: "\n")], in: backend)
+        try await shop.place.run("push", "-q", "origin", "main", "main:dev", in: backend)
+        let other = shop.place.root + "/other"
+        try await shop.place.run("clone", "-q", "-b", "dev", server, other, in: shop.place.root)
+        try await shop.place.commit("On dev", ["a.cs": (["void run() {", "  open(2);", "  one();", "  two();", "  close();", "}", "int size() { return 1; }", ""] + tail).joined(separator: "\n")], in: other)
+        try await shop.place.run("push", "-q", in: other)
+        try await shop.place.commit("On main", ["a.cs": (["void run() {", "  if (ready) {", "    open();", "  }", "  one();", "  two();", "  close();", "}", "int size() { return 1; }", ""] + tail).joined(separator: "\n")], in: backend)
+        try await shop.place.run("push", "-q", in: backend)
+        try await shop.place.run("fetch", "-q", in: backend)
+        shop.agents.setAnswers([0: ["  if (ready) {", "    open(2);"]])
+        shop.agents.setReviews([Review(fixes: [Fix(path: "a.cs", line: 3, old: ["    open(2);"], new: ["    open(2);", "  }"], why: "a block wasn’t closed"), Fix(path: "a.cs", line: 11, old: ["int last() { return size(); }"], new: ["int last() { return size() - 1; }"], why: "x")]), Review()])
+        await shop.start()
+        await shop.wait(until: "it is known that git can't do it") { shop.repo("backend")?.stages.first { $0.name == "dev" }?.conflicts == ["a.cs"] }
+        // While it is being solved, somebody pushes something that has nothing to do with it.
+        shop.agents.script.close("review")
+        shop.engine.resolve(key, with: AIChoice(cli: .claude))
+        await shop.wait(until: "all of it is looked at") { shop.agents.script.isRunning("review") }
+        let first = try #require(shop.agents.reviewed.first), folder = try #require(shop.agents.resolved.first?.folder)
+        #expect(first.flaws == [Flaw(path: "a.cs", text: "one { too many")] && first.conflicts[0].above == ["void run() {"] && first.conflicts[0].below?.first == "  one();")
+        #expect(try String(contentsOfFile: folder + "/a.cs", encoding: .utf8).hasPrefix("void run() {\n  if (ready) {\n    open(2);\n  one();"))
+        try await shop.place.run("checkout", "-q", "main", in: other)
+        try await shop.place.run("pull", "-q", "--ff-only", in: other)
+        try await shop.place.commit("Elsewhere", ["z.txt": "new\n"], in: other)
+        try await shop.place.run("push", "-q", in: other)
+        shop.agents.script.open("review")
+        // Nobody has clicked anything.
+        await shop.wait(until: "somebody was faster, so it's looked at again and merged") { shop.model.mergeRuns[key]?.isMerged == true }
+        #expect(shop.agents.reviewed.count > 2)
+        #expect(try await shop.place.text("a.cs", at: "main", in: server) == "void run() {\n  if (ready) {\n    open(2);\n  }\n  one();\n  two();\n  close();\n}\nint size() { return 1; }\n\nint last() { return size() - 1; }")
+        #expect(try await shop.place.text("z.txt", at: "main", in: server) == "new")
+        #expect(shop.model.mergeRuns[key]?.result?.fixes.count == 2 && shop.agents.resolved.count == 1 && !FileManager.default.fileExists(atPath: folder))
     }
 
     @Test func merelyTidyingUp() async throws {

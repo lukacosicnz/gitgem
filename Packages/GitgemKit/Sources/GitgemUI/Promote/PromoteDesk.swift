@@ -20,6 +20,10 @@ final class PromoteDesk {
     private(set) var unfolded: [RepoID: Set<String>] = [:]
     /// Of a stage with conflicts: all that its commits change, not only where it and the trunk disagree.
     var showsChanges = false
+    /// Changes that the AI's explanation is shown for.
+    private(set) var explained: Set<DiffSource> = []
+    /// What was typed about them and isn't sent yet.
+    var drafts: [DiffSource: String] = [:]
     /// Promoting a repo promotes those that belong to it as well.
     var takesMates = false
 
@@ -29,6 +33,12 @@ final class PromoteDesk {
     }
     func pick(in repo: RepoID) -> LinePick { picked == repo ? pick : .usual }
     func range(in repo: RepoID) -> LineRange? { lines[repo]?.range(pick(in: repo)) }
+    /// Only one explanation is shown for what a stage waits for, however many commits of that are picked.
+    func explain(_ source: DiffSource) {
+        hideExplanation(of: source)
+        explained.insert(source)
+    }
+    func hideExplanation(of source: DiffSource) { explained = explained.filter { !$0.beginsLike(source) } }
     func unfold(_ row: String, in repo: RepoID) { unfolded[repo, default: []].insert(row) }
 
     /// Reads a repo's line. The old one stays until the new one is there.

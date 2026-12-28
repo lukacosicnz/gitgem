@@ -209,6 +209,9 @@ public struct Conflict: Identifiable, Hashable, Codable, Sendable {
     public var trunk: [String]
     public var branch: [String]
     public var base: [String]
+    /// What git has put right above and below it, up to the next conflict. That can come from either side. nil: it isn't known.
+    public var above: [String]?
+    public var below: [String]?
     /// What the AI suggests.
     public var answer: [String]?
     /// What it said about it.
@@ -254,6 +257,15 @@ public struct Conflict: Identifiable, Hashable, Codable, Sendable {
     }
     /// The AI had to choose between two values, and the user hasn't said anything about it.
     public var isDoubtful: Bool { remark?.contradicts == true && remark?.isSettled == false && pick == .answer }
+    /// What becomes of the two sides, whoever has decided it. nil: nobody has.
+    public func outcome(trunk name: String, branch other: String) -> String? {
+        switch pick {
+        case .trunk: kind == .deletedInTrunk ? "deletes it" : "takes \(name)"
+        case .branch: kind == .deletedOnBranch ? "deletes it" : "takes \(other)"
+        case .answer: verdict(trunk: name, branch: other)
+        case nil: nil
+        }
+    }
     /// What the answer makes of the two sides: "keeps both", "takes main". nil: there is none.
     public func verdict(trunk name: String, branch other: String) -> String? {
         guard let answer else { return nil }
@@ -269,5 +281,42 @@ public struct Conflict: Identifiable, Hashable, Codable, Sendable {
         case .answer: answer
         case nil: nil
         }
+    }
+}
+
+/// Something that didn't work anymore once every conflict had an answer, and what takes its place.
+public struct Fix: Hashable, Codable, Sendable {
+    public var path: String
+    /// Where it was found in the merged file.
+    public var line: Int
+    public var old: [String]
+    public var new: [String]
+    /// A few words: "clamp was still used".
+    public var why: String
+    public init(path: String, line: Int, old: [String], new: [String], why: String = "") {
+        self.path = path
+        self.line = line
+        self.old = old
+        self.new = new
+        self.why = why
+    }
+
+    /// Where it goes in these lines: the nearest place that has all of them. nil: they aren't there anymore.
+    public func place(in lines: [String]) -> Int? {
+        guard !old.isEmpty, lines.count >= old.count else { return nil }
+        return (0...lines.count - old.count).filter { lines[$0] == old[0] && lines[$0..<$0 + old.count].elementsEqual(old) }.min { abs($0 + 1 - line) < abs($1 + 1 - line) }
+    }
+}
+
+/// Something in a merged file that can't be right.
+public struct Flaw: Hashable, Codable, Sendable {
+    public var path: String
+    public var line: Int?
+    /// Fits into a row: "one } too many".
+    public var text: String
+    public init(path: String, line: Int? = nil, text: String) {
+        self.path = path
+        self.line = line
+        self.text = text
     }
 }

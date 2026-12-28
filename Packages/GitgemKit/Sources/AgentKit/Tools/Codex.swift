@@ -52,7 +52,7 @@ struct Codex: AgentTool {
         struct Effort: Decodable, Sendable { var reasoningEffort: String }
     }
 
-    /// The model and effort the user set in config.toml. Nothing else in there is used, because it also starts their servers, plugins and programs.
+    /// The model and effort the user set in config.toml. The effort may be more than is offered here, so Codex can't be left to read them itself.
     private var usual: (model: String?, effort: String?) {
         let text = (try? String(contentsOfFile: home + "/config.toml", encoding: .utf8)) ?? ""
         // What comes before the first table is about everything.
@@ -65,13 +65,7 @@ struct Codex: AgentTool {
 
     // MARK: Asking
     func answer(to question: Question, with choice: AIChoice, in folder: String) async throws -> String {
-        var arguments = ["exec", "--json", "--color", "never", "--ephemeral", "--skip-git-repo-check", "-c", #"approval_policy="never""#, "--web-search", "disabled", "--no-subagents"]
-        // Leaves out what users set up for their own sessions, and what the files in the folder say.
-        arguments += ["--ignore-user-config", "--ignore-rules", "-c", "project_doc_max_bytes=0", "-c", "skills.include_instructions=false"] + ["hooks", "plugins", "apps"].flatMap { ["--disable", $0] }
-        arguments += sandbox(for: question, in: folder)
-        // When there's nothing to read, it gets no commands at all.
-        if !question.readsFiles { arguments += ["--disable", "shell_tool", "--disable", "unified_exec"] }
-        // Their config.toml isn't read, so what it says about the model has to be repeated.
+        var arguments = ["exec", "--json", "--color", "never", "--ephemeral", "--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox"]
         let usual = choice.model == nil ? self.usual : (model: nil, effort: nil)
         if let model = choice.model ?? usual.model { arguments += ["--model", model] }
         if let effort = choice.effort ?? usual.effort.map(AIModel.atMostHigh) { arguments += ["--effort", effort] }
@@ -105,26 +99,10 @@ struct Codex: AgentTool {
     func answer(to question: Question, with choice: AIChoice, in folder: String, over line: Wire.Line) async throws -> String {
         let usual = choice.model == nil ? self.usual : (model: nil, effort: nil), said = Said(self, to: question), inlet = Inlet()
         let talk = CodexTalk(question, model: choice.model ?? usual.model, effort: choice.effort ?? usual.effort.map(AIModel.atMostHigh), in: folder, said: said, line: line, inlet: inlet)
-        // Unlike `exec`, it can't leave out what users set up for their own sessions. So all of that is turned off here, except for their servers, see there.
-        let settings = [#"approval_policy="never""#, #"web_search="disabled""#, "project_doc_max_bytes=0", "skills.include_instructions=false", "agents.enabled=false", "memories.use_memories=false", "notify=[]", "allow_login_shell=false"]
-        let arguments = ["app-server"] + settings.flatMap { ["-c", $0] } + ["hooks", "plugins", "apps"].flatMap { ["--disable", $0] } + sandbox(for: question, in: folder, isServer: true)
         talk.begin()
         let listening = Task { for await note in line.news { talk.tell(note) } }
         defer { listening.cancel() }
-        return try await said.explaining { try await command(arguments, in: folder, timeout: question.timeout).first(inlet: inlet, talk.hear) }
-    }
-
-    /// Commands can only read, and nothing that is secret. It takes a profile to say that, and `--sandbox` would override it.
-    ///
-    /// The server also follows the user's own rules for commands. One they have allowed for good runs outside of the plain sandbox, and could write
-    /// anywhere. A profile that keeps something from being read doesn't let that happen, so there always has to be one: `auth.json` is a good reason.
-    func sandbox(for question: Question, in folder: String, isServer: Bool = false) -> [String] {
-        // Everything of the user's is in their home, or in the repo. The folder may be a worktree inside that one.
-        let repo = folder.range(of: "/.git/").map { String(folder[..<$0.lowerBound]) } ?? folder, places = [surroundings.home, repo].map { Secrets.plain(realPath($0)) }
-        let own = isServer ? [#""\#(Secrets.plain(realPath(home)))/auth.json"="deny""#] : []
-        let rules = Set(places.flatMap { place in question.secrets.globs.map { #""\#(place)/**/\#($0)"="deny""# } } + own).sorted()
-        guard isServer || question.readsFiles, !rules.isEmpty else { return ["--sandbox", "read-only"] }
-        return ["-c", #"default_permissions="gitgem""#, "-c", #"permissions.gitgem={extends=":read-only",filesystem={\#(rules.joined(separator: ","))}}"#]
+        return try await said.explaining { try await command(["app-server"], in: folder, timeout: question.timeout).first(inlet: inlet, talk.hear) }
     }
 
     private struct Event: Decodable {

@@ -44,7 +44,8 @@ struct ConflictPane: View {
                 FileDiffView(source: source, path: path, revision: stamp.hashValue)
             } else {
                 if let resolution, case .failed(let reason) = resolution.phase { ConflictFailure(key: key, reason: reason, resolution: resolution) }
-                ConflictCards(key: key, trunk: repo.trunk, by: resolution?.by ?? model.ai.agent, conflicts: open).id(path)
+                else if let resolution, resolution.phase == .open, let flaw = resolution.flaws?.first { ConflictFailure(key: key, reason: "\((flaw.path as NSString).lastPathComponent)\(flaw.line.map { ":\($0)" } ?? ""): \(flaw.text)", resolution: resolution) }
+                ConflictCards(key: key, trunk: repo.trunk, by: resolution?.by ?? model.ai.agent, conflicts: open, fixes: (resolution?.fixes ?? []).filter { path == nil || $0.path == path }).id(path)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -118,130 +119,222 @@ extension Branch {
     var conflicting: [String] { if case .conflicts(let files) = merge { files } else { [] } }
 }
 
-/// One card for each conflict, with what each side made of it. Clicking a side takes it.
+/// What became of each conflict, as code. Those that nobody has to look at are only a row, as long as there are others.
 struct ConflictCards: View {
     @Environment(AppModel.self) private var model
     let key: BranchKey
     let trunk: String
-    /// Names of branches are too long to stand in front of each conflict.
+    /// Names of branches are too long to stand in front of each line.
     var branch = "branch"
     /// Whose answers these are.
     let by: String
     let conflicts: [Conflict]
+    /// What was changed in these files after that.
+    var fixes: [Fix] = []
+    /// All of them are in one file, and its name stands above.
+    var isOneFile = false
+    /// Nothing can be decided anymore.
+    var isDone = false
+    /// Those that the user has opened or closed.
+    @State private var turned: [Int: Bool] = [:]
 
     var body: some View {
+        let urgent = Set(conflicts.filter { $0.pick == nil || $0.isDoubtful }.map(\.id)), names = MergedCode.Names(trunk: trunk, branch: branch, answer: by)
         ScrollView {
             LazyVStack(spacing: 0) {
                 ForEach(conflicts) { conflict in
-                    header(conflict)
-                    ForEach(ConflictSide.all(of: conflict, trunk: trunk, branch: branch, by: by)) { side in SideView(side: side, conflict: conflict) { take(side.pick, conflict) } }
+                    let isOpen = turned[conflict.id] ?? (urgent.isEmpty || urgent.contains(conflict.id))
+                    header(conflict, isOpen: isOpen, canClose: conflicts.count > 1)
+                    if isOpen { MergedCode(conflict: conflict, names: names) }
                 }
-                if !conflicts.isEmpty { Hairline() }
+                ForEach(Array(fixes.enumerated()), id: \.offset) { _, fix in
+                    fixHeader(fix)
+                    MergedCode(conflict: Conflict(id: 0, path: fix.path, line: fix.line, trunk: fix.old, branch: [], answer: fix.new, pick: .answer), names: names, isLabelled: false)
+                }
+                if !conflicts.isEmpty || !fixes.isEmpty { Hairline() }
             }
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Conflicts")
     }
 
-    private func header(_ conflict: Conflict) -> some View {
-        let name = (conflict.path as NSString).lastPathComponent, isAmbiguous = Set(conflicts.map(\.path).filter { ($0 as NSString).lastPathComponent == name }).count > 1
-        return HStack(spacing: 0) {
-            Text(name).fontWeight(.semibold)
-            if conflict.kind == .lines { Text(verbatim: ":\(conflict.line)").foregroundStyle(Palette.secondary) }
-            if isAmbiguous { Text((conflict.path as NSString).deletingLastPathComponent).foregroundStyle(Palette.secondary).truncationMode(.head).padding(.leading, 7) }
-            Spacer(minLength: 8)
-            if conflict.remark?.contradicts == true { Text("contradict each other").foregroundStyle(conflict.isDoubtful ? Palette.attention : Palette.secondary) }
+    private func header(_ conflict: Conflict, isOpen: Bool, canClose: Bool) -> some View {
+        let outcome = conflict.outcome(trunk: trunk, branch: branch), place = place(conflict.path, conflict.kind == .lines ? conflict.line : nil), look = conflict.isDoubtful ? "to check" : nil
+        return HStack(spacing: 7) {
+            Button { if canClose { turned[conflict.id] = !isOpen } } label: {
+                HStack(spacing: 7) {
+                    if canClose { IconView(isOpen ? .down : .right, size: 8.5, weight: .semibold).foregroundStyle(Palette.secondary).frame(width: 9) }
+                    place.text
+                    if let look { Text(look).foregroundStyle(Palette.attention) }
+                    Spacer(minLength: 0)
+                }
+                .frame(maxHeight: .infinity)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(place.spoken)
+            .accessibilityValue([outcome, look].compactMap(\.self).joined(separator: ", "))
+            if isDone { Text(outcome ?? "").foregroundStyle(Palette.secondary) } else {
+                PopupButton(outcome ?? "Choose", label: "Outcome of \(place.spoken)", height: 20, isBare: true, tone: outcome == nil ? Palette.attention : Palette.secondary) { menu(conflict) }.fixedSize()
+            }
         }
-        .font(.small)
-        .lineLimit(1)
-        .padding(.horizontal, 12)
-        .frame(height: 26)
-        .background(Palette.card)
-        .overlay(alignment: .top) { Hairline() }
-        .help(conflict.path)
+        .modifier(CardHeader(path: conflict.path, remark: remark(conflict)))
         .rightClickMenu {
             [MenuEntry("Open in \(model.editor?.name ?? "Editor")", isEnabled: model.editor != nil) { model.checkout(of: .branch(key.repo, key.branch)).map { model.engine?.open(conflict.path, line: conflict.line, in: $0, with: nil) } }]
         }
+    }
+
+    private func fixHeader(_ fix: Fix) -> some View {
+        let place = place(fix.path, fix.line)
+        return HStack(spacing: 7) {
+            place.text
+            Text("fixed").foregroundStyle(Palette.good)
+            Spacer(minLength: 0)
+            Text(fix.why).foregroundStyle(Palette.secondary).truncationMode(.tail)
+        }
+        .modifier(CardHeader(path: fix.path, remark: fix.why))
         .accessibilityElement()
-        .accessibilityLabel(conflict.kind == .lines ? "\(name), line \(conflict.line)" : name)
-        .accessibilityValue(conflict.isDoubtful ? "contradict each other" : "")
+        .accessibilityLabel("\(place.spoken), fixed, \(fix.why)")
         .accessibilityAddTraits(.isHeader)
+    }
+
+    /// "Quote.swift:41", or only the line where the name of the file is known.
+    private func place(_ path: String, _ line: Int?) -> (text: Text, spoken: String) {
+        let name = (path as NSString).lastPathComponent
+        if isOneFile { return (Text(line.map { "Line \($0)" } ?? name).fontWeight(.semibold), line.map { "Line \($0)" } ?? name) }
+        let isAmbiguous = Set((conflicts.map(\.path) + fixes.map(\.path)).filter { ($0 as NSString).lastPathComponent == name }).count > 1, shown = isAmbiguous ? path : name
+        return (Text("\(Text(shown).fontWeight(.semibold))\(Text(verbatim: line.map { ":\($0)" } ?? "").foregroundStyle(Palette.secondary))"), line.map { "\(shown), line \($0)" } ?? shown)
+    }
+
+    /// What the AI says about the two sides. It's there for whoever wants to know.
+    private func remark(_ conflict: Conflict) -> String {
+        guard let remark = conflict.remark else { return conflict.path }
+        return [(trunk, remark.trunkDid), (branch, remark.branchDid)].filter { !$0.1.isEmpty }.map { "\($0.0): \($0.1)" }.joined(separator: "\n")
+    }
+
+    private func menu(_ conflict: Conflict) -> [MenuEntry] {
+        let sides: [(Conflict.Pick, String)] = (conflict.answer == nil ? [] : [(.answer, by)]) + [(.trunk, trunk), (.branch, branch)]
+        return sides.map { pick, name in
+            var other = conflict
+            other.pick = pick
+            return MenuEntry(name, detail: pick == .answer ? other.outcome(trunk: trunk, branch: branch) : nil, isOn: conflict.pick == pick) { take(pick, conflict) }
+        }
     }
 
     private func take(_ pick: Conflict.Pick, _ conflict: Conflict) {
         guard let index = model.resolutions[key]?.conflicts.firstIndex(where: { $0.id == conflict.id }) else { return }
+        // It was about to be merged with the other one.
+        for job in [JobID.stage(key.repo, key.branch), .branch(key)] { if case .waiting = model.jobs[job]?.phase { model.undo(job) } }
+        if model.resolutions[key]?.conflicts[index].pick != pick { model.resolutions[key]?.flaws = nil }
         model.resolutions[key]?.conflicts[index].pick = pick
         model.resolutions[key]?.conflicts[index].remark?.isSettled = true
+        turned[conflict.id] = true
     }
 }
 
-private struct SideView: View {
-    let side: ConflictSide
+private struct CardHeader: ViewModifier {
+    let path: String
+    let remark: String
+    func body(content: Content) -> some View {
+        content.font(.small).lineLimit(1).padding(.leading, 12).padding(.trailing, 8).frame(height: 26).background(Palette.card).overlay(alignment: .top) { Hairline() }.help(remark.isEmpty ? path : remark)
+    }
+}
+
+/// The lines of one conflict. In front of each stands whose it is, where that isn't clear.
+private struct MergedCode: View {
+    struct Names: Hashable { var trunk: String, branch: String, answer: String }
     let conflict: Conflict
-    let take: () -> Void
-    /// How many lines are shown. More come in portions, because a side can be a whole lock file.
+    let names: Names
+    var isLabelled = true
+    /// How many rows are shown. More come in portions, because it can be a whole lock file.
     @State private var limit = Self.few
-    private static let few = 12, column: CGFloat = 92
+    /// Also those that nothing has happened to.
+    @State private var isWhole = false
+    private static let few = 40, column: CGFloat = 62
 
     var body: some View {
-        // A single one more takes no more room than saying so.
-        let isOn = conflict.pick == side.pick, shown = side.lines.count <= limit + 1 ? side.lines : Array(side.lines.prefix(limit)), rest = side.lines.count - shown.count
+        let conflict = conflict.shown, lines = MergedLine.all(of: conflict), all = isWhole ? lines.map(MergedLine.Row.line) : MergedLine.rows(lines), rows = all.count <= limit + 1 ? all : Array(all.prefix(limit)), rest = all.count - rows.count
+        let texts = Texts(conflict)
         VStack(alignment: .leading, spacing: 0) {
-            Button(action: take) {
-                HStack(alignment: .top, spacing: 0) {
-                    HStack(spacing: 5) {
-                        IconView(.checkmark, size: 10, weight: .bold).foregroundStyle(Palette.accentText).opacity(isOn ? 1 : 0).frame(width: 12)
-                        Text(side.title).font(.system(size: 12, weight: .medium)).foregroundStyle(isOn ? Palette.text : Palette.secondary).lineLimit(1)
-                    }
-                    .frame(width: Self.column, height: Metrics.codeRow, alignment: .leading)
-                    VStack(alignment: .leading, spacing: 0) {
-                        if !side.remark.isEmpty { Text(side.remark).font(.small).foregroundStyle(side.pick == .answer ? Palette.accentText : Palette.secondary).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true).padding(.vertical, 1.5) }
-                        if side.lines.isEmpty { Text(side.none).font(.small).foregroundStyle(Palette.dim).frame(height: Metrics.codeRow) } else { CodeLines(lines: shown, path: conflict.path) }
-                    }
-                        .frame(maxWidth: .infinity, alignment: .leading)
+            code(rows, texts, conflict)
+            if rest > 0 { more("\(rest.grouped) more") { limit += 400 } }
+        }
+        .padding(.vertical, rows.isEmpty && conflict.kind != .binary ? 0 : 3)
+    }
+
+    private func code(_ rows: [MergedLine.Row], _ texts: Texts, _ conflict: Conflict) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
+                switch row {
+                case .line(let line):
+                    let label = isLabelled && (index == 0 || !Self.continues(rows[index - 1], line)) ? name(line.owner) : nil
+                    CodeRow(line: line, text: texts[line], label: label, column: isLabelled ? Self.column : 0)
+                case .rest(let count): more("\(count.grouped) lines") { isWhole = true }
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 4)
-                .contentShape(.rect)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(side.title)
-            .accessibilityValue((side.remark.isEmpty ? "" : side.remark + "\n") + (side.lines.isEmpty ? side.none : shown.joined(separator: "\n")))
-            .accessibilityAddTraits(isOn ? .isSelected : [])
-            if rest > 0 {
-                Button { limit += 400 } label: { Text("\(rest.grouped) more").font(.small).foregroundStyle(Palette.secondary).padding(.leading, 12 + Self.column).frame(maxWidth: .infinity, alignment: .leading).frame(height: Metrics.codeRow).contentShape(.rect) }
-                    .buttonStyle(.plain)
-                    .padding(.bottom, 4)
+            if rows.isEmpty, conflict.kind == .binary { Text("binary").font(.small).foregroundStyle(Palette.dim).padding(.leading, 12).frame(height: Metrics.codeRow) }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        // Line by line it would be read without saying which of them are gone.
+        .accessibilityElement(children: .ignore)
+        .accessibilityAddTraits(.isStaticText)
+        .accessibilityLabel("Result")
+        .accessibilityActions {
+            if !isWhole, rows.contains(where: { if case .rest = $0 { true } else { false } }) { Button("Show Unchanged Lines") { isWhole = true } }
+        }
+        .accessibilityValue(rows.compactMap { row in
+            guard case .line(let line) = row else { return nil }
+            return [line.kind == .gone ? "−" : line.kind == .added ? "+" : nil, isLabelled ? name(line.owner) : nil, String(texts[line].characters)].compactMap(\.self).joined(separator: " ")
+        }.joined(separator: "\n"))
+    }
+
+    private func more(_ text: String, _ show: @escaping () -> Void) -> some View {
+        Button(action: show) { Text(text).font(.small).foregroundStyle(Palette.dim).padding(.leading, 12 + (isLabelled ? Self.column : 0) + 14).frame(maxWidth: .infinity, alignment: .leading).frame(height: Metrics.codeRow).contentShape(.rect) }.buttonStyle(.plain)
+    }
+
+    private static func continues(_ row: MergedLine.Row, _ line: MergedLine) -> Bool { if case .line(let last) = row { last.owner == line.owner && last.kind == line.kind } else { false } }
+    private func name(_ owner: MergedLine.Owner?) -> String? {
+        switch owner {
+        case .trunk: names.trunk
+        case .branch: names.branch
+        case .answer: names.answer
+        case nil: nil
+        }
+    }
+
+    /// Each version is colored in one piece, since a comment may go over several lines.
+    private struct Texts {
+        private var lines: [Conflict.Pick: [AttributedString]] = [:]
+        init(_ conflict: Conflict) {
+            for (pick, text) in [(Conflict.Pick.trunk, conflict.trunk), (.branch, conflict.branch), (.answer, conflict.answer ?? [])] where !text.isEmpty {
+                lines[pick] = CodeText.colored(text.joined(separator: "\n"), path: conflict.path).splitLines().map(AttributedString.init)
             }
         }
-        .rowBackground(isSelected: isOn, radius: 0)
-        .overlay(alignment: .top) { Hairline() }
+        subscript(line: MergedLine) -> AttributedString { lines[line.source].flatMap { line.index < $0.count ? $0[line.index] : nil } ?? AttributedString() }
     }
 }
 
-/// A few lines of code, as high as in a diff. Long ones wrap, because one has to see them whole to decide.
-private struct CodeLines: View {
-    let lines: [String]
-    let path: String
+/// As high as in a diff. Long ones wrap, because one has to see them whole to decide.
+private struct CodeRow: View {
+    let line: MergedLine
+    let text: AttributedString
+    let label: String?
+    let column: CGFloat
     private static let font = NSFont.monospacedSystemFont(ofSize: Metrics.code, weight: .regular)
     private static let gap = Metrics.codeRow - ceil(NSLayoutManager().defaultLineHeight(for: font))
     private static let cell = ("0" as NSString).size(withAttributes: [.font: font]).width
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(colored.enumerated()), id: \.offset) { _, line in
-                // What doesn't fit goes on below the beginning of the line, not below its indentation.
-                Text(line.text).font(.code).lineSpacing(Self.gap).padding(.vertical, Self.gap / 2).padding(.leading, CGFloat(line.depth) * Self.cell).frame(minHeight: Metrics.codeRow).fixedSize(horizontal: false, vertical: true)
-            }
+        // What doesn't fit goes on below the beginning of the line, not below its indentation.
+        let depth = text.characters.prefix { $0 == " " }.count, start = text.index(text.startIndex, offsetByCharacters: depth)
+        HStack(alignment: .top, spacing: 0) {
+            if column > 0 { Text(label ?? "").font(.system(size: 11)).foregroundStyle(Palette.secondary).lineLimit(1).truncationMode(.tail).padding(.trailing, 6).frame(width: column, height: Metrics.codeRow, alignment: .leading) }
+            Text(line.kind == .added ? "+" : line.kind == .gone ? "−" : "").font(.code).foregroundStyle(line.kind == .gone ? Palette.removed : Palette.added).frame(width: 14, height: Metrics.codeRow, alignment: .leading)
+            Text(AttributedString(text[start...])).font(.code).lineSpacing(Self.gap).padding(.vertical, Self.gap / 2).padding(.leading, CGFloat(depth) * Self.cell).frame(minHeight: Metrics.codeRow).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
         }
-    }
-
-    /// Colored in one piece, since a comment may go over several lines.
-    private var colored: [(depth: Int, text: AttributedString)] {
-        CodeText.colored(lines.joined(separator: "\n"), path: path).splitLines().map { line in
-            let depth = line.characters.prefix { $0 == " " }.count
-            return (depth, AttributedString(line[line.index(line.startIndex, offsetByCharacters: depth)...]))
-        }
+        .padding(.horizontal, 12)
+        .background { if line.kind != .there { Rectangle().fill(line.kind == .gone ? Palette.removedBack : Palette.addedBack) } }
+        .accessibilityHidden(true)
     }
 }
 

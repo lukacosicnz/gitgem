@@ -42,6 +42,16 @@ import Testing
     }
 
     // MARK: On screen
+    @Test func answersCanBeCopied() async {
+        let items = [TalkItem("1", .says, "I look at the price."), TalkItem("2", .runs, "cat src/a.cs", output: "x"), TalkItem("answers", .answers, "a.cs:10 takes main\na.cs:20 combines both")]
+        let bench = await page(run([Talk(id: 0, paths: ["src/a.cs"], state: .done, voices: [Voice(Self.codex, start: .now - 55, end: .now, items: items, asked: [1], solved: [1])])], .ended, ["src/a.cs": 1]), [Self.conflict(1, "src/a.cs", answer: ["x = 3"])])
+        await bench.press("Output")
+        #expect(await bench.until { texts(bench).contains("I look at the price.") })
+        // Everything that it says has one, but not what it runs.
+        let copies = bench.items.filter { $0.label == "Copy" }
+        #expect(copies.map { copy in bench.copied { copy.press() } } == ["I look at the price.", "a.cs:10 takes main\na.cs:20 combines both"])
+    }
+
     @Test func showsWhatHappensAndTakesMessages() async throws {
         let items = [TalkItem("1", .says, "I look at the price."), TalkItem("2", .runs, "cat src/a.cs", output: (1...40).map { "line \($0)" }.joined(separator: "\n")), TalkItem("3", .runs, "rg -n Price src", isDone: false, brief: "running rg")]
         let run = run([Talk(id: 0, paths: ["src/a.cs"], state: .working, voices: [Voice(Self.codex, start: .now - 55, items: items, asked: [1])]), Talk(id: 1, paths: ["src/b.cs"])], nil)
@@ -73,6 +83,53 @@ import Testing
         #expect(engine.asked.last == "stop dev")
     }
 
+    /// Like in a terminal. Whoever reads something further up isn't pulled away from it, until they say something themselves.
+    @Test func outputStaysAtItsEnd() async throws {
+        func says(_ numbers: ClosedRange<Int>) -> [TalkItem] { numbers.map { TalkItem("\($0)", .says, "This is what it says in line \($0).") } }
+        let run = run([Talk(id: 0, paths: ["src/a.cs"], state: .working, voices: [Voice(Self.codex, start: .now - 55, items: says(1...80), asked: [1])])], nil, ["src/a.cs": 1])
+        let bench = await page(run, [Self.conflict(1, "src/a.cs")], phase: .resolving)
+        func all(in view: NSView) -> [NSView] { [view] + view.subviews.flatMap(all) }
+        /// The longest one is the output.
+        func output() throws -> NSScrollView { try #require(bench.window.contentView.map(all)?.compactMap { $0 as? NSScrollView }.max { ($0.documentView?.frame.height ?? 0) < ($1.documentView?.frame.height ?? 0) }) }
+        /// How much of it is further down.
+        func rest() -> CGFloat { (try? output()).map { ($0.documentView?.frame.height ?? 0) - $0.documentVisibleRect.maxY } ?? .infinity }
+        func isAtEnd() -> Bool { abs(rest()) < 24 }
+        /// With the wheel, as the user does it. Only this view gets to know about it.
+        func scroll(up lines: Int32) async throws {
+            let view = try output(), wheel = try #require(CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: lines, wheel2: 0, wheel3: 0)), event = try #require(NSEvent(cgEvent: wheel))
+            view.scrollWheel(with: event)
+            await bench.until(5) { !isAtEnd() }
+            await bench.settle()
+        }
+        #expect(try output().documentView?.frame.height ?? 0 > 1000)
+        #expect(await bench.until(5, isAtEnd), "\(rest()) at first")
+        for end in [81, 82, 95, 96, 140] {
+            run.talks[0].voices[0].items = says(1...end)
+            #expect(await bench.until(5) { texts(bench).contains("line \(end).") && isAtEnd() }, "\(rest()) after line \(end)")
+        }
+        try await scroll(up: 40)
+        let place = try output().documentVisibleRect.minY
+        run.talks[0].voices[0].items = says(1...160)
+        await bench.settle(20)
+        #expect(try output().documentVisibleRect.minY == place && !isAtEnd())
+
+        try type("Use 80.", in: bench, "Message Codex about a.cs")
+        await bench.until { bench.item("Send")?.isEnabled == true }
+        await bench.press("Send")
+        let note = TalkNote("Use 80.", about: "src/a.cs")
+        run.talks[0].notes = [note]
+        run.talks[0].voices[0].items.append(TalkItem(note.id.uuidString, .asked, note.text))
+        #expect(await bench.until(5, isAtEnd), "\(rest()) after a message")
+        run.talks[0].voices[0].items += says(161...200)
+        #expect(await bench.until(5) { texts(bench).contains("line 200.") && isAtEnd() }, "\(rest()) after the reply")
+        // It says so there when it's done, so that stays on screen.
+        run.talks[0].voices[0].end = .now
+        run.talks[0].state = .done
+        run.outcome = .ended
+        bench.model.resolutions[Self.key] = Resolution(conflicts: [Self.conflict(1, "src/a.cs", answer: ["x = 80"])], phase: .open, by: "Codex")
+        #expect(await bench.until { bench.items.contains { $0.label == "Output" && $0.isSelected } } && isAtEnd())
+    }
+
     @Test func whatWasSaidShowsWhetherItWasRead() async {
         let note = TalkNote("Use 80.", about: "src/a.cs")
         let run = run([Talk(id: 0, paths: ["src/a.cs"], state: .working, voices: [Voice(Self.codex, start: .now, items: [TalkItem(note.id.uuidString, .asked, "Use 80.")], asked: [1])], notes: [note], unread: [note.id])], nil, ["src/a.cs": 1])
@@ -98,12 +155,15 @@ import Testing
     @Test func whatContradictsComesFirst() async {
         let run = run([Talk(id: 0, paths: ["src/b.cs"], state: .done, voices: [Voice(Self.codex, start: .now - 50, end: .now - 40, asked: [2, 3], solved: [2, 3])]), Talk(id: 1, paths: ["src/a.cs"], state: .done, voices: [Voice(Self.codex, start: .now - 50, end: .now - 40, asked: [1], solved: [1])])], .ended)
         let bench = await page(run, [Self.conflict(1, "src/a.cs", answer: ["x = 1"], contradicts: true), Self.conflict(2, "src/b.cs", answer: ["x = 1", "x = 2"]), Self.conflict(3, "src/b.cs", answer: ["x = 3"])])
-        #expect(bench.selected.contains("a.cs, contradict each other, 1") && texts(bench).contains("Solved"))
-        #expect(bench.item("Codex")?.value == "takes main\nx = 1" && bench.items.contains { $0.label == "dev" && $0.value == "raised it\nx = 2" })
+        #expect(bench.selected.contains("a.cs, to check, 1") && texts(bench).contains("Solved"))
+        // Each line is there once, with whose it is where that isn't clear.
+        #expect(bench.item("Line 10")?.value == "takes main, to check" && bench.items.contains { $0.label == "Result" && $0.value == "− dev x = 2\nx = 1" }, "\(texts(bench))")
         // Whoever takes a side has looked at it.
         #expect(bench.model.resolutions[Self.key]?.doubtful == 1)
-        await bench.press("Codex")
-        #expect(bench.model.resolutions[Self.key]?.doubtful == 0)
+        #expect(await bench.press("Outcome of Line 10"))
+        #expect(bench.choices == ["Codex", "main", "dev"])
+        #expect(await bench.choose("dev"))
+        #expect(bench.model.resolutions[Self.key]?.doubtful == 0 && bench.model.resolutions[Self.key]?.conflicts[0].pick == .branch)
         #expect(await bench.until { bench.items.contains { $0.label == "a.cs, solved, 1" } })
         await bench.press("Output")
         #expect(await bench.until { bench.items.contains { $0.label == "Output" && $0.isSelected } })
@@ -132,6 +192,46 @@ import Testing
         #expect(engine.asked.last == "forget dev")
     }
 
+    /// Merged without a click, and with what one may still want to look at.
+    @Test func afterwardsItShowsWhatWasMerged() async {
+        let done = Voice(Self.codex, start: .now - 50, end: .now - 40, asked: [1, 2], solved: [1, 2]), run = run([Talk(id: 0, paths: ["src/a.cs", "src/b.cs"], state: .done, voices: [done])], .ended, ["src/a.cs": 1, "src/b.cs": 1])
+        run.review = Talk(id: -1, paths: [], state: .done, voices: [Voice(Self.codex, start: .now - 40, end: .now - 5, items: [TalkItem("1", .says, "All calls fit.")])])
+        run.result = Resolution(conflicts: [Self.conflict(1, "src/a.cs", answer: ["x = 1"]), Self.conflict(2, "src/b.cs", answer: ["x = 1"], contradicts: true)], fixes: [Fix(path: "src/c.cs", line: 7, old: ["old()"], new: ["new()"], why: "old is gone")], flaws: [])
+        run.outcome = .merged(.now, commit: "abc1234")
+        let bench = await page(run, []) { model in
+            model.resolutions[Self.key] = nil
+            model.repos[Self.api]?.stages[0].tip = "abc1234000"
+            model.repos[Self.api]?.stages[0].check = .failed
+            engine.lines[Self.api]?.stages[0].tip = "abc1234000"
+            engine.lines[Self.api]?.stages[0].check = .failed
+        }
+        let all = texts(bench)
+        for text in ["Review, 1 fixed", "b.cs, to check, 1", "a.cs, solved, 1", "c.cs, fixed", "abc1234"] { #expect(all.contains(text), "\(text)\n\(all)") }
+        #expect(bench.selected.contains("b.cs, to check, 1") && bench.items.contains { $0.label == "Result" && $0.value == "− dev x = 2\nx = 1" })
+        // There is nothing left to choose or to say.
+        #expect(!bench.buttons.contains { $0.hasPrefix("Outcome of") || $0.hasPrefix("Merge Back") } && !bench.items.contains { $0.label.hasPrefix("Message ") })
+        await bench.press("c.cs, fixed")
+        #expect(await bench.until { bench.items.contains { $0.label == "Result" && $0.value == "− old()\n+ new()" } } && bench.items.contains { $0.label == "Line 7, fixed, old is gone" }, "\(texts(bench))")
+        await bench.press("Review, 1 fixed")
+        #expect(await bench.until { texts(bench).contains("All calls fit.") } && !bench.buttons.contains("Conflicts"))
+        await bench.press("GitHub Checks, failed")
+        #expect(engine.pages.count == 1)
+    }
+
+    @Test func whatDoesNotFitTogetherIsNotMerged() async {
+        let run = run([Talk(id: 0, paths: ["src/a.cs"], state: .done, voices: [Voice(Self.codex, start: .now, end: .now, asked: [1], solved: [1])])], .ended, ["src/a.cs": 1])
+        run.review = Talk(id: -1, paths: [], state: .done, voices: [Voice(Self.codex, start: .now, end: .now)])
+        let bench = await page(run, [Self.conflict(1, "src/a.cs", answer: ["x = 3"])]) { $0.resolutions[Self.key]?.flaws = [Flaw(path: "src/b.cs", line: 4, text: "one } too many")] }
+        let all = texts(bench)
+        for text in ["1 problem", "b.cs, one } too many", "a.cs, solved, 1", "Review, 1 problem"] { #expect(all.contains(text), "\(text)\n\(all)") }
+        #expect(!bench.buttons.contains("Merge Back"))
+        await bench.press("Continue")
+        #expect(engine.asked.last == "resolve dev codex")
+        // Whoever decides something else has to look themselves.
+        bench.model.resolutions[Self.key]?.flaws = nil
+        #expect(await bench.until { bench.buttons.contains("Merge Back") })
+    }
+
     // MARK: In words
     private func state(_ talks: [Talk], _ outcome: MergeRun.Outcome?, _ conflicts: [Conflict]) -> RunState {
         let model = AppModel()
@@ -144,7 +244,7 @@ import Testing
         for (state, title, note, brief) in [(state([done], .ended, solved), "Solved", nil, nil), (state([failed], .ended, open), "No answer for 1", "no answer for 1", "no answer"), (state([stopped], .stopped, open), "Stopped", "stopped", "stopped"), (state([done], .stopped, solved), "Solved", nil, nil),
                                             (state([done], .moved("main"), solved + [Self.conflict(2, "b")]), "main moved on", "main moved on", "new"), (state([], .failed("Disk is full", detail: ""), open), "Disk is full", "failed", "no answer"),
                                             (state([done], .moved("main"), open), "main moved on", "main moved on", "changed"),
-                                            (state([done], .ended, [Self.conflict(1, "a", answer: ["x"], contradicts: true)]), "Solved", "1 to check", "contradict each other")] as [(RunState, String, String?, String?)] {
+                                            (state([done], .ended, [Self.conflict(1, "a", answer: ["x"], contradicts: true)]), "Solved", "1 to check", "to check")] as [(RunState, String, String?, String?)] {
             #expect(state.title.text == title && state.note?.text == note && state.files.first?.brief == brief, "\(title): \(state.title.text), \(state.note?.text ?? "-"), \(state.files.first?.brief ?? "-")")
         }
     }
@@ -164,7 +264,7 @@ import Testing
     @Test func nothingJumpsWhileItGoesOn() {
         let talks = [Talk(id: 0, paths: ["b"], state: .done), Talk(id: 1, paths: ["a"], state: .working), Talk(id: 2, paths: ["c"])]
         let running = state(talks, nil, [Self.conflict(1, "a"), Self.conflict(2, "b", answer: ["x"], contradicts: true), Self.conflict(3, "b", answer: ["x"]), Self.conflict(4, "c")])
-        #expect(running.files.map { "\($0.path) \($0.brief ?? "-") \($0.amount)" } == ["b contradict each other 1 of 2", "a thinking 1", "c waiting 1"] && running.first?.path == "b" && running.note == nil)
+        #expect(running.files.map { "\($0.path) \($0.brief ?? "-") \($0.amount)" } == ["b to check 1 of 2", "a thinking 1", "c waiting 1"] && running.first?.path == "b" && running.note == nil)
     }
 
     @Test(arguments: [(0.4, "0:00"), (84, "1:24"), (3725, "1:02:05"), (-3, "0:00")]) func timesAreShort(_ seconds: Double, _ text: String) { #expect(seconds.clock == text) }

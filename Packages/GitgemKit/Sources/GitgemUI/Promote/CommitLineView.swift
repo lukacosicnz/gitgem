@@ -136,6 +136,7 @@ private struct LineRowView: View {
         .accessibilityAddTraits(range?.stage == index ? .isSelected : [])
         if stage.check == .failed { FailedChecks(repo: repo.id, stage: stage).font(.small) }
         StageButton(repo: repo, stage: stage.name, move: move(index), desk: desk).layoutPriority(1)
+        ExplainButton(repo: repo, stage: stage.name, move: move(index), desk: desk)
     }
     /// The repo knows what became of an action a moment before its line is read again.
     private func move(_ index: Int) -> StageMove? {

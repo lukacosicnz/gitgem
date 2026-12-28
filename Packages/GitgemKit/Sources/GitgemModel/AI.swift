@@ -157,25 +157,31 @@ public struct Ask: Hashable, Sendable {
     public var choice: AIChoice
     public var phase: Phase
     public var steps: [Step]
-    /// What the AI answers when no command helps, or what went wrong.
+    /// What the AI says to that. It may have `code` and **bold** in it.
+    public var answer: String?
+    /// What went wrong.
     public var note: String?
+    /// What the AI is doing right now: "reading README.md".
+    public var brief: String?
     /// Who has the question now, because the chosen one gave no answer.
     public var standIn: CLIKind?
     /// The state before it ran is still known.
     public var canUndo: Bool
 
-    public init(prompt: String = "", choice: AIChoice, phase: Phase = .idle, steps: [Step] = [], note: String? = nil, standIn: CLIKind? = nil, canUndo: Bool = false) {
+    public init(prompt: String = "", choice: AIChoice, phase: Phase = .idle, steps: [Step] = [], answer: String? = nil, note: String? = nil, standIn: CLIKind? = nil, canUndo: Bool = false) {
         self.prompt = prompt
         self.choice = choice
         self.phase = phase
         self.steps = steps
+        self.answer = answer
         self.note = note
         self.standIn = standIn
         self.canUndo = canUndo
     }
     public enum Phase: Hashable, Sendable {
+        /// Nothing goes on. There may be an answer.
         case idle
-        /// The AI is working on the plan.
+        /// The AI is working on it. The steps that run meanwhile only show it something.
         case thinking
         /// The plan waits for the user.
         case ready
@@ -196,6 +202,7 @@ public struct Ask: Hashable, Sendable {
             self.state = state
         }
         public enum State: Hashable, Sendable { case waiting, running, done, failed(String) }
+        public var hasFailed: Bool { if case .failed = state { true } else { false } }
     }
 }
 
@@ -208,8 +215,14 @@ public struct Resolution: Hashable, Sendable {
     /// The commits it was made for. When either moves on, it starts over.
     public var trunkTip: String
     public var branchTip: String
+    /// What was changed after that, so that all of it works together.
+    public var fixes: [Fix]
+    /// What still can't be right. nil: nobody has looked at all of it together.
+    public var flaws: [Flaw]?
 
-    public init(conflicts: [Conflict], phase: Phase = .open, by: String? = nil, trunkTip: String = "", branchTip: String = "") {
+    public init(conflicts: [Conflict], phase: Phase = .open, by: String? = nil, trunkTip: String = "", branchTip: String = "", fixes: [Fix] = [], flaws: [Flaw]? = nil) {
+        self.fixes = fixes
+        self.flaws = flaws
         self.conflicts = conflicts
         self.phase = phase
         self.by = by

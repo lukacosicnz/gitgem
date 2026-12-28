@@ -12,7 +12,7 @@ def opt(name):
 
 def log(**more):
     open(W + '/claude.jsonl', 'a').write(
-        json.dumps(dict(model=opt('--model'), effort=opt('--effort'), tools=opt('--tools'), cwd=os.getcwd(), **more)) + '\n'
+        json.dumps(dict(model=opt('--model'), effort=opt('--effort'), free='--dangerously-skip-permissions' in A, cwd=os.getcwd(), **more)) + '\n'
     )
 
 
@@ -35,6 +35,33 @@ if A[:2] == ['auth', 'status']:
     sys.exit(0)
 
 
+def plan(text):
+    """The commands somebody wants, or what to say to them."""
+    request = re.search('<request>\\n(.*?)\\n</request>', text, re.S).group(1)
+    log(kind='plan', request=request, text=text)
+    # "run: git a; git b" is a plan by itself, "note: x" one without commands. "look: git a" wants to see what that writes, and says the end of it.
+    if request.startswith('run: ') and '\n[failed] ' in text:
+        answer(value=dict(commands=[], answer="It didn't work"))
+    if request.startswith('run: '):
+        answer(value=dict(commands=[c.strip() for c in request[5:].split(';')], answer=''))
+    if request.startswith('note: '):
+        answer(value=dict(commands=[], answer=request[6:]))
+    if request.startswith('look: '):
+        seen = re.search('<results>\\n(.*?)\\n</results>', text, re.S)
+        answer(value=dict(commands=[] if seen else [request[6:]], answer='The last line is **' + seen.group(1).split('\n')[-1] + '**' if seen else ''))
+    if 'onto a branch' in request:
+        answer(
+            value=dict(
+                commands=[
+                    'git switch -c feat/by-ai', 'git add -A', 'git commit -m "Work on a branch"', 'git push -u origin feat/by-ai',
+                    'git switch main'
+                ],
+                answer=''
+            )
+        )
+    answer(value=dict(commands=[], answer="I don't know that one"))
+
+
 def talk(role):
     """One question, with all that it says until it has the answer. What it is told in the meantime counts."""
     lines, told, wished = queue.Queue(), [], lambda text: re.findall('take only (\\S+)', text)
@@ -49,6 +76,28 @@ def talk(role):
         say(type='user', isReplay=True, uuid=message['uuid'], message=message['message'])
         return text
     text = hear(lines.get())
+    if role.startswith('You help somebody with a git repo'):
+        time.sleep(float(open(W + '/claude-slow').read()) if os.path.exists(W + '/claude-slow') else 0)
+        plan(text)
+    if role.startswith('You check the result of a merge'):
+        # With ../claude-flaw something is wrong that it can't do anything about, and with ../claude-fix it can.
+        file = re.search('<place file="([^"]*)"', text).group(1)
+        log(kind='review', text=text, now=open(file).read(), changes=os.path.exists('.gitgem/branch.diff'))
+        say(type='assistant', uuid='r1', message=dict(content=[dict(type='text', text='I look for who uses it.')]))
+        fix = os.path.exists(W + '/claude-fix') and '<fixed>' not in text
+        answer(value=dict(
+            fixes=[dict(file=file, find=[open(W + '/claude-fix').read()], replace=['    // By the review'], why='it was still used')] if fix else [],
+            flaws=[dict(file=file, line=7, what='Value3 is there twice')] if os.path.exists(W + '/claude-flaw') else []
+        ))
+    if role.startswith('You look at changes before they go live'):
+        said = re.search('Now the person who decides about it says:\n- (.*)', text)
+        log(kind='explain', text=text, diff=open('.gitgem/changes.diff').read(), said=said and said.group(1))
+        if said:
+            say(type='assistant', uuid='e2', message=dict(content=[dict(type='text', text='I look at the jobs.')]))
+            answer(value=dict(reply='No, all of them are through', changed=True, verdict='safe', reason='Nothing waits', risks=[]))
+        say(type='assistant', uuid='e1', message=dict(content=[dict(type='text', text='I look for what could break.')]))
+        file = re.search('<files>\n(\\S+)', text).group(1)
+        answer(value=dict(description='All of it is about jobs.', reply='', changes=['Studio: it can do more'], risks=[dict(level='medium', what='Old jobs wait', file=file, line=3)], verdict='check', reason='Look at old jobs first'))
     ids = [int(i) for i in re.findall('<conflict id="(\\d+)"', text)]
     log(kind='resolve', ids=ids, text=text)
     file = re.search('<conflict id="\\d+" file="([^"]*)"', text).group(1)
@@ -80,8 +129,8 @@ def talk(role):
     answer(value=dict(answers=[dict(id=i, trunk_did='tries more often', branch_did='tries once', contradict=odd and not wishes, branch_is='needed', take=take, lines=[]) for i in ids]))
 
 
-if opt('--input-format') == 'stream-json' and opt('--system-prompt'):
-    talk(opt('--system-prompt'))
+if opt('--input-format') == 'stream-json' and opt('--append-system-prompt'):
+    talk(opt('--append-system-prompt'))
 if opt('--input-format') == 'stream-json':
     sys.stdin.readline()
     all_ = ['low', 'medium', 'high', 'xhigh', 'max']
@@ -101,7 +150,7 @@ if opt('--input-format') == 'stream-json':
     )
     sys.stdin.read()
     sys.exit(0)
-text, role = sys.stdin.read(), opt('--system-prompt') or ''
+text, role = sys.stdin.read(), opt('--append-system-prompt') or ''
 slow = float(open(W + '/claude-slow').read()) if os.path.exists(W + '/claude-slow') else 0
 time.sleep(slow)
 if os.path.exists(W + '/claude-broken'):
@@ -112,25 +161,6 @@ if role.startswith('You write the titles'):
     names = [a or b for a, b in files]
     log(kind='message', text=text)
     answer('Fake title for ' + (os.path.basename(names[0]) if names else 'these changes'))
-if role.startswith('You turn what somebody'):
-    request = re.search('<request>\\n(.*?)\\n</request>', text, re.S).group(1)
-    log(kind='plan', request=request, text=text)
-    # "run: git a; git b" is a plan by itself, "note: x" one without commands.
-    if request.startswith('run: '):
-        answer(value=dict(commands=[c.strip() for c in request[5:].split(';')], note=''))
-    if request.startswith('note: '):
-        answer(value=dict(commands=[], note=request[6:]))
-    if 'onto a branch' in request:
-        answer(
-            value=dict(
-                commands=[
-                    'git switch -c feat/by-ai', 'git add -A', 'git commit -m "Work on a branch"', 'git push -u origin feat/by-ai',
-                    'git switch main'
-                ],
-                note=''
-            )
-        )
-    answer(value=dict(commands=['git status'], note="I don't know that one"))
 log(kind='unknown', args=A)
 print(json.dumps(dict(type='result', subtype='success', is_error=True, result="fake claude doesn't know that")))
 sys.exit(1)

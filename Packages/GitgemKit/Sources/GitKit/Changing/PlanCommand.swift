@@ -3,12 +3,13 @@ import GitgemModel
 
 extension GitClient {
     public func arguments(of command: String) -> [String]? { PlanCommand.words(in: command).flatMap(PlanCommand.init)?.arguments }
+    public func isReading(_ arguments: [String]) -> Bool { PlanCommand(arguments)?.isReading == true }
 }
 
 /// A git or gh command that an AI came up with. The AI has read names and messages that others wrote, and one of them may be there to make it say this.
 ///
-/// So only what is known gets through. It does what it looks like and stays in this repo: no option that starts a program, reads or writes a file somewhere
-/// else, or leads to another server. An option that isn't listed here is refused, also when a newer git has it.
+/// So only what is known counts as one of these. It does what it looks like and stays in this repo: no option that starts a program, reads or writes a file
+/// somewhere else, or leads to another server. These can be undone completely. All others run in a shell like anything else, see `run(inShell:in:)`.
 struct PlanCommand: Sendable {
     /// The tool comes first.
     let arguments: [String]

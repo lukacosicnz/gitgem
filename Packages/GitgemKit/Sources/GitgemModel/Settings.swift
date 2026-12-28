@@ -12,6 +12,8 @@ public struct Settings: Hashable, Codable, Sendable {
     public var choices: [CLIKind: AIChoice] = [:]
     /// The same for commit messages. They should be quick, so they have their own.
     public var messageChoices: [CLIKind: AIChoice] = [:]
+    /// Whether the commands an AI comes up with run by themselves. Otherwise the user looks at them first.
+    public var runsPlans = true
     public var commitButton = CommitButton.commitAndPush
     public var message = MessageSource.ai
     /// How long an action waits before it happens. 0: not at all.
@@ -69,6 +71,7 @@ public struct Settings: Hashable, Codable, Sendable {
         read(.ai, \.ai)
         read(.choices, \.choices)
         read(.messageChoices, \.messageChoices)
+        read(.runsPlans, \.runsPlans)
         read(.commitButton, \.commitButton)
         read(.message, \.message)
         read(.undoSeconds, \.undoSeconds)

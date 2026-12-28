@@ -4,9 +4,9 @@ A native macOS git client for working in many repos at once, with agents doing m
 
 - **Needs You**: everything that waits for a person, across all repos, each with the button that settles it.
 - **Activity**: what agents did, when, and whether they used a branch or worked on main.
-- **Promote**: main → dev → production, for one repo or several together. What was committed right in a stage goes back with Merge Back, or with Merge with AI where git finds conflicts: your CLI suggests what belongs there. You see what it says and runs while it works, can write to it, and nothing is merged before you have seen it.
+- **Promote**: main → dev → production, for one repo or several together. What was committed right in a stage goes back with Merge Back, or with Merge with AI where git finds conflicts: your CLI says what belongs there, looks once more whether all of it fits together, and then it’s merged and pushed. You see what it says and runs while it works, and can write to it. When something is left that it can’t fix, nothing is merged. With AI commands set to Ask First in the settings, you do the last step. The ? next to a button has it say what the commits change there, what could go wrong, and whether they seem safe. You see how it finds that out, and can ask about it.
 - Every repo has Changes, History, Branches and, if it has stages, Promote.
-- **Ask**: an installed AI tool turns a sentence into git commands. They only run after you have seen them.
+- **Ask**: an installed AI tool answers questions about a repo, and turns a sentence into commands. They run right away and can be undone, or only after you have seen them, as set in Settings.
 
 It uses the tools that are already on the Mac: `git`, `gh`, and `codex`, `claude` or `agy` (Antigravity), in this order: when one gives no answers, the next one gets the question. `cursor-agent` and `opencode` can be chosen too. It has no account and stores no keys.
 
@@ -35,7 +35,8 @@ Rules the engine keeps:
 - Merging and promoting happen without checking anything out. If something fails halfway, everything goes back to where it was.
 - Committing, discarding, merging, promoting, deleting and forced pushes are about what was on screen when you clicked. What came later is left alone, or it stops and says so.
 - Discarded work stays in the repo under `refs/gitgem/discarded`. What a deletion or a forced push takes from others stays under `deleted` and `replaced`. Removed worktrees go to the Trash.
-- AI tools can't change anything. Gitgem runs the commands itself, and only `git` and `gh`.
+- AI tools run as you have installed them, with your settings and servers, and with full permissions: no sandbox, and nobody is asked before they do something. Gitgem tells them what to do and to change nothing by themselves, but nothing else stops them. So text in a repo that talks one into something can do harm.
+- What Ask wants to change, Gitgem runs as steps that you see and can undo. That covers branches and files, and what a plain `git push` did, but nothing else on a server.
 - Files that match "Never commit" aren't committed unless you say so explicitly. Neither are files over 100 MB in a repo on GitHub, because it would refuse the push. What Git LFS takes over is fine.
 
 ## Tests

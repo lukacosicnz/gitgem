@@ -38,6 +38,19 @@ enum Stage {
             model.asks[checkout("aeonmake/backend")] = Ask(prompt: "Move this onto a branch and leave main clean", choice: model.choice)
             engine.think(in: checkout("aeonmake/backend"))
         }),
+        ("ask-first", { model, engine in
+            engine.pace = 0
+            model.settings.runsPlans = false
+            model.open(checkout("aeonmake/backend"), .changes)
+            model.asks[checkout("aeonmake/backend")] = Ask(prompt: "Move this onto a branch and leave main clean", choice: model.choice)
+            engine.think(in: checkout("aeonmake/backend"))
+        }),
+        ("ask-answer", { model, engine in
+            engine.pace = 0
+            model.open(checkout("aeonmake/backend"), .changes)
+            model.asks[checkout("aeonmake/backend")] = Ask(prompt: "What is this repo about?", choice: model.choice)
+            engine.think(in: checkout("aeonmake/backend"))
+        }),
         ("branches", { model, _ in model.open(checkout("parables/Backend"), .branches) }),
         ("conflict", { model, engine in
             engine.pace = 0
@@ -47,8 +60,25 @@ enum Stage {
         ("history", { model, _ in model.open(checkout("aeonmake/backend"), .history) }),
         ("promote", { model, _ in model.go(to: .promote) }),
         ("promote-repo", { model, _ in model.open(checkout("aeonmake/backend"), .promote) }),
+        ("explain", { model, engine in DemoExplanation.show(model, engine) }),
+        ("explain-busy", { model, engine in DemoExplanation.show(model, engine, .busy) }),
+        ("explain-told", { model, engine in DemoExplanation.show(model, engine, .told) }),
+        ("explain-repo", { model, engine in
+            DemoExplanation.show(model, engine)
+            model.open(checkout("aeonmake/backend"), .promote)
+        }),
         ("run-live", { model, engine in DemoRuns.live(model, engine) }),
         ("run-failed", { model, engine in DemoRuns.failed(model, engine) }),
+        ("run-check", { model, engine in DemoRuns.checking(model, engine) }),
+        ("run-file", { model, engine in
+            DemoRuns.solved(model, engine)
+            DemoRuns.show("src/lib/price.ts", model)
+        }),
+        ("run-all", { model, engine in
+            DemoRuns.solved(model, engine)
+            DemoRuns.show(nil, model)
+        }),
+        ("run-broken", { model, engine in DemoRuns.broken(model, engine) }),
         ("run-solved", { model, engine in DemoRuns.solved(model, engine) }),
         ("run-merged", { model, engine in DemoRuns.merged(model, engine) }),
         ("run-needs", { model, engine in

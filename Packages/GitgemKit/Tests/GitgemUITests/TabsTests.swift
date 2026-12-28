@@ -101,6 +101,8 @@ private extension Bench {
         #expect(bench.engine.ran == [.merge(key("one"), .squash, pushes: true)])
     }
 
+    /// Those in the list, not the conflicts in them.
+    private func files(_ bench: Bench) -> [String] { bench.buttons.filter { $0.contains(".cs") && !$0.contains(".cs, line ") } }
     private let conflicts = [Conflict(id: 0, path: "src/a.cs", line: 14, trunk: ["one"], branch: ["two"]), Conflict(id: 1, path: "src/c.cs", line: 3, trunk: ["three"], branch: [])]
     private func conflicting(_ change: (inout Resolution) -> Void = { _ in }) async -> Bench {
         var resolution = Resolution(conflicts: conflicts)
@@ -110,19 +112,22 @@ private extension Bench {
             (model.engine as? FakeEngine)?.files = ChangeSet(["src/b.cs", "src/a.cs", "src/c.cs"].map { FileChange(path: $0, kind: .modified, additions: 1, deletions: 1) })
             model.resolutions[key] = given
         }
-        #expect(await bench.until { bench.buttons.count { $0.contains(".cs") } == 3 })
+        #expect(await bench.until { files(bench).count == 3 })
         return bench
     }
 
     @Test func onceEveryConflictHasAPickItCanBeMerged() async throws {
         let bench = await conflicting()
         #expect(await bench.hasButton("Merge with AI"))
-        await bench.tap("main")
+        #expect(bench.items.filter { $0.label == "Result" }.map(\.value) == ["main one\nbranch two", "main three"])
+        await bench.tap("Outcome of a.cs, line 14")
+        #expect(bench.choices == ["main", "branch"])
+        await bench.choose("main")
         #expect(bench.model.resolutions[key("work")]?.conflicts.map(\.pick) == [.trunk, nil])
         #expect(bench.buttons.contains("Merge with AI"))
-        let second = try #require(bench.items.last { $0.label == "branch" })
-        #expect(second.value == "nothing")
-        #expect(second.press())
+        await bench.tap("Outcome of c.cs, line 3")
+        await bench.choose("branch")
+        #expect(await bench.until { bench.items.filter { $0.label == "Result" }.map(\.value) == ["− branch two\none", "− main three"] }, "\(bench.items.filter { $0.label == "Result" }.map(\.value))")
         #expect(bench.model.resolutions[key("work")]?.conflicts.map(\.pick) == [.trunk, .branch])
         #expect(await bench.hasButton("Merge"))
         #expect(!bench.buttons.contains("Merge with AI"))
@@ -130,8 +135,8 @@ private extension Bench {
 
     @Test func aPickedFileShowsOnlyItsConflicts() async throws {
         let bench = await conflicting()
-        func headings() -> [String] { bench.items.filter { $0.role == "AXHeading" && $0.label.contains("line") }.map(\.label) }
-        func file(_ name: String) throws -> String { try #require(bench.buttons.first { $0.contains(name) }) }
+        func headings() -> [String] { bench.buttons.filter { $0.contains(".cs, line ") && !$0.hasPrefix("Outcome") } }
+        func file(_ name: String) throws -> String { try #require(files(bench).first { $0.contains(name) }) }
         #expect(await bench.until { headings() == ["a.cs, line 14", "c.cs, line 3"] })
         await bench.tap(try file("c.cs"))
         #expect(await bench.until { headings() == ["c.cs, line 3"] })
@@ -143,7 +148,7 @@ private extension Bench {
         #expect(bench.item("Conflicts") == nil)
         await bench.tap(try file("b.cs"))
         #expect(await bench.until { headings().count == 2 })
-        #expect(bench.buttons.filter { $0.contains(".cs") }.map { $0.contains("b.cs") } == [false, false, true])
+        #expect(files(bench).map { $0.contains("b.cs") } == [false, false, true])
     }
 
     @Test func resolvingCanBeStoppedAndTriedAgain() async {
@@ -225,11 +230,11 @@ private extension Bench {
     @Test func longSidesComeInPortions() async {
         let long = Conflict(id: 0, path: "package-lock.json", line: 1, trunk: (1...1000).map { "line \($0)" }, branch: (1...13).map { "line \($0)" })
         let bench = await conflicting { $0.conflicts = [long] }
-        #expect(await bench.until { bench.item("main")?.value.hasSuffix("line 12") == true })
-        #expect(bench.item("branch")?.value.hasSuffix("line 13") == true)
-        await bench.tap("988 more")
-        #expect(await bench.until { bench.item("main")?.value.hasSuffix("line 412") == true })
-        #expect(bench.buttons.contains("588 more"))
+        // The lines that both have are only hinted at.
+        #expect(await bench.until { bench.item("Result")?.value.hasPrefix("line 12\nline 13\nmain line 14\n") == true && bench.item("Result")?.value.hasSuffix("\nmain line 50") == true }, "\(bench.item("Result")?.value ?? "-")")
+        await bench.tap("950 more")
+        #expect(await bench.until { bench.item("Result")?.value.hasSuffix("main line 450") == true })
+        #expect(bench.buttons.contains("550 more"))
         #expect(bench.model.resolutions[key("work")]?.conflicts[0].pick == nil)
     }
 
@@ -326,6 +331,23 @@ private extension Bench {
         #expect(bench.engine.asked == ["run false"])
         await bench.tap("Cancel")
         #expect(bench.model.asks[SampleRepo.main] == nil)
+    }
+
+    @Test func anAnswerIsJustRead() async {
+        let bench = await ask(Ask(prompt: "What is this?", choice: AIChoice(cli: .claude), phase: .thinking, steps: [Ask.Step(id: 0, command: "git log -5", state: .running)]))
+        #expect(await bench.until { bench.item("1, git log -5")?.value == "running" && bench.items.contains { $0.value == "thinking" } })
+        bench.model.asks[SampleRepo.main]?.brief = "reading README.md"
+        #expect(await bench.until { bench.items.contains { $0.value == "reading README.md" } })
+        bench.model.asks[SampleRepo.main] = Ask(prompt: "What is this?", choice: AIChoice(cli: .claude), answer: "A shop:\n- **pears**\n- `plums`, see [this](https://example.com)")
+        #expect(await bench.until { bench.items.contains { $0.label.contains("A shop:\n•\u{2002}pears\n•\u{2002}plums, see this") || $0.value.contains("•\u{2002}pears") } }, "\(bench.items)")
+        #expect(!bench.buttons.contains("Stop") && !bench.buttons.contains("Done") && !bench.buttons.contains { $0.hasPrefix("Run") })
+        // As the AI has written it.
+        #expect(bench.copied { bench.item("Copy")?.press() } == "A shop:\n- **pears**\n- `plums`, see [this](https://example.com)")
+        #expect(await bench.until { bench.buttons.contains("Copied") && !bench.buttons.contains("Copy") })
+        #expect(await bench.until { bench.buttons.contains("Copy") && !bench.buttons.contains("Copied") })
+        // Leaves nothing behind for the next one.
+        bench.model.asks[SampleRepo.main]?.phase = .ready
+        await bench.tap("Cancel")
     }
 
     @Test func aPlanCanRunSomewhereElse() async {

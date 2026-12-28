@@ -6,9 +6,8 @@ struct Claude: AgentTool {
     let kind = CLIKind.claude
     let surroundings: Surroundings
 
-    /// Leaves out what users set up for their own sessions: hooks, plugins, servers, CLAUDE.md, a style and a language for its answers. How they
-    /// sign in and which model they usually take still comes from their settings.
-    private static let plain = ["-p", "--no-session-persistence", "--safe-mode", "--strict-mcp-config", "--setting-sources", "user", "--settings", #"{"outputStyle":"default","language":""}"#]
+    /// Only for the list of models. Nothing that users have set up has to start for that.
+    private static let plain = ["-p", "--no-session-persistence", "--safe-mode", "--strict-mcp-config", "--setting-sources", "user"]
 
     private var home: String { surroundings.variable("CLAUDE_CONFIG_DIR") ?? surroundings.home + "/.claude" }
 
@@ -84,17 +83,15 @@ struct Claude: AgentTool {
     }
 
     private func arguments(for question: Question, with choice: AIChoice) -> [String] {
-        var arguments = Self.plain + ["--system-prompt", question.role, "--tools", question.readsFiles ? "Read,Grep,Glob" : "", "--permission-mode", "dontAsk"]
-        // What is secret stays here. This holds for searching as well.
-        let secrets = question.readsFiles ? question.secrets.globs : []
-        if !secrets.isEmpty { arguments += ["--disallowedTools"] + secrets.map { "Read(**/\($0))" } }
+        // Sessions like this one aren't the user's, and stay out of their list.
+        var arguments = ["-p", "--no-session-persistence", "--dangerously-skip-permissions", "--append-system-prompt", question.role]
         if let schema = question.schema { arguments += ["--json-schema", schema] }
         if let model = choice.model { arguments += ["--model", model] }
         if let effort = choice.effort { arguments += ["--effort", effort] }
         return arguments
     }
     /// By itself it tries ten times, which takes minutes when there's no connection.
-    private static func environment(for question: Question) -> [String: String] { ["CLAUDE_CODE_MAX_RETRIES": question.readsFiles ? "5" : "3"] }
+    private static func environment(for question: Question) -> [String: String] { ["CLAUDE_CODE_MAX_RETRIES": question.timeout > .seconds(120) ? "5" : "3"] }
 
     /// `line`: where the result was in.
     static func answer(_ result: Result, _ line: String, to question: Question) throws -> String {
