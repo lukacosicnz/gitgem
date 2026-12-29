@@ -187,9 +187,13 @@ public struct SavedRun: Codable, Sendable {
     public var by: String?
     /// The commits that the conflicts are between.
     public var mark: [String]?
+    /// The same two as git had them. An answer is only good for these. nil: saved by a version that left them out.
+    public var trunkTip: String?
+    public var branchTip: String?
 
     @MainActor public init(_ run: MergeRun, _ resolution: Resolution?, mark: [String]?) {
         self.mark = mark
+        (trunkTip, branchTip) = (resolution?.trunkTip, resolution?.branchTip)
         (id, branch, trunk, start, found, counts) = (run.id, run.branch, run.trunk, run.start, run.found, run.counts)
         outcome = run.outcome ?? .stopped
         talks = run.talks.map(\.ended)
@@ -198,7 +202,7 @@ public struct SavedRun: Codable, Sendable {
         by = resolution?.by
     }
     @MainActor public var run: MergeRun { MergeRun(branch, trunk: trunk, start: start, id: id, found: found, counts: counts, talks: talks, review: review, outcome: outcome) }
-    public var resolution: Resolution { Resolution(conflicts: conflicts, by: by, fixes: fixes ?? [], flaws: flaws) }
+    public var resolution: Resolution { Resolution(conflicts: conflicts, by: by, trunkTip: trunkTip ?? "", branchTip: branchTip ?? "", fixes: fixes ?? [], flaws: flaws) }
 }
 
 extension Talk {

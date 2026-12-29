@@ -345,6 +345,64 @@ import Testing
         #expect(shop.model.mergeRuns[key]?.result?.fixes.count == 2 && shop.agents.resolved.count == 1 && !FileManager.default.fileExists(atPath: folder))
     }
 
+    /// Production has commits of its own, and main has others for the same lines. Both have a line of their own in the second file as well.
+    private func disagreeing(_ shop: Workshop) async throws -> (repo: String, key: BranchKey) {
+        let backend = try await shop.place.makeRepo("backend", ["a.txt": "a\none\nb\n", "b.txt": "a\none\nb\n"])
+        try await shop.place.run("push", "-q", "origin", "main:production", in: backend)
+        let other = shop.place.root + "/other"
+        try await shop.place.run("clone", "-q", "-b", "production", shop.place.server("backend"), other, in: shop.place.root)
+        try await shop.place.commit("In production", ["a.txt": "a\nproduction\nb\n", "b.txt": "a\nproduction\nb\n"], in: other)
+        try await shop.place.run("push", "-q", in: other)
+        try await shop.place.commit("On main", ["a.txt": "a\nmain\nb\n"], in: backend)
+        try await shop.place.run("push", "-q", in: backend)
+        try await shop.place.run("fetch", "-q", in: backend)
+        return (backend, BranchKey(RepoID(backend), "production"))
+    }
+
+    /// `isOld`: saved by a version that didn't write down which commits the answers are for.
+    @Test(arguments: [false, true]) func aMergeGoesOnAfterTheNextLaunch(isOld: Bool) async throws {
+        let shop = try Workshop { $0.undoSeconds = 0 }, (_, key) = try await disagreeing(shop)
+        await shop.start()
+        await shop.wait(until: "it is known that git can't do it") { shop.repo("backend")?.stages.last?.conflicts == ["a.txt"] }
+        shop.agents.script.fail("review", ToolError("Overloaded"))
+        shop.engine.resolve(key, with: AIChoice(cli: .claude))
+        await shop.wait(until: "there is an answer, and nobody to look at it") { shop.model.mergeRuns[key]?.outcome == .ended && shop.model.mergeRuns[key]?.review?.state == .failed }
+        await shop.engine.finish()
+
+        let cache = try #require(shop.system.savedCaches.last)
+        var saved = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(cache)) as? [String: Any])
+        if isOld { saved["runs"] = (saved["runs"] as? [[String: Any]])?.map { $0.filter { !["trunkTip", "branchTip"].contains($0.key) } } }
+        let next = Workshop(after: shop, cache: try JSONDecoder().decode(Cache.self, from: JSONSerialization.data(withJSONObject: saved))) { $0.undoSeconds = 0 }
+        await next.start()
+        await next.wait(until: "the answer is still there") { next.model.resolutions[key]?.isComplete == true }
+        next.engine.resolve(key, with: AIChoice(cli: .claude))
+        await next.wait(until: "it is over") { next.model.mergeRuns[key].map { $0.isMerged || $0.outcome != nil && !next.engine.isSolving(key) && $0.review?.problem != nil } == true }
+        #expect(next.model.mergeRuns[key]?.isMerged == true, "\(String(describing: next.model.mergeRuns[key]?.review?.problem))")
+        #expect(next.agents.resolved.isEmpty && next.agents.reviewed.count == 1)
+        #expect(try await next.place.text("a.txt", at: "main", in: next.place.server("backend")) == "a\nanswer 0\nb")
+    }
+
+    /// An agent pushes from the same folder, and nobody has told this app yet.
+    @Test func whatIsNewOnMainIsSolvedAsWell() async throws {
+        let shop = try Workshop { $0.undoSeconds = 0 }, (backend, key) = try await disagreeing(shop), server = shop.place.server("backend")
+        await shop.start()
+        await shop.wait(until: "it is known that git can't do it") { shop.repo("backend")?.stages.last?.conflicts == ["a.txt"] }
+        shop.agents.setReviews([Review(fixes: [Fix(path: "a.txt", line: 3, old: ["b"], new: ["c"], why: "x")]), Review()])
+        shop.agents.script.close("review")
+        shop.engine.resolve(key, with: AIChoice(cli: .claude))
+        await shop.wait(until: "all of it is looked at") { shop.agents.script.isRunning("review") }
+        try await shop.place.commit("More on main", ["b.txt": "a\nmain\nb\n"], in: backend)
+        try await shop.place.run("push", "-q", in: backend)
+        shop.agents.script.open("review")
+        // Nobody has clicked anything.
+        await shop.wait(until: "it is over") { shop.model.mergeRuns[key]?.isMerged == true || shop.model.mergeRuns[key].map { $0.outcome != nil && $0.review?.problem != nil && !shop.engine.isSolving(key) } == true }
+        #expect(shop.model.mergeRuns[key]?.isMerged == true, "\(String(describing: shop.model.mergeRuns[key]?.review?.problem))")
+        // Only what is new is asked about.
+        #expect(shop.agents.resolved.count == 2 && shop.model.mergeRuns[key]?.counts == ["a.txt": 1, "b.txt": 1])
+        #expect(try await shop.place.text("b.txt", at: "main", in: server).hasPrefix("a\nanswer "))
+        #expect(try await shop.place.text("a.txt", at: "main", in: server) == "a\nanswer 0\nc")
+    }
+
     @Test func merelyTidyingUp() async throws {
         let shop = try Workshop(), backend = try await shop.place.makeRepo("backend"), id = RepoID(backend), tree = shop.place.path("backend-old")
         try await shop.place.makeBranch("feat/done", ["b.txt": "new\n"], in: backend)

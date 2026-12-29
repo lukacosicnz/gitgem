@@ -85,7 +85,7 @@ extension LiveEngine {
         let last = model.mergeRuns[key].flatMap { $0.isMerged || $0.talks.isEmpty || !isUnfit && known?.conflicts.contains { $0.answer == nil && $0.kind != .binary } != true ? nil : $0 }
         let run = last ?? MergeRun(key, trunk: repo.trunk, start: surroundings.now())
         // Where all of them only don't fit together, that alone is looked at again.
-        solve(run, choice) { self.jobs(for: $0, run, choice, startsOver: !isUnfit) }
+        solve(run, choice, isLate: last != nil) { self.jobs(for: $0, run, choice, startsOver: !isUnfit) }
     }
 
     private func jobs(for resolution: Resolution, _ run: MergeRun, _ choice: AIChoice, startsOver: Bool = true) -> [Solver.Job] {
@@ -136,7 +136,7 @@ extension LiveEngine {
     private func goOn(_ run: MergeRun, _ attempt: Int) {
         guard attempt < Self.attempts, !isQuitting, !isSolving(run.branch), model.mergeRuns[run.branch] === run else { return }
         let choice = run.talks.last?.voices.last?.choice ?? model.choice
-        solve(run, choice, attempt: attempt + 1) { self.jobs(for: $0, run, choice, startsOver: false) }
+        solve(run, choice, attempt: attempt + 1, isLate: true) { self.jobs(for: $0, run, choice, startsOver: false) }
     }
 
     public func tell(_ text: String, about path: String?, of key: BranchKey) {
@@ -161,8 +161,17 @@ extension LiveEngine {
 
     func isSolving(_ key: BranchKey) -> Bool { solvers[key]?.isOver == false }
 
+    /// Reads the repo, and has git find the conflicts between what is there now. Answers to those that are still the same stay.
+    private func lookAgain(_ key: BranchKey) async {
+        await reads.now(.repo, for: key.repo)
+        guard !Task.isCancelled, loadingConflicts[key] == nil else { return }
+        resolutionMarks[key] = nil
+        loadConflicts(of: key)
+    }
+
+    /// `isLate`: it goes on after a while, or because one of the sides has moved on. This app may not have noticed yet, and then every answer would be for the wrong commits.
     /// `jobs`: what to ask, once the conflicts are there.
-    private func solve(_ run: MergeRun, _ choice: AIChoice, attempt: Int = 1, _ jobs: @escaping @MainActor (Resolution) -> [Solver.Job]) {
+    private func solve(_ run: MergeRun, _ choice: AIChoice, attempt: Int = 1, isLate: Bool = false, _ jobs: @escaping @MainActor (Resolution) -> [Solver.Job]) {
         let key = run.branch, last = solvers[key], solver = Solver(self, run, attempt: attempt)
         run.outcome = nil
         if model.mergeRuns[key] !== run { model.mergeRuns[key] = run }
@@ -179,6 +188,7 @@ extension LiveEngine {
         solver.task = Task {
             // One that was stopped still has to clean up.
             await last?.task?.value
+            if isLate, !isReadOnly, !Task.isCancelled { await lookAgain(key) }
             while !Task.isCancelled, let loading = loadingConflicts[key] { await loading.value }
             guard !Task.isCancelled else { return }
             guard let resolution = model.resolutions[key], !resolution.conflicts.isEmpty else {

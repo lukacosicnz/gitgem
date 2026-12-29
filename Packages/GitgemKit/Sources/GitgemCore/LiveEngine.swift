@@ -152,7 +152,8 @@ public final class LiveEngine: Engine {
         for saved in cache.runs ?? [] where library.repos[saved.branch.repo] != nil {
             model.mergeRuns[saved.branch] = saved.run
             model.resolutions[saved.branch] = saved.resolution
-            resolutionMarks[saved.branch] = saved.mark
+            // Nobody knows what those answers were for, so git is asked again. Where it's the same, they stay.
+            resolutionMarks[saved.branch] = saved.trunkTip == nil ? nil : saved.mark
         }
     }
     /// What is merged was only left there to be seen.

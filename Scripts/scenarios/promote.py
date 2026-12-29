@@ -240,6 +240,12 @@ def run(c):
         a.press('Continue', 'studio/limits')
         a.until('there are answers', lambda: a.number('Merge Back', 'studio/limits'))
         c('nothing has happened yet', w.status('studio/limits') == [])
+        # The answers still belong to the same commits after the next launch.
+        a.quit()
+        a.start()
+        a.press('Promote')
+        a.press('studio/limits')
+        a.until('the answers are still there', lambda: a.number('Merge Back', 'studio/limits') and a.sees('Solved'))
         a.press('Merge Back', 'studio/limits')
         a.until('main has them', lambda: server('rev-list', '--count', 'main..production') == '0')
         a.until('it says so', lambda: a.sees('Merged') and a.sees('merged '))

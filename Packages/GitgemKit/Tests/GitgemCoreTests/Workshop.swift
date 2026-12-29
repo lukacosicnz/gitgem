@@ -18,6 +18,13 @@ final class Workshop: TestBed {
         Clearing.shops?.all.append(self)
     }
 
+    /// The next launch, with the same repos and what the last one has saved.
+    init(after last: Workshop, cache: Cache, _ change: (inout Settings) -> Void = { _ in }) {
+        (place, hub) = (last.place, last.hub)
+        super.init(GitClient(), last.hub, FakeTime(.now), folders: [last.place.folder], cache: cache, change)
+        Clearing.shops?.all.append(self)
+    }
+
     /// As if something had changed on disk.
     func notice(_ paths: String...) { for path in paths { system.change(path) } }
     /// The real git takes a while. All pauses are over in no time meanwhile.
@@ -36,7 +43,7 @@ struct Clearing: SuiteTrait, TestTrait, TestScoping {
         do { result = .success(try await Self.$shops.withValue(shops) { try await work() }) } catch { result = .failure(error) }
         for shop in await shops.all {
             await shop.engine.finish()
-            try FileManager.default.removeItem(atPath: shop.place.root)
+            if FileManager.default.fileExists(atPath: shop.place.root) { try FileManager.default.removeItem(atPath: shop.place.root) }
         }
         try result.get()
     }
